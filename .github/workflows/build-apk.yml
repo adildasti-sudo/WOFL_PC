@@ -22,3 +22,7 @@ jobs:
         with:
           name: WOFL-Petty-Cash-APK
           path: WOFL-Petty-Cash.apk
+      - uses: actions/upload-artifact@v6
+        with:
+          name: WOFL-OTA-update
+          path: ota-out/

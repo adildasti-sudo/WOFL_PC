@@ -4,7 +4,7 @@ import java.io.*;
 public class MainActivity extends Activity {
  static final String HOST="appassets.wofl.local";
  WebView w; ValueCallback<Uri[]> cb; Uri photo; byte[] pending; String mime;
- public void onCreate(Bundle s){super.onCreate(s);getWindow().setStatusBarColor(0xFF3B2A20);
+ public void onCreate(Bundle s){super.onCreate(s);applyUpdate();getWindow().setStatusBarColor(0xFF3B2A20);
   w=new WebView(this);setContentView(w);WebSettings o=w.getSettings();o.setJavaScriptEnabled(true);o.setDomStorageEnabled(true);o.setDatabaseEnabled(true);
   w.addJavascriptInterface(this,"Android");
   w.setWebViewClient(new WebViewClient(){
@@ -22,7 +22,7 @@ public class MainActivity extends Activity {
      ch.putExtra(Intent.EXTRA_INITIAL_INTENTS,new Intent[]{new Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT,photo).addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)});}
     try{startActivityForResult(ch,1);}catch(Exception e){cb=null;return false;}return true;}});
   w.loadUrl("https://"+HOST+"/index.html");}
- WebResourceResponse asset(String path){try{String f=path.substring(1);if(f.length()==0)f="index.html";InputStream in=getAssets().open("www/"+f);
+ WebResourceResponse asset(String path){try{String f=path.substring(1);if(f.length()==0)f="index.html";File o=ota==null||f.contains("..")?null:new File(ota,f);InputStream in=o!=null&&o.isFile()?new FileInputStream(o):getAssets().open("www/"+f);
    String t=f.endsWith(".html")?"text/html":f.endsWith("js")?"text/javascript":f.endsWith(".css")?"text/css":f.endsWith(".json")?"application/json":f.endsWith(".png")?"image/png":f.endsWith(".svg")?"image/svg+xml":"application/octet-stream";
    if(f.endsWith(".html")){ByteArrayOutputStream b=new ByteArrayOutputStream();byte[] x=new byte[8192];int n;while((n=in.read(x))>0)b.write(x,0,n);
     in=new ByteArrayInputStream(b.toString("UTF-8").replaceFirst("<head>","<head><script src=\"/__bridge.js\"></script>").getBytes("UTF-8"));}
@@ -40,5 +40,25 @@ public class MainActivity extends Activity {
      new AlertDialog.Builder(this).setMessage("File saved.").setNegativeButton("Done",null).setPositiveButton("Share",new DialogInterface.OnClickListener(){public void onClick(DialogInterface a,int b){
       Intent s=new Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM,u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);s.setClipData(ClipData.newRawUri("",u));startActivity(Intent.createChooser(s,"Share"));}}).show();
     }catch(Exception e){Toast.makeText(this,"Save failed",Toast.LENGTH_LONG).show();}pending=null;}}
+ File ota;int current;long checked;
+ void applyUpdate(){File cur=new File(getFilesDir(),"ota"),next=new File(getFilesDir(),"ota_next");
+  if(next.isDirectory()){OtaBundle.delete(cur);next.renameTo(cur);}
+  int built=0;try{built=Integer.parseInt(new String(read(getAssets().open("www/ota-version.txt")),"UTF-8").trim());}catch(Exception e){}
+  if(OtaBundle.version(cur)<=built)OtaBundle.delete(cur);ota=cur.isDirectory()?cur:null;current=Math.max(built,OtaBundle.version(cur));}
+ static byte[] read(InputStream in)throws IOException{ByteArrayOutputStream b=new ByteArrayOutputStream();byte[] x=new byte[8192];int n;while((n=in.read(x))>0)b.write(x,0,n);in.close();return b.toByteArray();}
+ static byte[] get(String u)throws IOException{java.net.HttpURLConnection c=(java.net.HttpURLConnection)new java.net.URL(u).openConnection();c.setConnectTimeout(15000);c.setReadTimeout(60000);c.setUseCaches(false);return read(c.getInputStream());}
+ protected void onResume(){super.onResume();if(System.currentTimeMillis()-checked<3600000)return;checked=System.currentTimeMillis();
+  new Thread(new Runnable(){public void run(){try{
+   java.util.regex.Matcher m=java.util.regex.Pattern.compile("url:\\s*['\"](https://[^'\"]+?)/?['\"]").matcher(new String(read(getAssets().open("www/config.js")),"UTF-8"));if(!m.find())return;
+   String base=m.group(1)+"/storage/v1/object/public/app-updates/";
+   int latest=Integer.parseInt(new String(get(base+"version.txt?t="+System.currentTimeMillis()),"UTF-8").trim());
+   File next=new File(getFilesDir(),"ota_next"),tmp=new File(getFilesDir(),"ota_tmp");
+   if(latest<=current||latest<=OtaBundle.version(next))return;
+   byte[] cert=getPackageManager().getPackageInfo(getPackageName(),android.content.pm.PackageManager.GET_SIGNATURES).signatures[0].toByteArray();
+   OtaBundle.unpack(get(base+"update.bin?v="+latest),cert,tmp);
+   if(OtaBundle.version(tmp)<=current)return;OtaBundle.delete(next);if(!tmp.renameTo(next))return;
+   runOnUiThread(new Runnable(){public void run(){if(isFinishing())return;new AlertDialog.Builder(MainActivity.this).setMessage("An update is ready. Restart now? Unsaved typing will be lost.").setNegativeButton("Later",null)
+    .setPositiveButton("Restart",new DialogInterface.OnClickListener(){public void onClick(DialogInterface d,int i){recreate();}}).show();}});
+  }catch(Exception e){android.util.Log.w("OTA",e);}}}).start();}
  public void onBackPressed(){if(w.canGoBack())w.goBack();else super.onBackPressed();}
 }
