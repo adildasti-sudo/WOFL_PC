@@ -2,9 +2,9 @@
 
 The app deployment and the database changes are separate. Merging the pull request publishes the web app, but it does **not** run SQL in your Supabase project.
 
-## For your existing Supabase project
+## Earlier migrations (skip if already installed)
 
-Your current schema and approvals scripts are already installed. This migration adds new-expense approvals, rejection reasons, month closing, linked transfers, and reimbursement claims. If you already ran an earlier version of `security_hardening.sql`, run the updated full file again when this PR is ready to deploy; it is safe to re-run. Do not use the new app workflows until both the updated migration and matching app version are in place. Since the pull request is still a draft, do not run this updated SQL in production yet.
+These steps document the earlier app migrations. You have confirmed that your staging Supabase project already has `schema.sql`, `approvals.sql`, `company.sql`, `security_hardening.sql`, and `audit_followup.sql`, so you can skip this section. Do not rerun those files for the vendor and approval-workflow update. Its new, separate migration is documented under **Vendor and review workflow migration** below.
 
 1. **Save a backup first.** In the app, open **Admin → Settings** and download **Full data — JSON**; it now includes reimbursement claim records. Receipt photos are separate: archive each needed month and save the ZIP somewhere safe. Monthly receipt ZIPs include both transaction and reimbursement receipts; the JSON file does not contain the photos.
 2. Open [Supabase](https://supabase.com/dashboard), select the WOFL project, then open **SQL Editor**.
@@ -170,6 +170,60 @@ The follow-up app changes require one additional database migration. It is separ
    - Queue an item offline, reconnect, then use **Profile → Cloud backup → Show sync details** to inspect its state. Test an error only with a deliberate non-production setup; never change production policies to manufacture an error.
 7. After non-production checks and code review, use your normal change approval to run `supabase/audit_followup.sql` against production before releasing the corresponding app version. Keep the migration and app versions together.
 
+## Vendor and review workflow migration
+
+The vendor directory, vendor/invoice/TRN enforcement, rejected-account status, and send-back/edit-before-approval actions require `supabase/audit_workflow.sql`. This migration depends on `audit_followup.sql`. It does not modify existing transaction amounts or other financial records. Do not run it in production before it has passed in a separate staging Supabase project.
+
+For the staging project that already has the earlier migrations:
+
+1. Download a fresh app JSON backup and archive any receipt months you need to keep.
+2. In the repository, open `supabase/audit_workflow.sql` and copy the entire file.
+3. In the staging project's **Supabase Dashboard → SQL Editor**, create a new query, paste the file, and click **Run**. Run it once after `audit_followup.sql`; do not combine it with app deployment automation.
+4. If the editor shows an error, stop and save the complete error output. Do not try partial statements.
+5. In SQL Editor, run these read-only checks:
+
+   ```sql
+   select table_name, column_name
+   from information_schema.columns
+   where table_schema = 'public'
+     and ((table_name = 'transactions' and column_name = 'vendor_id')
+       or (table_name = 'profiles' and column_name in ('approval_status', 'approval_reason')))
+   order by table_name, column_name;
+
+   select indexname
+   from pg_indexes
+   where schemaname = 'public' and tablename = 'vendors'
+     and indexname in ('vendors_name_normalized_unique', 'vendors_trn_normalized_unique');
+
+   select p.proname, pg_get_function_identity_arguments(p.oid) as arguments
+   from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+   where n.nspname = 'public'
+     and p.proname in ('decide_user_access', 'decide_change_request', 'validate_transaction_vendor')
+   order by p.proname;
+
+   select tgname
+   from pg_trigger
+   where tgrelid = 'public.transactions'::regclass
+     and not tgisinternal and tgname = 'b_validate_transaction_vendor';
+   ```
+
+   Confirm the vendor table is readable in Supabase's table editor as an administrator, both unique indexes and all three functions are present, and the vendor trigger query returns one row. The profile query should return `approval_status` and `approval_reason`.
+6. Deploy the matching app build to the staging URL and test with disposable admin/staff accounts:
+   - As admin, add a vendor. Try adding the same name with different capitalization/extra spaces, then the same TRN with a different name. Both duplicates must be rejected. Archive and reactivate a vendor.
+   - As staff, sync and submit an expense using a registered vendor. Vendor, invoice number, and TRN are required; VAT remains optional. Confirm details persist after sync/reload and remain attached to the vendor. Attempt an invoice without a vendor and a direct database submission with a mismatched TRN; both must be refused.
+   - Submit a test expense, then as admin edit its amount/date/category/vendor/invoice details and approve it. Confirm the corrected values appear for staff and in totals. Try a second request and send it back with a correction comment; verify staff sees the comment, can edit and resubmit, and the pending amount does not change the balance until approved. Confirm month close is blocked while a request is pending or sent back. Reject a third request with a comment and verify the reason reaches staff.
+   - Create a new disposable sign-up. As admin approve one account and reject another with a reason. Confirm the rejected user sees the reason and cannot sync or submit claims; confirm an approved user can sign in and sync.
+7. Only after the staging checks pass, arrange a production backup, then run `audit_workflow.sql` manually in production SQL Editor before deploying the matching app. Do not run the migration against a live project as a test.
+
+For a brand-new Supabase project, run `supabase/audit_workflow.sql` after `supabase/audit_followup.sql` as the sixth and final migration below. When setting up the first administrator, also set its approval status:
+
+```sql
+update public.profiles
+set approved = true, approval_status = 'approved', approval_reason = null, is_admin = true
+where lower(email) = lower('you@example.com')
+returning user_id, email, approved, approval_status, is_admin;
+```
+
 ## Backup, restore, MFA, and operational prerequisites
 
 - Supabase backup schedules, point-in-time recovery, retention, and storage restore options depend on the project's current plan and region. Check **Project → Database → Backups** and the current plan limits in the Supabase dashboard; do not assume the free tier provides scheduled backups or point-in-time recovery. This repository does not create a scheduled backup job or send company data to a third-party service.
@@ -193,6 +247,8 @@ Run these files in **SQL Editor**, one at a time and in this order:
 2. `supabase/approvals.sql`
 3. `supabase/company.sql`
 4. `supabase/security_hardening.sql`
+5. `supabase/audit_followup.sql`
+6. `supabase/audit_workflow.sql`
 
 Then create your first account through the app. In Supabase SQL Editor, replace the example email below with the email you used and run:
 

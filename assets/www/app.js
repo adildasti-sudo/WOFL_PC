@@ -99,6 +99,7 @@ let state = {
   incomingTransfersError: '',
   categories: [],
   appearance: 'system',
+  vendors: [],
   companyPolicies: { receiptRequired: false, categoryMonthlyLimits: {}, floatLimits: {} },
   accountFloatLimit: null,
   currentView: 'dashboard',
@@ -234,6 +235,9 @@ function dbReplaceAll(data) {
     }
     if (data.settings && data.settings.companyPolicies && typeof data.settings.companyPolicies === 'object') {
       stores.settings.put({ id: 'companyPolicies', value: data.settings.companyPolicies });
+    }
+    if (data.settings && Array.isArray(data.settings.companyVendors)) {
+      stores.settings.put({ id: 'companyVendors', vendors: data.settings.companyVendors });
     }
     if (data.settings && data.settings.accountFloatLimit !== undefined) {
       const limit = Number(data.settings.accountFloatLimit);
@@ -619,9 +623,9 @@ function entryTitle(t) {
 
 function balanceTransactions(transactions) {
   return transactions.flatMap((entry) => {
-    if (entry.approvalIsNew && ['pending', 'rejected'].includes(entry.approvalStatus)) return [];
+    if (entry.approvalIsNew && ['pending', 'needs_changes', 'rejected'].includes(entry.approvalStatus)) return [];
     if (entry.type === 'transfer' && ['rejected', 'cancelled'].includes(entry.transferStatus)) return [];
-    return [entry.approvalStatus === 'pending' && entry.approvalSnapshot ? entry.approvalSnapshot : entry];
+    return [['pending', 'needs_changes'].includes(entry.approvalStatus) && entry.approvalSnapshot ? entry.approvalSnapshot : entry];
   });
 }
 
@@ -718,6 +722,7 @@ function buildBackup() {
       settings: {
         appearance: state.appearance,
         companyPolicies: state.companyPolicies,
+        companyVendors: state.vendors,
         accountFloatLimit: state.accountFloatLimit
       }
     }
@@ -798,6 +803,7 @@ async function handleRestoreBackupFile(e) {
       state.employees = data.employees;
       state.transactions = data.transactions;
       state.reimbursements = data.reimbursements;
+      state.vendors = data.settings && Array.isArray(data.settings.companyVendors) ? data.settings.companyVendors : [];
       state.pendingClaimAttachments = [];
       state.categories = data.categories;
       if (data.settings) {
@@ -808,6 +814,7 @@ async function handleRestoreBackupFile(e) {
         if (data.settings.companyPolicies && typeof data.settings.companyPolicies === 'object') {
           state.companyPolicies = data.settings.companyPolicies;
         }
+        if (Array.isArray(data.settings.companyVendors)) state.vendors = data.settings.companyVendors;
         if (data.settings.accountFloatLimit !== undefined) {
           const limit = Number(data.settings.accountFloatLimit);
           state.accountFloatLimit = Number.isFinite(limit) ? limit : null;
@@ -842,6 +849,8 @@ async function loadStateFromDb() {
   const appearance = await dbGet('settings', 'appearance');
   state.appearance = ['system', 'light', 'dark'].includes(appearance && appearance.value) ? appearance.value : 'system';
   const policySettings = await dbGet('settings', 'companyPolicies');
+  const vendorSettings = await dbGet('settings', 'companyVendors');
+  state.vendors = vendorSettings && Array.isArray(vendorSettings.vendors) ? vendorSettings.vendors : [];
   const savedPolicies = policySettings && policySettings.value && typeof policySettings.value === 'object'
     ? policySettings.value : {};
   state.companyPolicies = {
@@ -1201,10 +1210,10 @@ function renderCloudStatus(st) {
   const line = document.getElementById('cloudStatusLine');
   const detail = document.getElementById('cloudStatusDetail');
   const dot = document.getElementById('cloudDot');
-  const labels = { syncing: 'Syncing\u2026', synced: 'Backed up', offline: 'Offline', approval: 'Waiting for approval', error: 'Needs attention', 'signed-out': 'Not signed in' };
+  const labels = { syncing: 'Syncing\u2026', synced: 'Backed up', offline: 'Offline', approval: 'Waiting for approval', rejected: 'Account rejected', error: 'Needs attention', 'signed-out': 'Not signed in' };
   let tone = 'ok';
   if (['offline', 'approval', 'signed-out'].includes(st.phase) || (st.pending && st.phase !== 'syncing')) tone = 'warn';
-  if (st.phase === 'error') tone = 'bad';
+  if (['error', 'rejected'].includes(st.phase)) tone = 'bad';
   if (line) {
     line.textContent = st.pending && st.phase === 'synced' ? `${st.pending} waiting to upload` : (labels[st.phase] || 'Ready');
     dot.className = `cloud-dot cloud-dot-${tone}`;
@@ -1228,6 +1237,7 @@ function renderCloudStatus(st) {
   let showSignIn = false;
   if (st.phase === 'signed-out' && !st.signedIn) { text = 'Not signed in \u2014 your data is not being backed up.'; showSignIn = true; }
   else if (st.phase === 'approval') text = 'Waiting for the administrator to approve your account. Your data is safe on this phone.';
+  else if (st.phase === 'rejected') text = st.message || 'Your account request was rejected. Contact your administrator.';
   else if (st.phase === 'offline' && st.pending) text = `Offline \u2014 ${st.pending} change${st.pending === 1 ? '' : 's'} will upload when you are back online.`;
   else if (st.phase === 'error' && st.message) text = st.message;
   banner.classList.toggle('hidden', !text);
@@ -1356,6 +1366,7 @@ function buildEntryCard(t, opts) {
     status.className = `entry-approval-status entry-approval-${t.approvalStatus}`;
     if (t.approvalStatus === 'pending') status.textContent = t.approvalAction === 'delete' ? 'Deletion waiting for approval'
       : t.approvalIsNew ? 'Waiting for admin approval' : 'Change waiting for approval';
+    else if (t.approvalStatus === 'needs_changes') status.textContent = `Sent back for correction${t.approvalReason ? `: ${t.approvalReason}` : ''}`;
     else if (t.approvalStatus === 'rejected') status.textContent = `Rejected${t.approvalReason ? `: ${t.approvalReason}` : ''}`;
     else status.textContent = 'Approved';
     body.appendChild(status);
@@ -2132,6 +2143,8 @@ function setTxnType(type) {
   document.getElementById('txnCategory').required = showCategory;
   document.getElementById('txnSubcategory').required = showCategory;
   document.getElementById('txnEmployee').required = showTransferEmployee;
+  document.getElementById('txnVendor').required = showCategory;
+  document.getElementById('txnInvoice').required = showCategory;
 
   if (showCategory) {
     const category = populateCategorySelect();
@@ -2153,10 +2166,26 @@ function getActiveTxnType() {
   return active ? active.dataset.type : 'received';
 }
 
+function populateVendorSelect(selectedId, legacyVendor, legacyTrn) {
+  const select = document.getElementById('txnVendor');
+  select.replaceChildren(new Option('Select a managed vendor', ''));
+  state.vendors.forEach((vendor) => {
+    const option = new Option(vendor.name, vendor.id);
+    select.add(option);
+  });
+  if (selectedId && !state.vendors.some((vendor) => vendor.id === selectedId)) {
+    select.add(new Option(`${legacyVendor || 'Previously used vendor'} (inactive)`, selectedId));
+  }
+  select.value = selectedId || '';
+  const selected = state.vendors.find((vendor) => vendor.id === select.value);
+  document.getElementById('txnTrn').value = selected ? selected.vendorTrn : (legacyTrn || '');
+}
+
 function openTransactionModal(id) {
   state.editingTxnId = id || null;
   document.getElementById('txnForm').reset();
-  ['txnVendor', 'txnInvoice', 'txnVat', 'txnTrn'].forEach((field) => { document.getElementById(field).value = ''; });
+  ['txnInvoice', 'txnVat', 'txnTrn'].forEach((field) => { document.getElementById(field).value = ''; });
+  populateVendorSelect();
   state.pendingAttachments = [];
   populateEmployeeSelects();
   populateCategorySelect();
@@ -2168,10 +2197,10 @@ function openTransactionModal(id) {
     document.getElementById('txnAmount').value = t.amount;
     document.getElementById('txnDate').value = t.date;
     document.getElementById('txnNotes').value = t.notes || '';
-    document.getElementById('txnVendor').value = t.vendor || '';
+    const matchingVendor = state.vendors.find((vendor) => vendor.name.trim().toLowerCase() === String(t.vendor || '').trim().toLowerCase());
+    populateVendorSelect(t.vendorId || (matchingVendor && matchingVendor.id), t.vendor, t.vendorTrn);
     document.getElementById('txnInvoice').value = t.invoiceNumber || '';
     document.getElementById('txnVat').value = t.vatAmount ?? '';
-    document.getElementById('txnTrn').value = t.vendorTrn || '';
     state.pendingAttachments = transactionAttachments(t).slice();
 
     if (t.type === 'expense') {
@@ -2208,6 +2237,7 @@ async function handleTxnSubmit(e) {
   const date = document.getElementById('txnDate').value || todayISO();
   const notes = document.getElementById('txnNotes').value.trim();
   if (!notes) { showToast('Notes are required — say what this entry was for'); return; }
+  const existing = state.editingTxnId ? state.transactions.find((t) => t.id === state.editingTxnId) : null;
 
   const record = {
     type, amount, date, notes,
@@ -2235,9 +2265,16 @@ async function handleTxnSubmit(e) {
         return;
       }
     }
-    record.vendor = document.getElementById('txnVendor').value.trim();
+    const selectedVendor = state.vendors.find((vendor) => vendor.id === document.getElementById('txnVendor').value);
+    const existingVendor = existing && existing.vendorId === document.getElementById('txnVendor').value
+      ? { id: existing.vendorId, name: existing.vendor, vendorTrn: existing.vendorTrn } : null;
+    const vendor = selectedVendor || existingVendor;
+    if (!vendor) { showToast('Choose a vendor from the company directory'); return; }
+    record.vendorId = vendor.id;
+    record.vendor = vendor.name;
+    record.vendorTrn = vendor.vendorTrn;
     record.invoiceNumber = document.getElementById('txnInvoice').value.trim();
-    record.vendorTrn = document.getElementById('txnTrn').value.trim();
+    if (!record.invoiceNumber) { showToast('Enter the invoice number'); return; }
     const vatText = document.getElementById('txnVat').value;
     record.vatAmount = vatText === '' ? null : Number(vatText);
     if (record.vatAmount !== null && (!Number.isFinite(record.vatAmount) || record.vatAmount < 0)) {
@@ -2245,7 +2282,8 @@ async function handleTxnSubmit(e) {
       return;
     }
     const duplicate = state.transactions.find((item) => item.id !== state.editingTxnId && item.type === 'expense'
-      && item.date === date && item.category === record.category && Number(item.amount) === amount);
+      && item.date === date && item.category === record.category && Number(item.amount) === amount
+      && item.vendorId === record.vendorId && item.invoiceNumber === record.invoiceNumber);
     if (duplicate && !window.confirm('A similar expense already exists for this date and category. Save this entry anyway?')) return;
   }
   if (type === 'transfer') {
@@ -2292,6 +2330,7 @@ async function handleTxnSubmit(e) {
       record.approvalIsNew = !!(existing && existing.approvalIsNew);
       if (existing && existing.approvalSnapshot) record.approvalSnapshot = existing.approvalSnapshot;
       else if (existing) record.approvalSnapshot = { ...existing };
+      delete record.approvalReason;
     }
     // Receipts the user removed from an already-uploaded entry must also leave the cloud.
     const removedPaths = ((existing && existing.attachments) || [])
@@ -3209,6 +3248,10 @@ function bindEvents() {
   });
   document.querySelectorAll('#txnTypeSegment .segment').forEach((seg) => {
     seg.addEventListener('click', () => setTxnType(seg.dataset.type));
+  });
+  document.getElementById('txnVendor').addEventListener('change', () => {
+    const vendor = state.vendors.find((item) => item.id === document.getElementById('txnVendor').value);
+    document.getElementById('txnTrn').value = vendor ? vendor.vendorTrn : '';
   });
   document.getElementById('txnCategory').addEventListener('change', (e) => populateSubcategories(e.target.value, ''));
   document.getElementById('txnSource').addEventListener('change', (e) => {

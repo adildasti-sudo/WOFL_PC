@@ -464,14 +464,16 @@
     </div>
 
     <div class="optional-details">
-    <p class="optional-details-title">Supplier details <span class="optional">(optional)</span></p>
+    <p class="optional-details-title">Vendor details <span class="required-indicator">(required for expenses)</span></p>
     <div class="field">
       <label for="txnVendor">Vendor</label>
-      <input id="txnVendor" type="text" maxlength="160" autocomplete="organization">
+      <select id="txnVendor">
+        <option value="">Select a managed vendor</option>
+      </select>
     </div>
     <div class="field">
       <label for="txnInvoice">Invoice number</label>
-      <input id="txnInvoice" type="text" maxlength="100">
+      <input id="txnInvoice" type="text" maxlength="100" autocomplete="off">
     </div>
     <div class="field">
       <label for="txnVat">VAT amount (AED)</label>
@@ -480,7 +482,7 @@
     </div>
     <div class="field">
       <label for="txnTrn">Vendor TRN</label>
-      <input id="txnTrn" type="text" maxlength="40">
+      <input id="txnTrn" type="text" maxlength="40" readonly>
     </div>
     </div>
 

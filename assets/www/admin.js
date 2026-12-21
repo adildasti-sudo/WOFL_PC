@@ -46,7 +46,7 @@
   async function enter() {
     const { data: userData } = await sb.auth.getUser();
     const uid = userData && userData.user && userData.user.id;
-    const { data: me, error } = await sb.from('profiles').select('is_admin,approved').eq('user_id', uid).maybeSingle();
+    const { data: me, error } = await sb.from('profiles').select('is_admin,approved,approval_status').eq('user_id', uid).maybeSingle();
     if (error || !me || !me.is_admin || !me.approved) {
       return showLogin('This account is not an administrator. Sign in with the admin account.');
     }
@@ -99,7 +99,7 @@
   }
 
   async function loadApprovals() {
-    const { data, error } = await sb.from('profiles').select('user_id,email,created_at').eq('approved', false).order('created_at');
+    const { data, error } = await sb.from('profiles').select('user_id,email,created_at,approval_status').eq('approval_status', 'pending').order('created_at');
     const rows = $('admApprovalRows');
     $('admApprovalStatus').textContent = '';
     rows.innerHTML = '';
@@ -113,21 +113,32 @@
       const tr = document.createElement('tr');
       const td = document.createElement('td'); td.textContent = p.email || p.user_id;
       const tdBtn = document.createElement('td'); tdBtn.className = 'num';
-      const b = document.createElement('button'); b.className = 'btn btn-small btn-primary'; b.textContent = 'Approve';
-      b.onclick = async () => {
-        b.disabled = true;
-        b.textContent = 'Approving…';
+      const reason = document.createElement('input');
+      reason.type = 'text'; reason.maxLength = 500; reason.placeholder = 'Reason required to reject';
+      reason.setAttribute('aria-label', `Reason to reject ${p.email || p.user_id}`);
+      const approve = document.createElement('button'); approve.className = 'btn btn-small btn-primary'; approve.textContent = 'Approve';
+      const reject = document.createElement('button'); reject.className = 'btn btn-small btn-secondary'; reject.textContent = 'Reject';
+      const decide = async (approvalStatus) => {
+        if (approvalStatus === 'rejected' && !reason.value.trim()) {
+          $('admApprovalStatus').textContent = 'Enter a reason before rejecting this account.';
+          reason.focus();
+          return;
+        }
+        approve.disabled = reject.disabled = true;
         try {
-          const { error: updateError } = await sb.from('profiles').update({ approved: true }).eq('user_id', p.user_id);
+          const { error: updateError } = await sb.rpc('decide_user_access', {
+            p_user_id: p.user_id, p_status: approvalStatus, p_reason: reason.value.trim() || null
+          });
           if (updateError) throw updateError;
           await Promise.all([loadApprovals(), loadStats()]);
         } catch (updateError) {
-          b.disabled = false;
-          b.textContent = 'Approve';
-          $('admApprovalStatus').textContent = `Could not approve this account: ${updateError.message || updateError}`;
+          approve.disabled = reject.disabled = false;
+          $('admApprovalStatus').textContent = `Could not ${approvalStatus === 'approved' ? 'approve' : 'reject'} this account: ${updateError.message || updateError}`;
         }
       };
-      tdBtn.appendChild(b); tr.append(td, tdBtn); rows.appendChild(tr);
+      approve.onclick = () => decide('approved');
+      reject.onclick = () => decide('rejected');
+      tdBtn.append(reason, approve, reject); tr.append(td, tdBtn); rows.appendChild(tr);
     });
   }
 

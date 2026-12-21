@@ -24,6 +24,15 @@ function getTransactionRow(transaction) {
   return window.Cloud._test.txnRow(transaction, 'user-id');
 }
 
+function getLocalTransaction(row) {
+  const window = {
+    WOFL_CLOUD: { url: 'https://example.invalid', anonKey: 'test-key' },
+    supabase: { createClient: () => ({ auth: { onAuthStateChange() {} } }) }
+  };
+  vm.runInNewContext(cloudSource, { window, Blob, Uint8Array, atob });
+  return window.Cloud._test.localTxnFromRow(row, null, new Map());
+}
+
 async function processRecoveryRedirect(href, auth) {
   let cleanedUrl;
   const window = {
@@ -104,8 +113,9 @@ test('receipt uploads cannot replace an existing object', async () => {
 test('optional supplier details sync without calculating VAT', () => {
   const row = getTransactionRow({
     uid: 'txn-id', type: 'expense', amount: 25, date: '2026-12-01',
-    vendor: 'Local supplier', invoiceNumber: 'INV-42', vatAmount: 1.25, vendorTrn: 'TRN-100'
+    vendorId: 'vendor-uuid', vendor: 'Local supplier', invoiceNumber: 'INV-42', vatAmount: 1.25, vendorTrn: 'TRN-100'
   });
+  assert.equal(row.vendor_id, 'vendor-uuid');
   assert.equal(row.vendor, 'Local supplier');
   assert.equal(row.invoice_number, 'INV-42');
   assert.equal(row.vat_amount, 1.25);
@@ -116,6 +126,17 @@ test('optional supplier details sync without calculating VAT', () => {
   assert.equal(withoutDetails.invoice_number, null);
   assert.equal(withoutDetails.vat_amount, null);
   assert.equal(withoutDetails.vendor_trn, null);
+});
+
+test('managed vendor id is retained when transactions download from Supabase', () => {
+  const transaction = getLocalTransaction({
+    uid: 'txn-id', type: 'expense', amount: '25.00', txn_date: '2026-12-01',
+    vendor_id: 'vendor-uuid', vendor: 'Local supplier', invoice_number: 'INV-42',
+    vat_amount: null, vendor_trn: 'TRN-100', attachments: []
+  });
+  assert.equal(transaction.vendorId, 'vendor-uuid');
+  assert.equal(transaction.vendor, 'Local supplier');
+  assert.equal(transaction.invoiceNumber, 'INV-42');
 });
 
 test('password recovery sets the reset session and removes tokens from the URL', async () => {
