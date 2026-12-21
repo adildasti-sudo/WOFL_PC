@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
-      - run: sudo apt-get update && sudo apt-get install -y aapt apksigner zipalign dalvik-exchange
+      - run: sudo apt-get update && sudo apt-get install -y dalvik-exchange
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
