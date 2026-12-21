@@ -1,29 +1,41 @@
 /* Admin: change approvals and staff reports */
 (function () {
   const cfg = window.WOFL_CLOUD, main = document.getElementById('admMain');
+  if (!cfg || !cfg.url || !cfg.anonKey || !window.supabase) return;
   const sb = window.supabase.createClient(cfg.url, cfg.anonKey, { auth: { storageKey: 'wofl-petty-cash-auth', detectSessionInUrl: false } });
   const el = (tag, text, parent, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; if (parent) parent.appendChild(e); return e; };
   const money = (n) => Number(n || 0).toLocaleString('en', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  const box = el('div'); main.prepend(box);
-  const card = (title) => { const c = el('div', null, box, 'adm-card'); el('h2', title, c); return c; };
-  const reqs = card('Changes waiting for approval'), reqList = el('div', null, reqs);
-  const shared = card('Company team and categories');
+  const card = (title, viewId) => { const c = el('div', null, document.getElementById(viewId), 'adm-card'); el('h2', title, c); return c; };
+  const reqs = card('Changes waiting for approval', 'admView-approvals'), reqList = el('div', 'Loading approval requests…', reqs, 'adm-log');
+  const shared = card('Company team and categories', 'admView-people');
   el('p', 'Set them up on your own Team screen and categories, sync, then publish to all staff.', shared, 'sub');
   el('button', 'Publish to all users', shared, 'btn btn-primary btn-block').onclick = async () => {
-    const me = (await sb.auth.getSession()).data.session.user.id;
-    const [team, mine] = await Promise.all([
-      sb.from('employees').select('uid,name,role').eq('user_id', me).is('deleted_at', null),
-      sb.from('user_settings').select('categories').eq('user_id', me).maybeSingle()]);
-    if (team.error || mine.error) return alert((team.error || mine.error).message);
-    if (!confirm(`Publish ${team.data.length} team member(s) and your categories to everyone?`)) return;
-    const { error } = await sb.from('company').upsert({ id: 1, team: team.data, categories: mine.data && mine.data.categories, updated_at: new Date().toISOString() });
-    alert(error ? error.message : 'Published. Staff get it at their next sync.');
+    const button = shared.querySelector('button');
+    button.disabled = true;
+    try {
+      const session = await sb.auth.getSession();
+      const me = session.data && session.data.session && session.data.session.user.id;
+      if (!me) throw new Error('Sign in again before publishing the shared team.');
+      const [team, mine] = await Promise.all([
+        sb.from('employees').select('uid,name,role').eq('user_id', me).is('deleted_at', null),
+        sb.from('user_settings').select('categories').eq('user_id', me).maybeSingle()]);
+      if (team.error || mine.error) throw (team.error || mine.error);
+      if (!await window.confirmAdminAction(`Publish ${team.data.length} team member(s) and your categories to everyone?`)) return;
+      const { error } = await sb.from('company').upsert({ id: 1, team: team.data, categories: mine.data && mine.data.categories, updated_at: new Date().toISOString() });
+      if (error) throw error;
+      publishStatus.textContent = 'Published. Staff receive the shared team at their next sync.';
+      publishStatus.classList.remove('bad');
+    } catch (error) {
+      publishStatus.textContent = `Could not publish: ${error.message || error}`;
+      publishStatus.classList.add('bad');
+    } finally { button.disabled = false; }
   };
-  const users = card('Users'), userList = el('div', null, users);
-  const rep = card('Staff report');
+  const publishStatus = el('p', '', shared, 'adm-log');
+  const users = card('Users', 'admView-people'), userList = el('div', 'Loading users…', users, 'adm-log');
+  const rep = card('Staff report', 'admView-reports');
   const month = el('input', null, rep); month.type = 'month';
   el('p', 'Leave the month empty for all time.', rep, 'sub');
-  const out = el('div', null, rep); out.style.overflowX = 'auto';
+  const out = el('div', 'Loading reports…', rep, 'adm-log');
   let staff = [], txns = [], names = new Map();
 
   async function all(table) {
@@ -35,24 +47,59 @@
       if (data.length < 1000) return rows;
     }
   }
-  const table = (parent, head) => { const t = el('table', null, parent, 'adm-table'), r = el('tr', null, t); head.forEach((h) => el('th', h, r)); return t; };
-  const row = (t, cells) => { const r = el('tr', null, t); cells.forEach((c) => el('td', c, r)); return r; };
+  const table = (parent, head) => {
+    const wrap = el('div', null, parent, 'adm-table-wrap');
+    const t = el('table', null, wrap, 'adm-table');
+    const r = el('tr', null, el('thead', null, t));
+    head.forEach((h, i) => { const cell = el('th', h, r); if (i) cell.className = 'num'; });
+    el('tbody', null, t);
+    return t;
+  };
+  const row = (t, cells) => {
+    const r = el('tr', null, t.tBodies[0]);
+    cells.forEach((c, i) => { const cell = el('td', c, r); if (i) cell.className = 'num'; });
+    return r;
+  };
   const describe = (t) => `${t.txn_date} · ${t.type} · ${money(t.amount)} · ${[t.category, t.subcategory, t.employee_name, t.notes].filter(Boolean).join(' / ')} · ${(t.attachments || []).length} receipt(s)`;
+
+  function renderOverview() {
+    const active = txns.filter((t) => !t.deleted_at);
+    const totals = { received: 0, expense: 0, transfer: 0 };
+    active.forEach((t) => { if (Object.prototype.hasOwnProperty.call(totals, t.type)) totals[t.type] += Number(t.amount); });
+    const balance = totals.received - totals.expense - totals.transfer;
+    const card = document.getElementById('admOverviewBalance');
+    document.getElementById('admBalanceValue').textContent = `AED ${money(balance)}`;
+    document.getElementById('admBalanceReceived').textContent = `AED ${money(totals.received)}`;
+    document.getElementById('admBalanceExpenses').textContent = `AED ${money(totals.expense)}`;
+    document.getElementById('admBalanceTransferred').textContent = `AED ${money(totals.transfer)}`;
+    document.getElementById('admBalanceMeta').textContent = active.length
+      ? `${active.length} active entr${active.length === 1 ? 'y' : 'ies'} across all approved users`
+      : 'No entries recorded yet.';
+    card.classList.toggle('is-negative', balance < 0);
+    card.classList.toggle('is-positive', balance >= 0);
+  }
 
   async function loadUsers(profiles) {
     const me = (await sb.auth.getSession()).data.session.user.id;
     userList.textContent = '';
+    if (!profiles.length) userList.textContent = 'No accounts found.';
     profiles.sort((a, b) => a.approved - b.approved).forEach((p) => {
       const d = el('div', null, userList, 'adm-step2');
       el('strong', names.get(p.user_id) || p.user_id, d);
       el('p', `${p.email} · ${!p.approved ? 'Waiting / blocked' : p.is_admin ? 'Admin' : 'Staff'}${p.user_id === me ? ' (you)' : ''}`, d);
       if (p.user_id === me) return;
       const act = (label, change) => {
-        el('button', label, d, 'btn btn-small btn-secondary').onclick = async () => {
-          if (!confirm(`${label}: ${p.email}?`)) return;
+        el('button', label, d, 'btn btn-small btn-secondary').onclick = async (event) => {
+          if (!await window.confirmAdminAction(`${label}: ${p.email}?`)) return;
+          const button = event.currentTarget;
+          button.disabled = true;
           const { error } = await sb.from('profiles').update(change).eq('user_id', p.user_id);
-          if (error) alert(error.message);
-          load();
+          if (error) {
+            button.disabled = false;
+            userStatus.textContent = `Could not update ${p.email}: ${error.message}`;
+            return;
+          }
+          await load();
         };
       };
       if (!p.approved) act('Approve', { approved: true });
@@ -62,45 +109,68 @@
       }
     });
   }
+  const userStatus = el('p', '', users, 'adm-log');
 
   async function loadRequests() {
     const { data, error } = await sb.from('change_requests').select('*').eq('status', 'pending').order('created_at');
-    reqList.textContent = error ? error.message : data.length ? '' : 'Nothing waiting.';
+    reqList.textContent = error ? `Could not load approval requests: ${error.message}` : data.length ? '' : 'Nothing waiting.';
     (data || []).forEach((c) => {
       const d = el('div', null, reqList, 'adm-step2');
       el('strong', `${names.get(c.user_id) || c.user_id}: ${c.new_row.deleted_at ? 'DELETE' : 'EDIT'}`, d);
       el('p', `Now: ${describe(c.old_row)}`, d);
       if (!c.new_row.deleted_at) el('p', `Requested: ${describe(c.new_row)}`, d);
       [['Approve', true, 'btn-primary'], ['Reject', false, 'btn-secondary']].forEach(([label, ok, cls]) => {
-        el('button', label, d, `btn btn-small ${cls}`).onclick = async () => {
+        el('button', label, d, `btn btn-small ${cls}`).onclick = async (event) => {
+          const button = event.currentTarget;
+          button.disabled = true;
           const { error: e } = await sb.rpc('decide_change', { req: c.id, ok });
-          if (e) return alert(e.message);
+          if (e) {
+            button.disabled = false;
+            reqList.setAttribute('role', 'alert');
+            reqList.textContent = `Could not ${ok ? 'approve' : 'reject'} this change: ${e.message}`;
+            return;
+          }
           if (ok) {
             const keep = new Set((c.new_row.deleted_at ? [] : c.new_row.attachments).map((a) => a.id));
             const gone = c.old_row.attachments.filter((a) => a.path && !keep.has(a.id)).map((a) => a.path);
-            if (gone.length) await sb.storage.from('receipts').remove(gone);
+            if (gone.length) {
+              const { error: removeError } = await sb.storage.from('receipts').remove(gone);
+              if (removeError) reqList.textContent = `The change was approved, but some old receipt files could not be removed: ${removeError.message}`;
+            }
           }
-          load();
+          await load();
         };
       });
     });
   }
 
   function render() {
+    renderOverview();
     out.textContent = '';
     const list = txns.filter((t) => !t.deleted_at && (!month.value || t.txn_date.startsWith(month.value)));
+    if (!list.length) el('p', 'No entries for this period.', out, 'adm-log');
     const sum = new Map();
     names.forEach((n, id) => sum.set(id, { received: 0, expense: 0, transfer: 0 }));
     list.forEach((t) => { if (sum.has(t.user_id)) sum.get(t.user_id)[t.type] += Number(t.amount); });
-    const t = table(out, ['Staff (tap)', 'Received', 'Spent', 'Transferred', month.value ? 'Net' : 'Balance']);
+    const t = table(out, ['Person', 'Received', 'Spent', month.value ? 'Net' : 'Balance']);
     const total = { received: 0, expense: 0, transfer: 0 };
-    const cells = (name, s) => [name, money(s.received), money(s.expense), money(s.transfer), money(s.received - s.expense - s.transfer)];
+    const cells = (name, s) => [name, money(s.received), money(s.expense), money(s.received - s.expense - s.transfer)];
     const detail = el('div', null, out);
     sum.forEach((s, id) => {
       Object.keys(total).forEach((k) => { total[k] += s[k]; });
-      row(t, cells(names.get(id), s)).onclick = () => showStaff(detail, names.get(id), Object.assign(list.filter((x) => x.user_id === id), { uid: id }));
+      const reportRow = row(t, cells(names.get(id), s));
+      const balance = s.received - s.expense - s.transfer;
+      reportRow.lastElementChild.classList.add(balance < 0 ? 'balance-negative' : 'balance-positive');
+      reportRow.tabIndex = 0;
+      reportRow.setAttribute('role', 'button');
+      reportRow.setAttribute('aria-label', `View entries for ${names.get(id)}`);
+      reportRow.onclick = () => showStaff(detail, names.get(id), Object.assign(list.filter((x) => x.user_id === id), { uid: id }));
+      reportRow.onkeydown = (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); reportRow.click(); } };
     });
-    row(t, cells('TOTAL', total)).style.fontWeight = '700';
+    const totalRow = row(t, cells('TOTAL', total));
+    totalRow.style.fontWeight = '700';
+    totalRow.lastElementChild.classList.add(total.received - total.expense - total.transfer < 0 ? 'balance-negative' : 'balance-positive');
+    el('p', 'Balances include money transferred to team members.', out, 'adm-log');
     el('h2', 'Spending by category', out);
     const cats = new Map();
     list.filter((x) => x.type === 'expense').forEach((x) => cats.set(x.category || 'Other', (cats.get(x.category || 'Other') || 0) + Number(x.amount)));
@@ -113,14 +183,24 @@
     el('h2', `${name}: ${list.length} entries`, parent);
     const team = staff.filter((e) => e.user_id === list.uid && !e.deleted_at).map((e) => e.role ? `${e.name} (${e.role})` : e.name);
     el('p', `Team: ${team.join(', ') || 'none'}`, parent);
-    const t = table(parent, ['Entry', 'Receipts']);
+    const entries = el('div', null, parent);
     list.sort((a, b) => b.txn_date.localeCompare(a.txn_date)).forEach((x) => {
-      const cell = el('td', null, row(t, [describe(x)]));
+      const cell = el('div', null, entries, 'adm-step2');
+      const heading = el('div', null, cell);
+      heading.style.display = 'flex';
+      heading.style.justifyContent = 'space-between';
+      heading.style.gap = '12px';
+      el('strong', `${x.txn_date} · ${x.type}`, heading);
+      el('strong', `AED ${money(x.amount)}`, heading);
+      el('p', [x.category, x.subcategory, x.employee_name, x.notes].filter(Boolean).join(' · ') || 'No details', cell);
       (x.attachments || []).filter((a) => a.path && !a.archived).forEach((a, i) => {
-        const b = el('button', `View ${i + 1}`, cell, 'linkbtn');
+        const b = el('button', `View receipt ${i + 1}`, cell, 'linkbtn');
         b.onclick = async () => {
           const { data, error } = await sb.storage.from('receipts').createSignedUrl(a.path, 300);
-          if (error) return alert(error.message);
+          if (error) {
+            b.textContent = `Could not open receipt: ${error.message}`;
+            return;
+          }
           location.href = data.signedUrl;
         };
       });
@@ -131,12 +211,20 @@
   async function load() {
     try {
       const [t, profiles, settings] = await Promise.all([all('transactions'), sb.from('profiles').select('user_id,email,approved,is_admin'), sb.from('user_settings').select('user_id,profile')]);
+      if (profiles.error || settings.error) throw (profiles.error || settings.error);
       txns = t;
       names = new Map((profiles.data || []).map((p) => [p.user_id, p.email]));
       (settings.data || []).forEach((s) => { if (s.profile && s.profile.fullName) names.set(s.user_id, s.profile.fullName); });
       render(); await loadUsers(profiles.data || []); await loadRequests();
       staff = await all('employees');
-    } catch (e) { out.textContent = `Could not load: ${e.message}`; }
+    } catch (e) {
+      const message = e.message || e;
+      document.getElementById('admBalanceValue').textContent = 'Unavailable';
+      document.getElementById('admBalanceMeta').textContent = `Could not load balances: ${message}`;
+      out.textContent = `Could not load report data: ${message}`;
+      userList.textContent = `Could not load users: ${message}`;
+      reqList.textContent = `Could not load approvals: ${message}`;
+    }
   }
   month.onchange = render;
   const start = () => { if (!main.classList.contains('hidden')) load(); };

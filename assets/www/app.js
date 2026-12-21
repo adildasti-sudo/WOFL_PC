@@ -656,15 +656,17 @@ function showToast(msg) {
 // ---------------------------------------------------------------------------
 
 const BACKUP_FORMAT = 'wofl-petty-cash-backup';
-const BACKUP_VERSION = 2;
+const BACKUP_VERSION = 3;
 
 function buildBackup() {
+  const cloudStatus = Cloud.getStatus();
   // Attachments are stored in each transaction as data URLs, so this JSON file
   // contains the original receipt images and PDFs as well as the ledger data.
   return {
     format: BACKUP_FORMAT,
     version: BACKUP_VERSION,
     exportedAt: new Date().toISOString(),
+    ownerId: cloudStatus.signedIn ? cloudStatus.userId : null,
     data: {
       profile: state.profile,
       employees: state.employees,
@@ -675,8 +677,12 @@ function buildBackup() {
 }
 
 function validateBackup(backup) {
-  if (!backup || typeof backup !== 'object' || backup.format !== BACKUP_FORMAT || ![1, BACKUP_VERSION].includes(backup.version)) {
+  if (!backup || typeof backup !== 'object' || backup.format !== BACKUP_FORMAT || ![1, 2, BACKUP_VERSION].includes(backup.version)) {
     throw new Error('This is not a compatible WOFL Petty Cash backup file');
+  }
+  if (backup.ownerId !== undefined && backup.ownerId !== null
+    && (typeof backup.ownerId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(backup.ownerId))) {
+    throw new Error('This backup has invalid account ownership data');
   }
   const data = backup.data;
   if (!data || typeof data !== 'object' || !Array.isArray(data.employees) || !Array.isArray(data.transactions)) {
@@ -693,7 +699,7 @@ function validateBackup(backup) {
   }
   const categories = backup.version === 1 ? defaultCategories() : normaliseCategories(data.categories);
   if (!categories) throw new Error('This backup has invalid category data');
-  return { ...data, categories };
+  return { ...data, categories, backupOwnerId: backup.ownerId || null };
 }
 
 function downloadBackup() {
@@ -719,8 +725,17 @@ async function handleRestoreBackupFile(e) {
     return;
   }
 
+  const cloudStatus = Cloud.getStatus();
+  if (data.backupOwnerId && (!cloudStatus.signedIn || cloudStatus.userId !== data.backupOwnerId)) {
+    showToast(cloudStatus.signedIn
+      ? 'This backup belongs to a different account. Sign in to its original account before restoring.'
+      : 'Sign in to the account that created this backup before restoring.');
+    return;
+  }
+
   const attachmentCount = data.transactions.reduce((count, transaction) => count + transactionAttachments(transaction).length, 0);
-  openConfirmOverSheet(null, 'Restore this backup?', `This will replace all current data on this device with ${data.transactions.length} entries, ${data.employees.length} employees, and ${attachmentCount} attached bill${attachmentCount === 1 ? '' : 's'}.`, async () => {
+  const ownershipWarning = data.backupOwnerId ? '' : ' This older or offline backup does not identify an account; while signed in, its data may sync to the current account.';
+  openConfirmOverSheet(null, 'Restore this backup?', `This will replace all current data on this device with ${data.transactions.length} entries, ${data.employees.length} employees, and ${attachmentCount} attached bill${attachmentCount === 1 ? '' : 's'}.${ownershipWarning}`, async () => {
     try {
       await dbReplaceAll(data);
       state.profile = data.profile;

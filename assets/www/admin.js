@@ -12,7 +12,7 @@
 
   if (!cfg.url || !cfg.anonKey) {
     $('admLogin').classList.remove('hidden');
-    $('admLoginMsg').textContent = 'config.js has no Supabase URL / key yet.';
+    $('admLoginMsg').textContent = 'Cloud sync is not configured. Add the project URL and key in config.js before signing in.';
     $('admLoginMsg').classList.remove('hidden');
     return;
   }
@@ -33,7 +33,10 @@
   }
 
   function showLogin(msg) {
+    document.body.classList.add('is-guest');
+    $('admPageTitle').textContent = 'Administrator sign-in';
     $('admMain').classList.add('hidden');
+    document.querySelectorAll('.adm-nav').forEach((nav) => nav.classList.add('hidden'));
     $('admSignOut').classList.add('hidden');
     $('admLogin').classList.remove('hidden');
     $('admLoginMsg').textContent = msg || '';
@@ -49,6 +52,9 @@
     }
     $('admLogin').classList.add('hidden');
     $('admMain').classList.remove('hidden');
+    document.body.classList.remove('is-guest');
+    $('admPageTitle').textContent = 'Home';
+    document.querySelectorAll('.adm-nav').forEach((nav) => nav.classList.remove('hidden'));
     $('admSignOut').classList.remove('hidden');
     await refreshAll();
   }
@@ -81,6 +87,7 @@
   async function loadStats() {
     const { data, error } = await sb.rpc('admin_stats');
     if (error) { $('mCounts').textContent = `Could not load usage: ${error.message}`; return; }
+    if (!data) { $('mCounts').textContent = 'Usage information is not available right now.'; return; }
     const avg = monthlyBytes.length ? monthlyBytes.reduce((a, b) => a + b, 0) / monthlyBytes.length : 0;
     const left = STORAGE_LIMIT - data.storage_bytes;
     let note = `${data.storage_files} receipt files stored.`;
@@ -92,16 +99,34 @@
   }
 
   async function loadApprovals() {
-    const { data } = await sb.from('profiles').select('user_id,email,created_at').eq('approved', false).order('created_at');
+    const { data, error } = await sb.from('profiles').select('user_id,email,created_at').eq('approved', false).order('created_at');
     const rows = $('admApprovalRows');
+    $('admApprovalStatus').textContent = '';
     rows.innerHTML = '';
+    if (error) {
+      $('admApprovals').classList.remove('hidden');
+      $('admApprovalStatus').textContent = `Could not load account approvals: ${error.message}`;
+      return;
+    }
     $('admApprovals').classList.toggle('hidden', !(data && data.length));
     (data || []).forEach((p) => {
       const tr = document.createElement('tr');
       const td = document.createElement('td'); td.textContent = p.email || p.user_id;
       const tdBtn = document.createElement('td'); tdBtn.className = 'num';
       const b = document.createElement('button'); b.className = 'btn btn-small btn-primary'; b.textContent = 'Approve';
-      b.onclick = async () => { b.disabled = true; await sb.from('profiles').update({ approved: true }).eq('user_id', p.user_id); loadApprovals(); loadStats(); };
+      b.onclick = async () => {
+        b.disabled = true;
+        b.textContent = 'Approving…';
+        try {
+          const { error: updateError } = await sb.from('profiles').update({ approved: true }).eq('user_id', p.user_id);
+          if (updateError) throw updateError;
+          await Promise.all([loadApprovals(), loadStats()]);
+        } catch (updateError) {
+          b.disabled = false;
+          b.textContent = 'Approve';
+          $('admApprovalStatus').textContent = `Could not approve this account: ${updateError.message || updateError}`;
+        }
+      };
       tdBtn.appendChild(b); tr.append(td, tdBtn); rows.appendChild(tr);
     });
   }
@@ -112,7 +137,15 @@
     const { data, error } = await sb.from('receipt_usage').select('month,files,bytes');
     const body = $('admMonthRows');
     body.innerHTML = '';
-    if (error) { body.innerHTML = `<tr><td colspan="4">${error.message}</td></tr>`; return; }
+    if (error) {
+      const row = document.createElement('tr');
+      const cell = document.createElement('td');
+      cell.colSpan = 4;
+      cell.textContent = `Could not load receipt months: ${error.message}`;
+      row.appendChild(cell);
+      body.appendChild(row);
+      return;
+    }
     const byMonth = new Map();
     (data || []).forEach((r) => {
       const k = monthKey(r.month);
@@ -248,6 +281,8 @@
       await refreshAll();
     } catch (err) {
       log('admArchiveLog', `Stopped: ${err.message || err}. Some files may already be removed \u2014 your ZIP has all of them.`);
+    } finally {
+      if (pendingArchive) $('admDeleteBtn').disabled = !$('admSavedConfirm').checked;
     }
   });
 
@@ -333,5 +368,5 @@
   }
 
   window.WoflAdmin = { _test: { buildZip, crc32 } };
-  boot().catch((e) => showLogin(e.message || String(e)));
+  boot().catch((e) => showLogin(`Could not open administrator tools: ${e.message || e}`));
 }());

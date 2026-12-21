@@ -454,8 +454,12 @@
   async function uploadAttachment(userId, txnUid, att) {
     const blob = dataUrlToBlob(att.dataUrl);
     const path = `${userId}/${txnUid}/${att.id}.${extFor(att.mime)}`;
-    const { error } = await client().storage.from(BUCKET).upload(path, blob, { contentType: att.mime, upsert: true, cacheControl: '31536000' });
-    if (error) throw error;
+    const storage = client().storage.from(BUCKET);
+    const { error } = await storage.upload(path, blob, { contentType: att.mime, upsert: false, cacheControl: '31536000' });
+    if (error) {
+      const { data: existing, error: readError } = await storage.download(path);
+      if (readError || !existing) throw error;
+    }
     return path;
   }
 
@@ -902,6 +906,6 @@
     newUid, hashUid, compressFile, ensureCompressed,
     queueTxn, queueTxnDelete, queueEmp, queueEmpDelete, queueSettings, afterRestore, pendingCount, legacyInfo, dismissMigration,
     imageUrl, hydrate, exportDataUrl, companyTotals,
-    _test: { compressImageBlob, dataUrlToBlob, blobToDataUrl, txnRow, supportsWebp }
+    _test: { compressImageBlob, dataUrlToBlob, blobToDataUrl, txnRow, supportsWebp, uploadAttachment }
   };
 }());
