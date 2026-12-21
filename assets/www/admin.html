@@ -203,6 +203,24 @@
     .adm-confirm form p + button { grid-column: 1; }
     .adm-confirm form button { min-height: 46px; }
   }
+
+  /* Layout fixes: nothing cut off */
+  .adm-view { grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr)); }
+  #admView-approvals > .adm-card, #admView-reports > .adm-card { grid-column: 1 / -1; }
+  #admApprovalRows tr { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: 15px; margin-bottom: 9px; }
+  #admApprovalRows td:first-child { flex: 1 1 220px; border: 0; padding: 0; }
+  #admApprovalRows td:last-child { display: flex; flex: 1 1 380px; flex-wrap: wrap; gap: 8px; padding: 0; border: 0; white-space: normal; }
+  #admApprovalRows td:last-child input { flex: 1 1 200px; width: auto; max-width: none; margin: 0; }
+  #admApprovalRows td:last-child .btn { flex: 1 0 auto; margin: 0; }
+  #admApprovalRows td::before { display: none; }
+  .adm-table td.num { white-space: normal; }
+  .adm-activity-copy strong { white-space: normal; overflow-wrap: anywhere; }
+  @media (max-width: 480px) {
+    .adm-table tbody tr { grid-template-columns: minmax(0, 1fr); }
+    #admApprovalRows td { flex-basis: 100%; }
+    #admApprovalRows td:last-child { flex-basis: 100%; }
+    #admApprovalRows td:last-child input { flex-basis: 100%; }
+  }
 </style>
 </head>
 <body class="admin-page is-guest">

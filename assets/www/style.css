@@ -1053,3 +1053,32 @@ button:disabled { cursor: not-allowed; opacity: 0.58; }
   .sheet { padding-right: 16px; padding-left: 16px; }
   .entry-card { gap: 9px; padding: 11px; }
 }
+
+/* ---------------------------------- Layout fixes: nothing cut off ---------------------------------- */
+
+/* Entry names and notes wrap instead of ending in "..." */
+.entry-title, .employee-name { white-space: normal; overflow: visible; overflow-wrap: anywhere; }
+.hero-amount { font-size: clamp(28px, 8.6vw, 48px); white-space: normal; }
+.section-head { gap: 12px; }
+.section-head .btn { flex-shrink: 0; white-space: nowrap; }
+.filter-row .chip { flex: 1 1 auto; padding-inline: 8px; }
+.filter-row-dates { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; }
+.filter-row-dates .field input { min-width: 0; padding-inline: 8px; }
+.filter-row-dates .linkbtn { grid-column: 1 / -1; justify-self: end; }
+/* Room to scroll the last row clear of the + button */
+.app { padding-bottom: calc(160px + env(safe-area-inset-bottom)); }
+
+@media (max-width: 480px) {
+  .stat-row { grid-template-columns: minmax(0, 1fr); gap: 7px; }
+  .stat-chip { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .stat-label { margin: 0; }
+  .stat-value { font-size: 16px; text-align: right; }
+  .entry-card { display: grid; grid-template-columns: auto minmax(0, 1fr); row-gap: 4px; }
+  .entry-badge { grid-row: 1 / span 2; align-self: start; }
+  .entry-body, .entry-amount { grid-column: 2; }
+}
+
+@media (min-width: 900px) {
+  .app, .bottomnav, .sheet:not(.sheet-small) { max-width: 720px; }
+  .fab { right: calc(50vw - 340px); }
+}
