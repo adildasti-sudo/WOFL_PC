@@ -8,7 +8,10 @@
   const card = (title, viewId) => { const c = el('div', null, document.getElementById(viewId), 'adm-card'); el('h2', title, c); return c; };
   const reqs = card('Changes waiting for approval', 'admView-approvals'), reqList = el('div', 'Loading approval requests…', reqs, 'adm-log');
   const shared = card('Company team and categories', 'admView-people');
-  el('p', 'Set them up on your own Team screen and categories, sync, then publish to all staff.', shared, 'sub');
+  el('p', 'Set up the team and categories, link each team member to their app account, then publish to all staff. Account links save immediately.', shared, 'sub');
+  const linkList = el('div', 'Loading team links…', shared, 'adm-log');
+  const linkStatus = el('p', '', shared, 'adm-log');
+  let linkAssignments = new Map();
   el('button', 'Publish to all users', shared, 'btn btn-primary btn-block').onclick = async () => {
     const button = shared.querySelector('button');
     button.disabled = true;
@@ -20,10 +23,20 @@
         sb.from('employees').select('uid,name,role').eq('user_id', me).is('deleted_at', null),
         sb.from('user_settings').select('categories').eq('user_id', me).maybeSingle()]);
       if (team.error || mine.error) throw (team.error || mine.error);
+      const linkedUsers = [...linkAssignments.values()].filter(Boolean);
+      if (new Set(linkedUsers).size !== linkedUsers.length) throw new Error('Each app account can be linked to only one team member.');
       if (!await window.confirmAdminAction(`Publish ${team.data.length} team member(s) and your categories to everyone?`)) return;
+      const { data: existingLinks, error: linksError } = await sb.from('employee_account_links').select('employee_uid');
+      if (linksError) throw linksError;
+      const activeEmployees = new Set(team.data.map((member) => member.uid));
+      const staleLinks = (existingLinks || []).filter((link) => !activeEmployees.has(link.employee_uid));
       const { error } = await sb.from('company').upsert({ id: 1, team: team.data, categories: mine.data && mine.data.categories, updated_at: new Date().toISOString() });
       if (error) throw error;
-      publishStatus.textContent = 'Published. Staff receive the shared team at their next sync.';
+      for (const link of staleLinks) {
+        const { error: deleteError } = await sb.from('employee_account_links').delete().eq('employee_uid', link.employee_uid);
+        if (deleteError) throw deleteError;
+      }
+      publishStatus.textContent = 'Published. Linked transfers require the recipient to confirm receipt.';
       publishStatus.classList.remove('bad');
     } catch (error) {
       publishStatus.textContent = `Could not publish: ${error.message || error}`;
@@ -37,12 +50,80 @@
   el('p', 'Leave the month empty for all time.', rep, 'sub');
   const out = el('div', 'Loading reports…', rep, 'adm-log');
   const closeCard = card('Month close', 'admView-reports');
-  el('p', 'Closing a month records the company balance and locks transaction dates through that month. Resolve pending approvals first; closed periods cannot be reopened here.', closeCard, 'sub');
+  el('p', 'Closing a month records the company balance and locks transaction dates through that month. Resolve pending approvals and transfer confirmations first; closed periods cannot be reopened here.', closeCard, 'sub');
   const closeMonth = el('input', null, closeCard); closeMonth.type = 'month';
   const closeButton = el('button', 'Close month', closeCard, 'btn btn-primary');
   const closeStatus = el('p', '', closeCard, 'adm-log');
   const closures = el('div', 'Loading month closes…', closeCard, 'adm-log');
   let staff = [], txns = [], names = new Map();
+
+  async function loadTeamLinks(profiles) {
+    try {
+      const session = await sb.auth.getSession();
+      const me = session.data && session.data.session && session.data.session.user.id;
+      if (!me) throw new Error('Sign in again to manage team links.');
+      const [team, links] = await Promise.all([
+        sb.from('employees').select('uid,name,role').eq('user_id', me).is('deleted_at', null),
+        sb.from('employee_account_links').select('employee_uid,linked_user_id')
+      ]);
+      if (team.error || links.error) throw (team.error || links.error);
+      const activeEmployees = new Set(team.data.map((member) => member.uid));
+      linkAssignments = new Map((links.data || []).filter((link) => activeEmployees.has(link.employee_uid))
+        .map((link) => [link.employee_uid, link.linked_user_id]));
+      linkList.textContent = '';
+      if (!team.data.length) {
+        el('p', 'Add team members on the Team screen before linking app accounts.', linkList);
+        return;
+      }
+      team.data.forEach((member) => {
+        const row = el('label', null, linkList, 'adm-step2');
+        el('strong', member.name, row);
+        const select = el('select', null, row);
+        select.setAttribute('aria-label', `App account for ${member.name}`);
+        el('option', 'No app account linked', select).value = '';
+        profiles.filter((profile) => profile.approved && profile.user_id !== me).forEach((profile) => {
+          const option = el('option', `${names.get(profile.user_id) || profile.email} · ${profile.email}`, select);
+          option.value = profile.user_id;
+        });
+        let current = linkAssignments.get(member.uid) || '';
+        if (current && !profiles.some((profile) => profile.user_id === current && profile.approved)) {
+          const option = el('option', 'Previously linked account is unavailable', select);
+          option.value = current;
+        }
+        select.value = current;
+        select.addEventListener('change', () => {
+          const duplicate = select.value && [...linkAssignments].some(([uid, userId]) => uid !== member.uid && userId === select.value);
+          if (duplicate) {
+            select.value = current;
+            linkStatus.textContent = 'That app account is already linked to another team member.';
+            linkStatus.classList.add('bad');
+            return;
+          }
+          const previous = current;
+          const next = select.value;
+          select.disabled = true;
+          linkStatus.textContent = 'Saving account link…';
+          const save = next
+            ? sb.from('employee_account_links').upsert({ employee_uid: member.uid, linked_user_id: next }, { onConflict: 'employee_uid' })
+            : sb.from('employee_account_links').delete().eq('employee_uid', member.uid);
+          save.then(({ error }) => {
+            if (error) throw error;
+            current = next;
+            if (current) linkAssignments.set(member.uid, current);
+            else linkAssignments.delete(member.uid);
+            linkStatus.textContent = 'Account link saved.';
+            linkStatus.classList.remove('bad');
+          }).catch((error) => {
+            select.value = previous;
+            linkStatus.textContent = `Could not save account link: ${error.message || error}`;
+            linkStatus.classList.add('bad');
+          }).finally(() => { select.disabled = false; });
+        });
+      });
+    } catch (error) {
+      linkList.textContent = `Could not load team links: ${error.message || error}`;
+    }
+  }
 
   function previousMonthValue() {
     const date = new Date();
@@ -79,7 +160,10 @@
   function renderOverview() {
     const active = txns.filter((t) => !t.deleted_at);
     const totals = { received: 0, expense: 0, transfer: 0 };
-    active.forEach((t) => { if (Object.prototype.hasOwnProperty.call(totals, t.type)) totals[t.type] += Number(t.amount); });
+    active.forEach((t) => {
+      if (t.type === 'received' && t.source === 'transfer') return;
+      if (Object.prototype.hasOwnProperty.call(totals, t.type)) totals[t.type] += Number(t.amount);
+    });
     const balance = totals.received - totals.expense - totals.transfer;
     const card = document.getElementById('admOverviewBalance');
     document.getElementById('admBalanceValue').textContent = `AED ${money(balance)}`;
@@ -233,7 +317,6 @@
     const cells = (name, s) => [name, money(s.received), money(s.expense), money(s.received - s.expense - s.transfer)];
     const detail = el('div', null, out);
     sum.forEach((s, id) => {
-      Object.keys(total).forEach((k) => { total[k] += s[k]; });
       const reportRow = row(t, cells(names.get(id), s));
       const balance = s.received - s.expense - s.transfer;
       reportRow.lastElementChild.classList.add(balance < 0 ? 'balance-negative' : 'balance-positive');
@@ -242,6 +325,10 @@
       reportRow.setAttribute('aria-label', `View entries for ${names.get(id)}`);
       reportRow.onclick = () => showStaff(detail, names.get(id), Object.assign(list.filter((x) => x.user_id === id), { uid: id }));
       reportRow.onkeydown = (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); reportRow.click(); } };
+    });
+    list.forEach((entry) => {
+      if (entry.type === 'received' && entry.source === 'transfer') return;
+      if (Object.prototype.hasOwnProperty.call(total, entry.type)) total[entry.type] += Number(entry.amount);
     });
     const totalRow = row(t, cells('TOTAL', total));
     totalRow.style.fontWeight = '700';
@@ -292,6 +379,7 @@
       names = new Map((profiles.data || []).map((p) => [p.user_id, p.email]));
       (settings.data || []).forEach((s) => { if (s.profile && s.profile.fullName) names.set(s.user_id, s.profile.fullName); });
       render(); await loadUsers(profiles.data || []); await loadRequests(); await loadClosures();
+      await loadTeamLinks(profiles.data || []);
       staff = await all('employees');
     } catch (e) {
       const message = e.message || e;

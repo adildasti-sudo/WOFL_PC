@@ -26,6 +26,43 @@ drop policy if exists cr_read on public.change_requests;
 create policy cr_read on public.change_requests for select to authenticated using (user_id=auth.uid() or public.is_admin());
 grant select on public.change_requests to authenticated;
 
+create table if not exists public.employee_account_links(
+ employee_uid uuid primary key,
+ linked_user_id uuid not null unique references auth.users(id) on delete cascade,
+ updated_at timestamptz not null default now()
+);
+alter table public.employee_account_links enable row level security;
+revoke all on public.employee_account_links from public,anon,authenticated;
+grant select,insert,update,delete on public.employee_account_links to authenticated;
+drop policy if exists employee_account_links_admin_manage on public.employee_account_links;
+create policy employee_account_links_admin_manage on public.employee_account_links
+ for all to authenticated using (public.is_admin()) with check (public.is_admin());
+
+create table if not exists public.cash_transfer_requests(
+ id bigint generated always as identity primary key,
+ sender_user_id uuid not null references auth.users(id) on delete cascade,
+ sender_uid uuid not null,
+ receiver_user_id uuid not null references auth.users(id) on delete cascade,
+ receiver_uid uuid not null default gen_random_uuid(),
+ details jsonb not null,
+ status text not null default 'pending'
+  check(status in ('pending','processing','confirmed','rejected','cancelled')),
+ created_at timestamptz not null default now(),
+ decided_at timestamptz,
+ decided_by uuid,
+ decision_reason text,
+ unique(sender_user_id,sender_uid),
+ unique(receiver_user_id,receiver_uid)
+);
+alter table public.cash_transfer_requests enable row level security;
+revoke all on public.cash_transfer_requests from public, anon, authenticated;
+grant select on public.cash_transfer_requests to authenticated;
+drop policy if exists cash_transfer_requests_participant_read on public.cash_transfer_requests;
+create policy cash_transfer_requests_participant_read on public.cash_transfer_requests
+ for select to authenticated using (
+  sender_user_id=auth.uid() or receiver_user_id=auth.uid() or public.is_admin()
+ );
+
 create table if not exists public.month_closures(
  closed_month date primary key check (closed_month=date_trunc('month',closed_month)::date),
  closing_balance numeric(14,2) not null,
@@ -78,10 +115,15 @@ begin
    where r.status='pending' and (r.new_row->>'txn_date')::date<(p_month+interval '1 month')::date) then
   raise exception 'Resolve pending transaction approvals before closing this month';
  end if;
+ if exists(select 1 from public.cash_transfer_requests r
+   where r.status='pending' and (r.details->>'txn_date')::date<(p_month+interval '1 month')::date) then
+  raise exception 'Resolve pending transfer confirmations before closing this month';
+ end if;
  select coalesce(sum(case t.type when 'received' then t.amount when 'expense' then -t.amount when 'transfer' then -t.amount else 0 end),0)
  into closing_balance
  from public.transactions t
- where t.deleted_at is null and t.txn_date<(p_month+interval '1 month')::date;
+ where t.deleted_at is null and t.txn_date<(p_month+interval '1 month')::date
+  and not (t.type='received' and t.source='transfer');
  insert into public.month_closures(closed_month,closing_balance,closed_by)
  values(p_month,closing_balance,auth.uid())
  returning month_closures.closed_month,month_closures.closing_balance,month_closures.closed_at
@@ -93,7 +135,29 @@ grant execute on function public.close_month(date) to authenticated;
 
 create or replace function public.guard_txn()
 returns trigger language plpgsql security definer set search_path=public as $$
+declare
+ v_receiver uuid;
 begin
+ if tg_op='INSERT' and new.type='transfer' then
+  if exists(select 1 from public.cash_transfer_requests r
+    where r.sender_user_id=new.user_id and r.sender_uid=new.uid and r.status='processing') then
+   return new;
+  end if;
+  select l.linked_user_id into v_receiver
+  from public.employee_account_links l where l.employee_uid=new.employee_uid;
+  if found then
+   if v_receiver=new.user_id then raise exception 'Choose a different account to receive this transfer'; end if;
+   if not exists(select 1 from public.profiles p where p.user_id=v_receiver and p.approved) then
+    raise exception 'The linked account is not approved to receive transfers';
+   end if;
+   insert into public.cash_transfer_requests as pending_request(sender_user_id,sender_uid,receiver_user_id,details)
+   values(new.user_id,new.uid,v_receiver,to_jsonb(new))
+   on conflict(sender_user_id,sender_uid) do update
+    set details=excluded.details,created_at=now()
+    where pending_request.status='pending';
+   return null;
+  end if;
+ end if;
  if auth.uid() is null or public.is_admin() then return new; end if;
  if tg_op = 'INSERT' then
   if new.type = 'expense' then
@@ -128,6 +192,49 @@ end $$;
 drop trigger if exists guard_transactions on public.transactions;
 create trigger guard_transactions before insert or update on public.transactions
  for each row execute function public.guard_txn();
+
+create or replace function public.decide_cash_transfer(p_request_id bigint,p_accept boolean,p_reason text default null)
+returns void language plpgsql security definer set search_path=public as $$
+declare r public.cash_transfer_requests; sender_row public.transactions;
+begin
+ if p_accept is null then raise exception 'Choose whether the transfer was received'; end if;
+ select * into r from public.cash_transfer_requests
+  where id=p_request_id and receiver_user_id=auth.uid() and status='pending'
+  for update;
+ if not found then raise exception 'Transfer is no longer waiting for confirmation'; end if;
+ if not p_accept and nullif(btrim(p_reason),'') is null then raise exception 'Please include a reason for declining the transfer'; end if;
+ if p_accept then
+  update public.cash_transfer_requests set status='processing'
+   where id=p_request_id;
+  sender_row:=jsonb_populate_record(null::public.transactions,r.details);
+  insert into public.transactions select sender_row.*;
+  insert into public.transactions(
+   user_id,uid,type,amount,txn_date,notes,source,source_employee_name,recorded_by,attachments
+  ) values(
+   r.receiver_user_id,r.receiver_uid,'received',(r.details->>'amount')::numeric,
+   (r.details->>'txn_date')::date,
+   coalesce(nullif(r.details->>'notes',''),'Cash transfer received'),
+   'transfer',coalesce(nullif(r.details->>'recorded_by',''), 'Team member'),
+   'Transfer from '||coalesce(nullif(r.details->>'recorded_by',''),'team member'),'[]'::jsonb
+  );
+ end if;
+ update public.cash_transfer_requests set
+  status=case when p_accept then 'confirmed' else 'rejected' end,
+  decided_at=now(),decided_by=auth.uid(),decision_reason=nullif(btrim(p_reason),'')
+ where id=p_request_id;
+end $$;
+revoke all on function public.decide_cash_transfer(bigint,boolean,text) from public,anon;
+grant execute on function public.decide_cash_transfer(bigint,boolean,text) to authenticated;
+
+create or replace function public.cancel_cash_transfer(p_sender_uid uuid)
+returns void language plpgsql security definer set search_path=public as $$
+begin
+ update public.cash_transfer_requests set status='cancelled',decided_at=now(),
+  decided_by=auth.uid(),decision_reason='Cancelled by sender'
+ where sender_user_id=auth.uid() and sender_uid=p_sender_uid and status='pending';
+end $$;
+revoke all on function public.cancel_cash_transfer(uuid) from public,anon;
+grant execute on function public.cancel_cash_transfer(uuid) to authenticated;
 
 drop function if exists public.decide_change(bigint,boolean);
 create or replace function public.decide_change(req bigint, ok boolean, p_reason text default null)

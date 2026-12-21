@@ -413,6 +413,21 @@
   const queueEmp = (e) => putOutbox('emp', e.uid, { undelete: true });
   const queueEmpDelete = (e) => putOutbox('emp', e.uid, { deleted: true });
   const queueSettings = () => putOutbox('settings', 'self', { undelete: true });
+  async function incomingTransfers() {
+    if (!status.userId) return [];
+    const { data, error } = await client().from('cash_transfer_requests')
+      .select('id,sender_user_id,sender_uid,receiver_uid,details,created_at')
+      .eq('receiver_user_id', status.userId).eq('status', 'pending').order('created_at');
+    if (error) throw error;
+    return data || [];
+  }
+  async function decideCashTransfer(requestId, accept) {
+    const { error } = await client().rpc('decide_cash_transfer', {
+      p_request_id: requestId, p_accept: accept,
+      p_reason: accept ? null : 'Recipient declined the transfer'
+    });
+    if (error) throw error;
+  }
   async function queueEverything() {
     if (!enabled) return;
     await assignLegacyIds();
@@ -466,6 +481,8 @@
     let rec = await host.dbGetByUid('transactions', item.uid);
     if (!rec) {
       if (item.deleted) {
+        const { error: cancelError } = await client().rpc('cancel_cash_transfer', { p_sender_uid: item.uid });
+        if (cancelError) throw cancelError;
         const { error } = await client().from('transactions').update({ deleted_at: new Date().toISOString(), attachments: [] }).eq('user_id', userId).eq('uid', item.uid);
         if (error) throw error;
         const { data: held, error: heldError } = await client().from('change_requests').select('id').eq('user_id', userId).eq('uid', item.uid).eq('status', 'pending');
@@ -623,7 +640,7 @@
     if (!local || !row) return false;
     const mapped = localTxnFromRow(row, local, empByUid);
     const fields = ['uid', 'type', 'amount', 'date', 'notes', 'category', 'subcategory', 'employeeUid', 'employeeName',
-      'source', 'sourceEmployeeUid', 'sourceEmployeeName', 'recordedBy', 'deletedAt'];
+      'source', 'sourceEmployeeUid', 'sourceEmployeeName', 'recordedBy', 'deletedAt', 'transferStatus', 'transferReason'];
     if (!fields.every((field) => (local[field] || null) === (mapped[field] || null))) return false;
     const ids = (items) => (items || []).map((item) => item.id).sort().join(',');
     return ids(local.attachments) === ids(mapped.attachments);
@@ -639,7 +656,10 @@
     const same = (a, b) => a.uid === b.uid || a.name.trim().toLowerCase() === b.name.trim().toLowerCase();
     for (const m of data.team) {
       const old = local.find((e) => same(e, m));
-      await host.dbPut('employees', stripEmpty({ createdAt: new Date().toISOString(), ...old, uid: old ? old.uid : m.uid, name: m.name, role: m.role || '', company: true }));
+      await host.dbPut('employees', stripEmpty({
+        createdAt: new Date().toISOString(), ...old, uid: old ? old.uid : m.uid, name: m.name,
+        role: m.role || '', company: true
+      }));
     }
     const used = await host.dbGetAll('transactions');
     for (const e of local) {
@@ -653,10 +673,13 @@
   async function companyTotals() {
     const sum = { received: 0, expense: 0, transfer: 0 };
     for (let from = 0; ; from += 1000) {
-      const { data, error } = await client().from('transactions').select('type,amount').is('deleted_at', null)
+      const { data, error } = await client().from('transactions').select('type,amount,source').is('deleted_at', null)
         .order('user_id').order('uid').range(from, from + 999);
       if (error) throw error;
-      data.forEach((t) => { sum[t.type] += Number(t.amount); });
+      data.forEach((t) => {
+        if (t.type === 'received' && t.source === 'transfer') return;
+        sum[t.type] += Number(t.amount);
+      });
       if (data.length < 1000) return sum;
     }
   }
@@ -766,6 +789,25 @@
       touched = true;
     }
 
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await client().from('cash_transfer_requests')
+        .select('sender_uid,status,decision_reason')
+        .eq('sender_user_id', userId).order('id', { ascending: false }).range(from, from + 999);
+      if (error) throw error;
+      for (const request of data) {
+        const local = await host.dbGetByUid('transactions', request.sender_uid);
+        if (!local || pending.has(`txn:${request.sender_uid}`)) continue;
+        const reason = request.decision_reason || null;
+        if (local.transferStatus === request.status && (local.transferReason || null) === reason) continue;
+        local.transferStatus = request.status;
+        if (reason) local.transferReason = reason;
+        else delete local.transferReason;
+        await host.dbPut('transactions', local);
+        touched = true;
+      }
+      if (data.length < 1000) break;
+    }
+
     await putMeta(cursors);
     if (!status.isAdmin && await pullCompany()) touched = true;
     return touched;
@@ -815,6 +857,7 @@
       if (!(opts && opts.pullOnly)) await pushOutbox(userId, progress);
       const changed = await pullAll(userId);
       if (changed && host.reloadState) await host.reloadState();
+      if (host.reloadTransfers) await host.reloadTransfers();
 
       const left = await refreshPending();
       if (progress) {
@@ -978,7 +1021,7 @@
     storedSession, client, signIn, signUp, signOut, adoptPhone,
     newUid, hashUid, compressFile, ensureCompressed,
     queueTxn, queueTxnDelete, queueEmp, queueEmpDelete, queueSettings, afterRestore, pendingCount, legacyInfo, dismissMigration,
-    imageUrl, hydrate, exportDataUrl, companyTotals,
+    imageUrl, hydrate, exportDataUrl, companyTotals, incomingTransfers, decideCashTransfer,
     _test: { compressImageBlob, dataUrlToBlob, blobToDataUrl, txnRow, supportsWebp, uploadAttachment }
   };
 }());

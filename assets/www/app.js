@@ -93,6 +93,8 @@ let state = {
   profile: null,
   employees: [],
   transactions: [],
+  incomingTransfers: [],
+  incomingTransfersError: '',
   categories: [],
   currentView: 'dashboard',
   historyFilter: { type: 'all', from: null, to: null },
@@ -476,6 +478,7 @@ async function renderPdfBillPages(attachment, pageLimit) {
       // must not remove the rest of the bill from the export.
     }
   }
+
   await pdf.destroy();
   return pages;
 }
@@ -577,7 +580,10 @@ async function handleReceiptInput(e) {
 }
 
 function entryTitle(t) {
-  if (t.type === 'received') return t.source === 'employee' ? `Cash received from ${t.sourceEmployeeName || 'employee'}` : 'Cash received';
+  if (t.type === 'received') {
+    if (t.source === 'transfer') return `Transfer received from ${t.sourceEmployeeName || 'team member'}`;
+    return t.source === 'employee' ? `Cash received from ${t.sourceEmployeeName || 'employee'}` : 'Cash received';
+  }
   if (t.type === 'expense') return t.subcategory || categoryLabel(t.category);
   if (t.type === 'transfer') return 'Transfer to ' + (t.employeeName || 'employee');
   return '';
@@ -586,6 +592,7 @@ function entryTitle(t) {
 function balanceTransactions(transactions) {
   return transactions.flatMap((entry) => {
     if (entry.approvalIsNew && ['pending', 'rejected'].includes(entry.approvalStatus)) return [];
+    if (entry.type === 'transfer' && ['rejected', 'cancelled'].includes(entry.transferStatus)) return [];
     return [entry.approvalStatus === 'pending' && entry.approvalSnapshot ? entry.approvalSnapshot : entry];
   });
 }
@@ -818,6 +825,23 @@ const cloudHost = {
     const setupVisible = !document.getElementById('setupScreen').classList.contains('hidden');
     if (state.profile && setupVisible) { showMainApp(); return; }
     if (mainVisible) { updateProfileInitials(); renderCurrentView(); }
+  },
+  async reloadTransfers() {
+    if (!Cloud.getStatus().signedIn) {
+      state.incomingTransfers = [];
+      state.incomingTransfersError = '';
+    } else {
+      try {
+        state.incomingTransfers = await Cloud.incomingTransfers();
+        state.incomingTransfersError = '';
+      } catch (error) {
+        state.incomingTransfers = [];
+        state.incomingTransfersError = `Could not load incoming transfers: ${error.message || error}`;
+      }
+    }
+    if (!document.getElementById('mainApp').classList.contains('hidden') && state.currentView === 'dashboard') {
+      renderIncomingTransfers();
+    }
   },
   // Another account's data was on this phone and the user agreed to replace it.
   async wipeLocal() {
@@ -1160,6 +1184,16 @@ function buildEntryCard(t, opts) {
     else status.textContent = 'Approved';
     body.appendChild(status);
   }
+  if (t.transferStatus) {
+    const status = document.createElement('p');
+    status.className = `entry-approval-status entry-transfer-${t.transferStatus}`;
+    if (t.transferStatus === 'uploading') status.textContent = 'Waiting to sync for recipient confirmation';
+    else if (t.transferStatus === 'pending') status.textContent = 'Waiting for recipient confirmation';
+    else if (t.transferStatus === 'confirmed') status.textContent = 'Recipient confirmed receipt';
+    else if (t.transferStatus === 'rejected') status.textContent = `Recipient declined${t.transferReason ? `: ${t.transferReason}` : ''}`;
+    else if (t.transferStatus === 'cancelled') status.textContent = 'Transfer cancelled';
+    body.appendChild(status);
+  }
 
   const amount = document.createElement('p');
   amount.className = 'entry-amount';
@@ -1211,6 +1245,7 @@ function animateHeroBalance(target) {
 
 function renderDashboard() {
   const totals = computeTotals(state.transactions);
+  renderIncomingTransfers();
 
   if (!heroAnimated) {
     animateHeroBalance(totals.balance);
@@ -1238,6 +1273,70 @@ function renderDashboard() {
     recentList.classList.remove('hidden');
     renderFlatEntryList(recentList, recent);
   }
+}
+
+function renderIncomingTransfers() {
+  const container = document.getElementById('incomingTransfers');
+  if (!container) return;
+  container.replaceChildren();
+  if (state.incomingTransfersError) {
+    container.classList.remove('hidden');
+    const message = document.createElement('p');
+    message.textContent = state.incomingTransfersError;
+    container.appendChild(message);
+    return;
+  }
+  if (!state.incomingTransfers.length) {
+    container.classList.add('hidden');
+    return;
+  }
+  container.classList.remove('hidden');
+  state.incomingTransfers.forEach((request) => {
+    const details = request.details || {};
+    const card = document.createElement('article');
+    card.className = 'incoming-transfer-card';
+    const title = document.createElement('h2');
+    title.textContent = `Transfer from ${details.recorded_by || 'team member'}`;
+    const amount = document.createElement('p');
+    amount.className = 'incoming-transfer-amount';
+    amount.textContent = formatMoney(Number(details.amount || 0));
+    const meta = document.createElement('p');
+    meta.textContent = [details.txn_date, details.notes].filter(Boolean).join(' · ');
+    const actions = document.createElement('div');
+    actions.className = 'incoming-transfer-actions';
+    const accept = document.createElement('button');
+    accept.type = 'button';
+    accept.className = 'btn btn-primary';
+    accept.textContent = 'Confirm received';
+    const decline = document.createElement('button');
+    decline.type = 'button';
+    decline.className = 'btn btn-secondary';
+    decline.textContent = 'Decline';
+    const result = document.createElement('p');
+    result.className = 'entry-approval-status';
+    const decide = async (approved) => {
+      accept.disabled = true;
+      decline.disabled = true;
+      result.textContent = approved ? 'Saving confirmation…' : 'Declining transfer…';
+      try {
+        await Cloud.decideCashTransfer(request.id, approved);
+        await Cloud.syncNow();
+        await cloudHost.reloadTransfers();
+        showToast(approved ? 'Transfer confirmed' : 'Transfer declined');
+      } catch (error) {
+        result.textContent = `Could not update transfer: ${error.message || error}`;
+        accept.disabled = false;
+        decline.disabled = false;
+      }
+    };
+    accept.addEventListener('click', () => decide(true));
+    decline.addEventListener('click', () => {
+      if (window.confirm('Decline this transfer? The sender will be told that it was not received.')) decide(false);
+    });
+    actions.append(accept, decline);
+    card.append(title, amount, meta, actions, result);
+    container.appendChild(card);
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1279,7 +1378,7 @@ function renderEmployees() {
 
   state.employees.forEach((emp) => {
     const total = state.transactions
-      .filter((t) => t.type === 'transfer' && t.employeeId === emp.id)
+      .filter((t) => t.type === 'transfer' && t.employeeId === emp.id && !['rejected', 'cancelled'].includes(t.transferStatus))
       .reduce((sum, t) => sum + t.amount, 0);
 
     const card = document.createElement('button');
@@ -1768,7 +1867,13 @@ async function handleTxnSubmit(e) {
     record.id = state.editingTxnId;
     const existing = state.transactions.find((t) => t.id === state.editingTxnId);
     record.createdAt = existing ? existing.createdAt : record.createdAt;
-    record.uid = (existing && existing.uid) || Cloud.newUid();
+    const retryDeclinedTransfer = type === 'transfer' && existing && existing.transferStatus === 'rejected';
+    record.uid = retryDeclinedTransfer ? Cloud.newUid() : (existing && existing.uid) || Cloud.newUid();
+    if (type === 'transfer' && Cloud.enabled) {
+      record.transferStatus = existing && existing.transferStatus && !retryDeclinedTransfer
+        ? existing.transferStatus : 'uploading';
+      if (existing && existing.transferReason && !retryDeclinedTransfer) record.transferReason = existing.transferReason;
+    }
     if (Cloud.enabled && !Cloud.getStatus().isAdmin) {
       record.approvalStatus = 'pending';
       record.approvalIsNew = !!(existing && existing.approvalIsNew);
@@ -1785,6 +1890,7 @@ async function handleTxnSubmit(e) {
     showToast('Entry updated');
   } else {
     record.uid = Cloud.newUid();
+    if (type === 'transfer' && Cloud.enabled) record.transferStatus = 'uploading';
     if (type === 'expense' && Cloud.enabled && !Cloud.getStatus().isAdmin) {
       record.approvalStatus = 'pending';
       record.approvalIsNew = true;

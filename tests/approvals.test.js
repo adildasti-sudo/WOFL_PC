@@ -29,3 +29,14 @@ test('balances use approved values while expense requests are pending or rejecte
 
   assert.deepEqual(totals, { received: 100, expenses: 30, transferred: 0, balance: 70 });
 });
+
+test('balances count confirmed transfer receipts but exclude declined transfers', () => {
+  const totals = getTotals([
+    { type: 'received', amount: 100 },
+    { type: 'received', amount: 25, source: 'transfer' },
+    { type: 'transfer', amount: 30, transferStatus: 'pending' },
+    { type: 'transfer', amount: 15, transferStatus: 'rejected' }
+  ]);
+
+  assert.deepEqual(totals, { received: 125, expenses: 0, transferred: 30, balance: 95 });
+});

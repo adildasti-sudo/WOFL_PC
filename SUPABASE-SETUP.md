@@ -4,7 +4,7 @@ The app deployment and the database changes are separate. Merging the pull reque
 
 ## For your existing Supabase project
 
-Your current schema and approvals scripts are already installed. Apply the migration before deploying the matching app changes, because it adds new-expense approvals, rejection reasons, and month closing:
+Your current schema and approvals scripts are already installed. This migration adds new-expense approvals, rejection reasons, month closing, and linked transfers. If you already ran an earlier version of `security_hardening.sql`, run the updated full file again when this PR is ready to deploy; it is safe to re-run. Do not use the new app workflows until both the updated migration and matching app version are in place.
 
 1. **Save a backup first.** In the app, open **Admin → Settings** and download **Full data — JSON**. Receipt photos are separate: archive each needed month and save the ZIP somewhere safe. The JSON file does not contain those photos.
 2. Open [Supabase](https://supabase.com/dashboard), select the WOFL project, then open **SQL Editor**.
@@ -64,11 +64,31 @@ Your current schema and approvals scripts are already installed. Apply the migra
    join pg_namespace n on n.oid = c.relnamespace
    where n.nspname = 'public' and c.relname = 'transactions'
      and t.tgname = 'a_guard_closed_month';
+
+   select to_regclass('public.cash_transfer_requests') as transfer_request_table;
+
+   select to_regclass('public.employee_account_links') as private_team_link_table;
+
+   select c.relrowsecurity as row_level_security_enabled
+   from pg_class c
+   where c.oid = 'public.employee_account_links'::regclass;
+
+   select policyname, cmd
+   from pg_policies
+   where schemaname = 'public'
+     and tablename = 'employee_account_links';
+
+   select p.proname, pg_get_function_identity_arguments(p.oid) as function_arguments
+   from pg_proc p
+   join pg_namespace n on n.oid = p.pronamespace
+   where n.nspname = 'public'
+     and p.proname in ('decide_cash_transfer', 'cancel_cash_transfer')
+   order by p.proname;
    ```
 
-   `manual_approval_only` should be `true` when the example invite code was still installed. The two policy queries should return no rows. The audit count can be zero until a transaction is created or changed. `old_row` should say `YES` under `is_nullable`; the `decide_change` arguments should include `p_reason text`; the month close table should return `month_closures`; and both transaction triggers should be listed.
-6. Merge the pull request to `main`. GitHub Actions runs the automated tests before publishing the web app; check the **Actions** tab for both the test and Pages deployment results. To prevent merging before tests pass, open the repository's **Settings → Branches** (or **Rulesets**), add a rule for `main`, enable **Require status checks to pass**, and select the `test` check.
-7. Test with a non-production Supabase project and separate staff/admin test accounts. Create and sync a small expense as staff; it should show **Waiting for admin approval** and must not reduce the balance. As admin, reject it with a reason; the staff entry should show that reason. Submit another test expense and approve it; only then should it reduce the balance. Close a completed test month in **Admin → Reports**; verify its balance appears and that trying to change a transaction dated in that closed period fails. Also create and sync a receipt, then verify the receipt opens. Do not test by editing production financial records.
+   `manual_approval_only` should be `true` when the example invite code was still installed. The old-delete and receipt-update policy queries should return no rows. The audit count can be zero until a transaction is created or changed. `old_row` should say `YES` under `is_nullable`; `decide_change` should include `p_reason text`; the month close and private team-link checks should return their table names; row-level security should be `true` for the private team-link table with an admin policy; `cash_transfer_requests` should return its table name; and both transfer functions should be listed with their arguments.
+6. Merge the pull request to `main` only after the remaining work is complete and reviewed. GitHub Actions runs the automated tests before publishing the web app; check the **Actions** tab for both the test and Pages deployment results. To prevent merging before tests pass, open the repository's **Settings → Branches** (or **Rulesets**), add a rule for `main`, enable **Require status checks to pass**, and select the `test` check.
+7. Test with a separate non-production Supabase project and test staff/admin accounts. As admin, link a team member to their approved app account under **Admin → People**, then publish the team. Enter a small transfer to that team member as the sender; it should wait for confirmation. On the linked account, confirm receipt and check that both ledgers show their side of the transfer while the company total counts it only once. Also decline a separate test transfer and verify it no longer reduces the sender's balance. Test staff-expense approvals, rejection reasons, month closing, and receipt viewing there too. Do not test by editing production financial records.
 
 The migration leaves a custom invite code unchanged. If you had set the code to a different value and want manual approval for every new account, open **SQL Editor** and run:
 
@@ -104,8 +124,10 @@ Confirm the returned row shows `approved = true` and `is_admin = true`, then sig
 - Stops clients from overwriting uploaded receipt files.
 - Requires admin approval for staff expenses and changes to existing transaction details.
 - Requires admins to enter a reason when rejecting a request; the decision and reason are saved.
-- Lets admins close a completed month with a locked company balance; dates through the latest closed month cannot be changed, and pending approvals must be resolved first.
+- Lets admins close a completed month with a locked company balance; dates through the latest closed month cannot be changed, and pending approvals or transfer confirmations must be resolved first.
+- Routes transfers to linked app accounts for recipient confirmation and avoids counting the internal receipt as new company income.
+- Stores team-to-account links in a table visible only to admins rather than publishing account identifiers to every staff member.
 - Removes database policies that allowed hard deletion of transactions or employees.
 - Records transaction inserts, edits, and deletes in an admin-readable audit table.
 
-This migration does not create reimbursement, linked-transfer, or month-close workflows. Those remain separate work.
+This migration does not create reimbursement claims, float limits, cash counts, or spending-policy workflows. Those remain separate work.
