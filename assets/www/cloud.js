@@ -523,6 +523,8 @@
     // 3) the row itself
     const { error } = await client().from('transactions').upsert(txnRow(rec, userId), { onConflict: 'user_id,uid' });
     if (error) throw error;
+    const held = await client().from('change_requests').select('id').eq('user_id', userId).eq('uid', rec.uid).eq('status', 'pending');
+    if (held.data && held.data.length) window.alert('Your change was sent to the admin for approval. The entry stays as it was until then.');
     await removeFiles(item.paths);
   }
 

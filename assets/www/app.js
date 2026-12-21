@@ -776,6 +776,8 @@ async function init() {
     showSetup();
   } else {
     showMainApp();
+    const tab = window.location.hash.slice(1);
+    if (tab) { const b = document.querySelector(`.navitem[data-nav="${tab}"]`); if (b) b.click(); }
   }
   renderCloudStatus(Cloud.getStatus());
 }
@@ -949,6 +951,7 @@ function setCloudOverlay(opts) {
   bar.classList.toggle('hidden', opts.progress === null || opts.progress === undefined);
   if (typeof opts.progress === 'number') document.getElementById('cloudOverlayBar').style.width = `${Math.round(opts.progress * 100)}%`;
   document.getElementById('cloudOverlayActions').classList.toggle('hidden', !opts.actions);
+  document.getElementById('navAdmin').addEventListener('click', () => { window.location.href = './admin.html'; });
   document.getElementById('btnBackupFirst').classList.toggle('hidden', !opts.backupFirst);
   document.getElementById('btnStartBackup').classList.toggle('hidden', !opts.start);
   document.getElementById('btnOverlayDone').classList.toggle('hidden', !opts.done);
@@ -1037,6 +1040,7 @@ function renderCloudStatus(st) {
     document.getElementById('btnSyncNow').classList.toggle('hidden', !st.signedIn);
     document.getElementById('btnSignOut').classList.toggle('hidden', !st.signedIn);
     document.getElementById('btnSignInCloud').classList.toggle('hidden', !!st.signedIn);
+    document.getElementById('navAdmin').classList.toggle('hidden', !st.isAdmin);
     document.getElementById('btnAdminLink').classList.toggle('hidden', !st.isAdmin || !!window.Capacitor);
   }
 
