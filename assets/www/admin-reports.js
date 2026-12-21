@@ -75,6 +75,10 @@
   const addVendorButton = el('button', 'Add vendor', vendorForm, 'btn btn-primary'); addVendorButton.type = 'submit';
   const vendorStatus = el('p', '', vendorsCard, 'adm-log');
   const vendorList = el('div', 'Loading vendors…', vendorsCard, 'adm-log');
+  el('h3', 'Vendor requests', vendorsCard);
+  el('p', 'Staff proposals stay unavailable for expenses until approved. You can approve as submitted, correct the details before approval, or reject with a reason.', vendorsCard, 'sub');
+  const vendorRequestStatus = el('p', '', vendorsCard, 'adm-log');
+  const vendorRequestList = el('div', 'Loading vendor requests…', vendorsCard, 'adm-log');
   let vendors = [];
   vendorForm.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -325,6 +329,100 @@
         }
         await load();
       };
+    });
+  }
+
+  async function renderVendorRequests(rows) {
+    vendorRequestList.replaceChildren();
+    if (!rows.length) {
+      vendorRequestList.textContent = 'No vendor requests yet.';
+      return;
+    }
+    rows.forEach((request) => {
+      const item = el('div', null, vendorRequestList, 'adm-step2');
+      const requester = names.get(request.user_id) || request.user_id;
+      el('strong', request.requested_name, item);
+      el('p', `${request.requested_trn} · ${request.status} · requested by ${requester}`, item, 'sub');
+      if (request.status !== 'pending') {
+        const detail = request.status === 'approved'
+          ? `${request.decision_action === 'approve_modified' ? 'Approved with changes' : 'Approved'} as ${request.approved_name || request.requested_name} · TRN ${request.approved_trn || request.requested_trn}`
+          : `Rejected${request.decision_reason ? `: ${request.decision_reason}` : ''}`;
+        el('p', detail, item, 'sub');
+        return;
+      }
+
+      const actions = el('div', null, item, 'adm-actions');
+      const approve = el('button', 'Approve as submitted', actions, 'btn btn-small btn-primary');
+      approve.type = 'button';
+      const edit = el('button', 'Approve with changes', actions, 'btn btn-small btn-secondary');
+      edit.type = 'button';
+      const editForm = el('div', null, item, 'adm-vendor-form hidden');
+      const nameInput = el('input', null, editForm);
+      nameInput.value = request.requested_name;
+      nameInput.required = true;
+      nameInput.maxLength = 160;
+      nameInput.placeholder = 'Approved vendor name';
+      nameInput.setAttribute('aria-label', 'Approved vendor name');
+      const trnInput = el('input', null, editForm);
+      trnInput.value = request.requested_trn;
+      trnInput.required = true;
+      trnInput.maxLength = 40;
+      trnInput.placeholder = 'Approved vendor TRN';
+      trnInput.setAttribute('aria-label', 'Approved vendor TRN');
+      const saveEdit = el('button', 'Save changes and approve', editForm, 'btn btn-small btn-primary');
+      saveEdit.type = 'button';
+      const reasonInput = el('textarea', null, item);
+      reasonInput.placeholder = 'Required reason if rejecting';
+      reasonInput.setAttribute('aria-label', `Rejection reason for ${request.requested_name}`);
+      const reject = el('button', 'Reject request', item, 'btn btn-small btn-danger');
+      reject.type = 'button';
+      const rowStatus = el('p', '', item, 'adm-log');
+
+      async function decide(action, details) {
+        const labels = {
+          approve: `Approve ${request.requested_name} as submitted?`,
+          approve_modified: `Approve ${details.name} with the modified vendor details?`,
+          reject: `Reject ${request.requested_name}?`
+        };
+        if (!await window.confirmAdminAction(labels[action])) return;
+        [approve, edit, saveEdit, reject].forEach((button) => { button.disabled = true; });
+        rowStatus.textContent = 'Saving decision…';
+        try {
+          const { error } = await sb.rpc('decide_vendor_request', {
+            p_request_id: request.id, p_action: action,
+            p_name: details.name || null, p_vendor_trn: details.vendorTrn || null, p_reason: details.reason || null
+          });
+          if (error) throw error;
+          vendorRequestStatus.textContent = 'Vendor request decision saved.';
+          await load();
+        } catch (error) {
+          rowStatus.textContent = `Could not save decision: ${error.message || error}`;
+          rowStatus.classList.add('bad');
+          [approve, edit, saveEdit, reject].forEach((button) => { button.disabled = false; });
+        }
+      }
+
+      approve.addEventListener('click', () => decide('approve', {}));
+      edit.addEventListener('click', () => editForm.classList.toggle('hidden'));
+      saveEdit.addEventListener('click', () => {
+        const name = nameInput.value.trim(), vendorTrn = trnInput.value.trim();
+        if (!name || !vendorTrn) {
+          rowStatus.textContent = 'Enter both the approved vendor name and TRN.';
+          rowStatus.classList.add('bad');
+          return;
+        }
+        decide('approve_modified', { name, vendorTrn });
+      });
+      reject.addEventListener('click', () => {
+        const reason = reasonInput.value.trim();
+        if (!reason) {
+          rowStatus.textContent = 'Enter a reason before rejecting this vendor request.';
+          rowStatus.classList.add('bad');
+          reasonInput.focus();
+          return;
+        }
+        decide('reject', { reason });
+      });
     });
   }
 
@@ -781,15 +879,16 @@
 
   async function load() {
     try {
-      const [t, profiles, settings, company, totalsResult, vendorResult] = await Promise.all([
+      const [t, profiles, settings, company, totalsResult, vendorResult, vendorRequestsResult] = await Promise.all([
         reportTransactions(),
         sb.from('profiles').select('user_id,email,approved,is_admin,last_synced_at,approval_status,approval_reason'),
         sb.from('user_settings').select('user_id,profile'),
         sb.from('company').select('team,categories,policies').eq('id', 1).maybeSingle(),
         sb.rpc('admin_ledger_totals'),
-        sb.from('vendors').select('id,name,vendor_trn,active').order('name')
+        sb.from('vendors').select('id,name,vendor_trn,active').order('name'),
+        sb.from('vendor_requests').select('*').order('created_at', { ascending: false }).limit(100)
       ]);
-      if (profiles.error || settings.error || company.error || totalsResult.error || vendorResult.error) throw (profiles.error || settings.error || company.error || totalsResult.error || vendorResult.error);
+      if (profiles.error || settings.error || company.error || totalsResult.error || vendorResult.error || vendorRequestsResult.error) throw (profiles.error || settings.error || company.error || totalsResult.error || vendorResult.error || vendorRequestsResult.error);
       txns = t;
       companyTotals = {
         received: Number(totalsResult.data.received || 0),
@@ -800,6 +899,7 @@
       names = new Map((profiles.data || []).map((p) => [p.user_id, p.email]));
       (settings.data || []).forEach((s) => { if (s.profile && s.profile.fullName) names.set(s.user_id, s.profile.fullName); });
       await renderVendors(vendorResult.data || []);
+      await renderVendorRequests(vendorRequestsResult.data || []);
       render(); await loadUsers(profiles.data || []); await loadRequests(); await loadClaims(); await loadClosures();
       await loadTeamLinks(profiles.data || []);
       staff = await all('employees');
@@ -810,6 +910,7 @@
       out.textContent = `Could not load report data: ${message}`;
       userList.textContent = `Could not load users: ${message}`;
       reqList.textContent = `Could not load approvals: ${message}`;
+      vendorRequestList.textContent = `Could not load vendor requests: ${message}`;
     }
   }
   month.onchange = load;

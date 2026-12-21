@@ -818,6 +818,31 @@
     return true;
   }
 
+  async function pullVendorRequests() {
+    const { data, error } = await client().from('vendor_requests')
+      .select('id,requested_name,requested_trn,status,decision_action,decision_reason,approved_vendor_id,approved_name,approved_trn,created_at,decided_at')
+      .order('created_at', { ascending: false }).limit(50);
+    if (error) throw error;
+    const requests = (data || []).map((request) => ({
+      id: request.id, requestedName: request.requested_name, requestedTrn: request.requested_trn,
+      status: request.status, decisionAction: request.decision_action, decisionReason: request.decision_reason,
+      approvedVendorId: request.approved_vendor_id, approvedName: request.approved_name,
+      approvedTrn: request.approved_trn, createdAt: request.created_at, decidedAt: request.decided_at
+    }));
+    const saved = await host.dbGet('settings', 'vendorRequests');
+    if (JSON.stringify(saved && saved.requests || []) === JSON.stringify(requests)) return false;
+    await host.dbPut('settings', { id: 'vendorRequests', requests });
+    return true;
+  }
+
+  async function requestVendor(name, vendorTrn) {
+    const { data, error } = await client().rpc('submit_vendor_request', {
+      p_name: name, p_vendor_trn: vendorTrn
+    });
+    if (error) throw error;
+    return data;
+  }
+
   async function companyTotals() {
     const sum = { received: 0, expense: 0, transfer: 0 };
     for (let from = 0; ; from += 1000) {
@@ -986,6 +1011,7 @@
     await putMeta(cursors);
     if (!status.isAdmin && await pullCompany()) touched = true;
     if (await pullVendors()) touched = true;
+    if (await pullVendorRequests()) touched = true;
     const { data: floatLimit, error: floatError } = await client().rpc('current_user_float_limit');
     if (floatError) throw floatError;
     const savedFloatLimit = await host.dbGet('settings', 'accountFloatLimit');
@@ -1241,6 +1267,7 @@
     newUid, hashUid, compressFile, ensureCompressed,
     queueTxn, queueTxnDelete, queueClaim, queueClaimDelete, queueEmp, queueEmpDelete, queueSettings, afterRestore, pendingCount, pendingDetails, retryPending, legacyInfo, dismissMigration,
     imageUrl, hydrate, exportDataUrl, companyTotals, incomingTransfers, decideCashTransfer,
-    _test: { compressImageBlob, dataUrlToBlob, blobToDataUrl, txnRow, localTxnFromRow, supportsWebp, uploadAttachment, processClaim }
+    requestVendor,
+    _test: { compressImageBlob, dataUrlToBlob, blobToDataUrl, txnRow, localTxnFromRow, supportsWebp, uploadAttachment, processClaim, requestVendor, pullVendorRequests }
   };
 }());

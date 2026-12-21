@@ -33,6 +33,15 @@ function getLocalTransaction(row) {
   return window.Cloud._test.localTxnFromRow(row, null, new Map());
 }
 
+function getVendorRequestHelpers(client) {
+  const window = {
+    WOFL_CLOUD: { url: 'https://example.invalid', anonKey: 'test-key' },
+    supabase: { createClient: () => client }
+  };
+  vm.runInNewContext(cloudSource, { window, Blob, Uint8Array, atob });
+  return { ...window.Cloud._test, attach: window.Cloud.attach };
+}
+
 async function processRecoveryRedirect(href, auth) {
   let cleanedUrl;
   const window = {
@@ -137,6 +146,54 @@ test('managed vendor id is retained when transactions download from Supabase', (
   assert.equal(transaction.vendorId, 'vendor-uuid');
   assert.equal(transaction.vendor, 'Local supplier');
   assert.equal(transaction.invoiceNumber, 'INV-42');
+});
+
+test('staff vendor proposal calls the approval RPC with the submitted details', async () => {
+  let call;
+  const helpers = getVendorRequestHelpers({
+    auth: { onAuthStateChange() {} },
+    rpc: async (name, args) => { call = { name, args }; return { data: 17, error: null }; }
+  });
+
+  const result = await helpers.requestVendor('Example Market', 'TRN-100');
+
+  assert.equal(result, 17);
+  assert.equal(call.name, 'submit_vendor_request');
+  assert.deepEqual(JSON.parse(JSON.stringify(call.args)), { p_name: 'Example Market', p_vendor_trn: 'TRN-100' });
+});
+
+test('staff vendor request status sync preserves admin decision details locally', async () => {
+  const source = [{
+    id: 17, requested_name: 'Example Market', requested_trn: 'TRN-100', status: 'approved',
+    decision_action: 'approve_modified', decision_reason: null, approved_vendor_id: 'vendor-1',
+    approved_name: 'Example Market LLC', approved_trn: 'TRN-200', created_at: '2026-12-01T10:00:00Z',
+    decided_at: '2026-12-02T10:00:00Z'
+  }];
+  const client = {
+    auth: { onAuthStateChange() {} },
+    from: (table) => ({
+      select: () => ({
+        order: () => ({
+          limit: async () => ({ data: table === 'vendor_requests' ? source : [], error: null })
+        })
+      })
+    })
+  };
+  const helpers = getVendorRequestHelpers(client);
+  let saved;
+  helpers.attach({
+    dbGet: async () => null,
+    dbPut: async (_store, record) => { saved = record; }
+  });
+
+  assert.equal(await helpers.pullVendorRequests(), true);
+  assert.equal(saved.id, 'vendorRequests');
+  assert.deepEqual(JSON.parse(JSON.stringify(saved.requests[0])), {
+    id: 17, requestedName: 'Example Market', requestedTrn: 'TRN-100', status: 'approved',
+    decisionAction: 'approve_modified', decisionReason: null, approvedVendorId: 'vendor-1',
+    approvedName: 'Example Market LLC', approvedTrn: 'TRN-200', createdAt: '2026-12-01T10:00:00Z',
+    decidedAt: '2026-12-02T10:00:00Z'
+  });
 });
 
 test('password recovery sets the reset session and removes tokens from the URL', async () => {
