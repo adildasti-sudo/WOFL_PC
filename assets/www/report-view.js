@@ -30,14 +30,19 @@
   function draw() {
     lazy.disconnect();
     box.textContent = '';
-    sortTransactionsDesc(filterByRange(state.transactions, getReportRange())).forEach((t) => {
+    const statement = woflLedger();
+    const total = (label, value) => { const r = el('div', box, '', 'display:flex;justify-content:space-between;gap:10px;padding:10px 12px;font-weight:700'); el('span', r, label); el('span', r, formatMoney(value), 'white-space:nowrap'); };
+    total('Opening balance', statement.opening);
+    statement.rows.forEach(({ t, moneyIn, moneyOut, balance }) => {
       const card = el('div', box, '', 'background:var(--card);border:1px solid var(--border);border-radius:var(--radius-sm);padding:12px;margin-bottom:8px;cursor:pointer');
       card.onclick = () => openTransactionModal(t.id);
       const top = el('div', card, '', 'display:flex;justify-content:space-between;gap:10px');
       el('strong', top, entryTitle(t));
-      el('strong', top, `${t.type === 'received' ? '+' : '−'} ${formatMoney(t.amount)}`, 'white-space:nowrap');
       el('div', card, [formatDate(t.date), t.type, t.category, t.subcategory, t.employeeName, t.recordedBy && `by ${t.recordedBy}`].filter(Boolean).join(' · '), 'font-size:12px;color:var(--espresso-soft)');
       if (t.notes) el('div', card, t.notes, 'font-size:13px;margin-top:4px');
+      const money = el('div', card, '', 'display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 10px;margin-top:8px;padding-top:8px;border-top:1px solid var(--border);font-size:13px;font-variant-numeric:tabular-nums');
+      el('span', money, moneyIn ? `In (Dr) ${formatMoney(moneyIn)}` : moneyOut ? `Out (Cr) ${formatMoney(moneyOut)}` : 'Not counted', `color:var(${moneyIn ? '--pine' : moneyOut ? '--clay' : '--espresso-soft'})`);
+      el('strong', money, `Balance ${formatMoney(balance)}`);
       const files = exportableAttachments(t);
       if (!files.length) return;
       const row = el('div', card, '', 'display:flex;flex-wrap:wrap;gap:8px;margin-top:8px');
@@ -52,6 +57,9 @@
         }
       });
     });
+    total('Total in (Dr)', statement.totalIn);
+    total('Total out (Cr)', statement.totalOut);
+    total('Closing balance', statement.closing);
   }
 
   const base = renderReports;

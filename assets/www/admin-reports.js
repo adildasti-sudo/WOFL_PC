@@ -907,6 +907,15 @@
     totalRow.style.fontWeight = '700';
     totalRow.lastElementChild.classList.add(total.received - total.expense - total.transfer < 0 ? 'balance-negative' : 'balance-positive');
     el('p', 'Balances include money transferred to team members.', out, 'adm-log');
+    el('h2', 'Cash statement', out);
+    const st = table(out, ['Details', 'In (Dr)', 'Out (Cr)', month.value ? 'Running net' : 'Balance']);
+    let running = 0;
+    [...list].sort((a, b) => `${a.txn_date}${a.created_at || ''}`.localeCompare(`${b.txn_date}${b.created_at || ''}`)).forEach((x) => {
+      if (x.type === 'received' && x.source === 'transfer') return;
+      const moneyIn = x.type === 'received' ? Number(x.amount) : 0, moneyOut = moneyIn ? 0 : Number(x.amount);
+      running += moneyIn - moneyOut;
+      row(st, [`${x.txn_date} · ${names.get(x.user_id) || 'Staff'} · ${x.vendor || x.category || x.type}`, moneyIn ? money(moneyIn) : '', moneyOut ? money(moneyOut) : '', money(running)]);
+    });
     el('h2', 'Spending by category', out);
     const cats = new Map();
     list.filter((x) => x.type === 'expense').forEach((x) => cats.set(x.category || 'Other', (cats.get(x.category || 'Other') || 0) + Number(x.amount)));

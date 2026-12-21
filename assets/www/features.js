@@ -92,8 +92,12 @@
     a.href = URL.createObjectURL(new Blob(['\ufeff' + rows.map((r) => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv' }));
     a.click();
   };
-  vat.querySelector('button').onclick = () => woflCsv('wofl-expenses.csv', [['Date', 'Vendor', 'TRN', 'Invoice', 'Category', 'Subcategory', 'Net', 'VAT', 'Gross', 'Notes'],
-    ...expenses().map((t) => [t.date, t.vendor, t.vendorTrn, t.invoiceNumber, t.category, t.subcategory, +(t.amount - Number(t.vatAmount || 0)).toFixed(2), Number(t.vatAmount || 0), Number(t.amount), t.notes])]);
+  vat.querySelector('button').onclick = () => {
+    const s = woflLedger();
+    woflCsv('wofl-cash-statement.csv', [['Date', 'Details', 'Vendor', 'TRN', 'Invoice', 'Category', 'In (Dr)', 'Out (Cr)', 'Balance', 'VAT', 'Notes'],
+      ['', 'Opening balance', '', '', '', '', '', '', s.opening],
+      ...s.rows.map(({ t, moneyIn, moneyOut, balance }) => [t.date, entryTitle(t), t.vendor, t.vendorTrn, t.invoiceNumber, t.category, moneyIn || '', moneyOut || '', balance, t.vatAmount ?? '', t.notes])]);
+  };
 
   // ---- PIN and low-cash settings on the profile screen
   const prefs = make(`<section class="appearance-zone"><h3>App lock and alerts</h3><p></p>

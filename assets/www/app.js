@@ -2923,17 +2923,18 @@ async function doExportExcel() {
   wsSummary['!rows'] = [{ hpt: 70 }];
   XLSX.utils.book_append_sheet(wb, wsSummary, 'Summary');
 
-  const ledgerRows = [['Date', 'Type', 'Category', 'Subcategory', 'Employee / Source', 'Amount (AED)', 'Notes', 'Vendor', 'Invoice number', 'VAT amount (AED)', 'Vendor TRN', 'Recorded by', 'Bills attached', 'Running balance', 'Bill preview']];
-  let running = 0;
-  list.forEach((t) => {
-    running += t.type === 'received' ? t.amount : -t.amount;
+  const ledgerRows = [['Date', 'Type', 'Category', 'Subcategory', 'Employee / Source', 'In (Dr)', 'Out (Cr)', 'Notes', 'Vendor', 'Invoice number', 'VAT amount (AED)', 'Vendor TRN', 'Recorded by', 'Bills attached', 'Running balance', 'Bill preview']];
+  const statement = woflLedger();
+  ledgerRows.push(['', 'Opening balance', '', '', '', '', '', '', '', '', '', '', '', '', statement.opening, '']);
+  statement.rows.forEach(({ t, moneyIn, moneyOut, balance }) => {
     ledgerRows.push([
       formatDate(t.date),
       typeLabel(t.type),
       t.type === 'expense' ? categoryLabel(t.category) : '',
       t.type === 'expense' ? (t.subcategory || '') : '',
       t.type === 'transfer' ? t.employeeName : (t.type === 'received' ? sourceLabel(t) : ''),
-      t.type === 'received' ? t.amount : -t.amount,
+      moneyIn || '',
+      moneyOut || '',
       t.notes || '',
       t.vendor || '',
       t.invoiceNumber || '',
@@ -2941,12 +2942,12 @@ async function doExportExcel() {
       t.vendorTrn || '',
       t.recordedBy || '',
       transactionAttachments(t).map((attachment) => attachment.name).join('; '),
-      running,
+      balance,
       transactionAttachments(t).some(attachmentIsImage) ? 'Preview at right' : ''
     ]);
   });
   const wsLedger = XLSX.utils.aoa_to_sheet(ledgerRows);
-  wsLedger['!cols'] = [{ wch: 12 }, { wch: 10 }, { wch: 22 }, { wch: 28 }, { wch: 22 }, { wch: 14 }, { wch: 30 }, { wch: 24 }, { wch: 20 }, { wch: 16 }, { wch: 18 }, { wch: 16 }, { wch: 32 }, { wch: 16 }, { wch: 18 }];
+  wsLedger['!cols'] = [{ wch: 12 }, { wch: 10 }, { wch: 22 }, { wch: 28 }, { wch: 22 }, { wch: 14 }, { wch: 14 }, { wch: 30 }, { wch: 24 }, { wch: 20 }, { wch: 16 }, { wch: 18 }, { wch: 16 }, { wch: 32 }, { wch: 16 }, { wch: 18 }];
   wsLedger['!rows'] = ledgerRows.map((_, index) => (index ? { hpt: 82 } : {}));
   XLSX.utils.book_append_sheet(wb, wsLedger, 'Transactions');
 
@@ -3189,7 +3190,11 @@ async function renderReportCanvas(includeReceipts = true) {
 async function exportImage() {
   try {
     await prepareReceiptsForExport(filterByRange(state.transactions, getReportRange()));
-    const canvas = await renderReportCanvas();
+    const report = await renderReportCanvas();
+    // Stack the cash statement under the summary in one image.
+    const parts = [report, ...woflStatementPages()];
+    const canvas = Object.assign(document.createElement('canvas'), { width: report.width, height: parts.reduce((sum, part) => sum + part.height, 0) });
+    parts.reduce((y, part) => { canvas.getContext('2d').drawImage(part, 0, y); return y + part.height; }, 0);
     const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
     const a = document.createElement('a');
     a.href = dataUrl;
@@ -3248,6 +3253,7 @@ async function createPdfReport(canvas, receipts) {
     return pages.length - 1;
   };
   const summaryPageIndex = addImagePage(dataUrlToBytes(canvas.toDataURL('image/jpeg', 0.92)), canvas.width, canvas.height);
+  woflStatementPages().forEach((page) => addImagePage(dataUrlToBytes(page.toDataURL('image/jpeg', 0.92)), page.width, page.height));
   const renderedPreviews = await buildAttachmentPreviews(receipts);
   const receiptViews = [];
   receipts.forEach((receipt, receiptIndex) => {
