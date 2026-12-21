@@ -1759,13 +1759,19 @@ function renderEmployees() {
   const container = document.getElementById('employeeList');
   container.innerHTML = '';
 
-  if (state.employees.length === 0) {
+  // Staff see only team members who are registered app users (linked to an approved
+  // account); admins still see everyone so they can add people and link them.
+  const cloudStatus = Cloud.enabled ? Cloud.getStatus() : null;
+  const staffView = !!(cloudStatus && cloudStatus.signedIn && !cloudStatus.isAdmin);
+  const visible = staffView ? state.employees.filter((emp) => emp.registered) : state.employees;
+
+  if (visible.length === 0) {
     document.getElementById('employeesEmpty').classList.remove('hidden');
     return;
   }
   document.getElementById('employeesEmpty').classList.add('hidden');
 
-  state.employees.forEach((emp) => {
+  visible.forEach((emp) => {
     const total = state.transactions
       .filter((t) => t.type === 'transfer' && t.employeeId === emp.id && !['rejected', 'cancelled'].includes(t.transferStatus))
       .reduce((sum, t) => sum + t.amount, 0);

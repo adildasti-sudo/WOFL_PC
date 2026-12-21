@@ -766,7 +766,9 @@
     if (error) throw error;
     if (!data) return false;
     const seen = await getMeta('company');
-    if (seen && seen.at === data.updated_at) {
+    const registeredSig = (data.team || []).filter((m) => m.registered).map((m) => m.uid).sort().join(',');
+    const companyAt = `${data.updated_at}|${registeredSig}`;
+    if (seen && seen.at === companyAt) {
       const savedPolicies = await host.dbGet('settings', 'companyPolicies');
       const policies = {
         receiptRequired: !!(data.policies && data.policies.receipt_required),
@@ -786,7 +788,7 @@
       const old = local.find((e) => same(e, m));
       await host.dbPut('employees', stripEmpty({
         createdAt: new Date().toISOString(), ...old, uid: old ? old.uid : m.uid, name: m.name,
-        role: m.role || '', floatLimit: Number.isFinite(Number(m.float_limit)) ? Number(m.float_limit) : null, company: true
+        role: m.role || '', floatLimit: Number.isFinite(Number(m.float_limit)) ? Number(m.float_limit) : null, company: true, registered: !!m.registered
       }));
     }
     const used = await host.dbGetAll('transactions');
@@ -802,7 +804,7 @@
         floatLimits: {}
       }
     });
-    await putMeta({ key: 'company', at: data.updated_at });
+    await putMeta({ key: 'company', at: companyAt });
     return true;
   }
 
