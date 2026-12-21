@@ -9,7 +9,7 @@
   const reqs = card('Expense approval history', 'admView-approvals');
   const requestFilter = el('select', null, reqs);
   requestFilter.setAttribute('aria-label', 'Filter change approval history');
-  [['pending', 'Pending'], ['approved', 'Approved'], ['rejected', 'Rejected'], ['all', 'All recent history']].forEach(([value, label]) => {
+  [['pending', 'Pending'], ['needs_changes', 'Sent back'], ['approved', 'Approved'], ['rejected', 'Rejected'], ['all', 'All recent history']].forEach(([value, label]) => {
     const option = el('option', label, requestFilter);
     option.value = value;
   });
@@ -67,6 +67,31 @@
   };
   const publishStatus = el('p', '', shared, 'adm-log');
   const users = card('Users', 'admView-people'), userList = el('div', 'Loading users…', users, 'adm-log');
+  const vendorsCard = card('Vendor directory', 'admView-people');
+  el('p', 'Register vendors once to prevent duplicate names and TRNs. Expenses must use a registered vendor and include an invoice number.', vendorsCard, 'sub');
+  const vendorForm = el('form', null, vendorsCard, 'adm-vendor-form');
+  const vendorName = el('input', null, vendorForm); vendorName.required = true; vendorName.maxLength = 160; vendorName.placeholder = 'Vendor name'; vendorName.setAttribute('aria-label', 'Vendor name');
+  const vendorTrn = el('input', null, vendorForm); vendorTrn.required = true; vendorTrn.maxLength = 40; vendorTrn.placeholder = 'Vendor TRN'; vendorTrn.setAttribute('aria-label', 'Vendor TRN');
+  const addVendorButton = el('button', 'Add vendor', vendorForm, 'btn btn-primary'); addVendorButton.type = 'submit';
+  const vendorStatus = el('p', '', vendorsCard, 'adm-log');
+  const vendorList = el('div', 'Loading vendors…', vendorsCard, 'adm-log');
+  let vendors = [];
+  vendorForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    addVendorButton.disabled = true;
+    vendorStatus.textContent = '';
+    try {
+      const name = vendorName.value.trim(), trn = vendorTrn.value.trim();
+      if (!name || !trn) throw new Error('Enter both the vendor name and TRN.');
+      const { error } = await sb.from('vendors').insert({ name, vendor_trn: trn });
+      if (error) throw error;
+      vendorForm.reset();
+      await load();
+    } catch (error) {
+      vendorStatus.textContent = `Could not add vendor: ${error.message || error}`;
+      vendorStatus.classList.add('bad');
+    } finally { addVendorButton.disabled = false; }
+  });
   const rep = card('Staff report', 'admView-reports');
   const month = el('input', null, rep); month.type = 'month';
   el('p', 'Leave the month empty for all time.', rep, 'sub');
@@ -179,7 +204,7 @@
     cells.forEach((c, i) => { const cell = el('td', c, r); if (i) cell.className = 'num'; });
     return r;
   };
-  const describe = (t) => `${t.txn_date} · ${t.type} · ${money(t.amount)} · ${[t.category, t.subcategory, t.employee_name, t.vendor, t.invoice_number, t.notes].filter(Boolean).join(' / ')} · ${(t.attachments || []).length} receipt(s)`;
+  const describe = (t) => `${t.txn_date} · ${t.type} · ${money(t.amount)} · ${[t.category, t.subcategory, t.employee_name, t.vendor, t.invoice_number, t.vendor_trn && `TRN ${t.vendor_trn}`, t.vat_amount != null && `VAT ${money(t.vat_amount)}`, t.notes].filter(Boolean).join(' / ')} · ${(t.attachments || []).length} receipt(s)`;
 
   function renderOverview() {
     const balance = companyTotals.received - companyTotals.expenses - companyTotals.transferred;
@@ -222,7 +247,8 @@
       const syncedToday = lastSynced && lastSynced.toDateString() === new Date().toDateString();
       const syncLabel = syncedToday ? `Synced today · ${lastSynced.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
         : lastSynced ? `Last synced ${lastSynced.toLocaleString()}` : 'Not synced yet';
-      el('p', `${p.email} · ${!p.approved ? 'Waiting / blocked' : p.is_admin ? 'Admin' : 'Staff'}${p.user_id === me ? ' (you)' : ''} · ${syncLabel}`, d);
+      const stateLabel = p.approval_status === 'rejected' ? 'Rejected' : !p.approved ? 'Pending approval' : p.is_admin ? 'Admin' : 'Staff';
+      el('p', `${p.email} · ${stateLabel}${p.approval_reason ? `: ${p.approval_reason}` : ''}${p.user_id === me ? ' (you)' : ''} · ${syncLabel}`, d);
       if (p.user_id === me) return;
       const act = (label, change) => {
         el('button', label, d, 'btn btn-small btn-secondary').onclick = async (event) => {
@@ -238,14 +264,69 @@
           await load();
         };
       };
-      if (!p.approved) act('Approve', { approved: true });
+      if (!p.approved) {
+        el('button', 'Approve account', d, 'btn btn-small btn-primary').onclick = async (event) => {
+          const button = event.currentTarget; button.disabled = true;
+          const { error } = await sb.rpc('decide_user_access', { p_user_id: p.user_id, p_status: 'approved', p_reason: null });
+          if (error) { button.disabled = false; userStatus.textContent = `Could not approve ${p.email}: ${error.message}`; return; }
+          await load();
+        };
+      }
       else {
         act(p.is_admin ? 'Remove admin' : 'Make admin', { is_admin: !p.is_admin });
-        act('Block', { approved: false, is_admin: false });
+        act('Block', { approved: false, approval_status: 'pending', approval_reason: null, is_admin: false });
       }
     });
   }
   const userStatus = el('p', '', users, 'adm-log');
+
+  async function renderVendors(rows) {
+    vendors = rows || [];
+    vendorList.replaceChildren();
+    if (!vendors.length) { vendorList.textContent = 'No vendors registered yet.'; return; }
+    vendors.forEach((vendor) => {
+      const item = el('div', null, vendorList, 'adm-step2');
+      el('strong', vendor.name, item);
+      el('p', `${vendor.vendor_trn} · ${vendor.active ? 'Active' : 'Archived'}`, item, 'sub');
+      const editButton = el('button', 'Edit vendor', item, 'btn btn-small btn-secondary');
+      editButton.onclick = () => {
+        const editor = el('div', null, item, 'adm-vendor-form');
+        const name = el('input', null, editor); name.value = vendor.name; name.required = true; name.maxLength = 160; name.setAttribute('aria-label', 'Edit vendor name');
+        const trn = el('input', null, editor); trn.value = vendor.vendor_trn; trn.required = true; trn.maxLength = 40; trn.setAttribute('aria-label', 'Edit vendor TRN');
+        const save = el('button', 'Save vendor', editor, 'btn btn-primary'); save.type = 'button';
+        const status = el('p', '', editor, 'adm-log');
+        save.onclick = async () => {
+          save.disabled = true;
+          if (!name.value.trim() || !trn.value.trim()) {
+            status.textContent = 'Enter both the vendor name and TRN.';
+            status.classList.add('bad');
+            save.disabled = false;
+            return;
+          }
+          const { error } = await sb.from('vendors').update({ name: name.value.trim(), vendor_trn: trn.value.trim() }).eq('id', vendor.id);
+          if (error) {
+            status.textContent = `Could not save vendor: ${error.message}`;
+            status.classList.add('bad');
+            save.disabled = false;
+            return;
+          }
+          await load();
+        };
+        editButton.disabled = true;
+      };
+      el('button', vendor.active ? 'Archive vendor' : 'Reactivate vendor', item, 'btn btn-small btn-secondary').onclick = async (event) => {
+        const button = event.currentTarget; button.disabled = true;
+        const { error } = await sb.from('vendors').update({ active: !vendor.active }).eq('id', vendor.id);
+        if (error) {
+          button.disabled = false;
+          vendorStatus.textContent = `Could not update vendor: ${error.message}`;
+          vendorStatus.classList.add('bad');
+          return;
+        }
+        await load();
+      };
+    });
+  }
 
   async function loadRequests() {
     const status = requestFilter.value;
@@ -262,43 +343,122 @@
       el('p', `Requested: ${describe(c.new_row)}`, d);
       if (c.decided_at) el('p', `Decided ${new Date(c.decided_at).toLocaleString()}${c.decision_reason ? ` · ${c.decision_reason}` : ''}`, d, 'sub');
       if (c.status !== 'pending') return;
+      const proposed = { ...c.new_row };
+      if (c.new_row.type === 'expense' && !c.new_row.deleted_at) {
+        const editor = el('details', null, d, 'adm-request-editor');
+        el('summary', 'Edit details before approval', editor);
+        const content = el('div', null, editor, 'adm-request-editor-fields');
+        const field = (labelText, value, type, key) => {
+          const wrap = el('div', null, content, 'field');
+          const inputLabel = el('label', labelText, wrap);
+          const input = type === 'textarea' ? el('textarea', null, wrap) : el('input', null, wrap);
+          inputLabel.htmlFor = `request-${c.id}-${key}`;
+          input.id = inputLabel.htmlFor;
+          if (type !== 'textarea') input.type = type;
+          input.value = value == null ? '' : value;
+          if (type === 'number') { input.min = key === 'vat_amount' ? '0' : '0.01'; input.step = '0.01'; }
+          input.addEventListener('input', () => {
+            proposed[key] = type === 'number'
+              ? (input.value === '' && key === 'vat_amount' ? null : Number(input.value))
+              : input.value;
+          });
+          return input;
+        };
+        field('Amount (AED)', Number(proposed.amount), 'number', 'amount');
+        field('Date', proposed.txn_date, 'date', 'txn_date');
+        field('Notes', proposed.notes, 'textarea', 'notes');
+        field('Category', proposed.category, 'text', 'category');
+        field('Subcategory', proposed.subcategory, 'text', 'subcategory');
+        const vendorWrap = el('div', null, content, 'field');
+        const vendorLabel = el('label', 'Managed vendor', vendorWrap);
+        const vendorSelect = el('select', null, vendorWrap);
+        vendorSelect.id = `request-${c.id}-vendor`;
+        vendorLabel.htmlFor = vendorSelect.id;
+        vendorSelect.add(new Option('Select vendor', ''));
+        vendors.forEach((vendor) => {
+          if (vendor.active || vendor.id === proposed.vendor_id) {
+            vendorSelect.add(new Option(`${vendor.name}${vendor.active ? '' : ' (archived)'}`, vendor.id));
+          }
+        });
+        vendorSelect.value = proposed.vendor_id || '';
+        vendorSelect.addEventListener('change', () => {
+          const vendor = vendors.find((item) => item.id === vendorSelect.value);
+          proposed.vendor_id = vendor ? vendor.id : null;
+          proposed.vendor = vendor ? vendor.name : null;
+          proposed.vendor_trn = vendor ? vendor.vendor_trn : null;
+          trnInput.value = vendor ? vendor.vendor_trn : '';
+        });
+        field('Invoice number', proposed.invoice_number, 'text', 'invoice_number');
+        const trnInput = field('Vendor TRN', proposed.vendor_trn, 'text', 'vendor_trn');
+        trnInput.readOnly = true;
+        field('VAT amount (AED, optional)', proposed.vat_amount, 'number', 'vat_amount');
+      }
+
       const reasonError = el('p', '', d, 'adm-msg bad hidden');
       const reasonField = el('div', null, d, 'field');
-      const reasonLabel = el('label', 'Reason if rejecting', reasonField);
+      const reasonLabel = el('label', 'Comment (required to reject or send back)', reasonField);
       const reason = el('textarea', null, reasonField);
-      reason.id = `reject-reason-${c.id}`;
+      reason.id = `decision-comment-${c.id}`;
       reasonLabel.htmlFor = reason.id;
       reason.maxLength = 500;
       reason.rows = 2;
-      reason.placeholder = 'Required when you reject this request';
-      [['Approve', true, 'btn-primary'], ['Reject', false, 'btn-secondary']].forEach(([label, ok, cls]) => {
+      reason.placeholder = 'Explain the rejection or what needs correcting';
+      const actions = [
+        ['Approve', 'approve', 'btn-primary'],
+        ['Send back for correction', 'send_back', 'btn-secondary'],
+        ['Reject', 'reject', 'btn-secondary']
+      ];
+      actions.forEach(([label, action, cls]) => {
         el('button', label, d, `btn btn-small ${cls}`).onclick = async (event) => {
           const button = event.currentTarget;
-          if (!ok && !reason.value.trim()) {
+          if (action !== 'approve' && !reason.value.trim()) {
             reason.focus();
-            reasonError.textContent = 'Enter a reason before rejecting this request.';
+            reasonError.textContent = 'Enter a comment before rejecting or sending back this request.';
+            reasonError.classList.remove('hidden');
+            return;
+          }
+          if (action === 'approve' && c.new_row.type === 'expense'
+            && (!proposed.vendor_id || !String(proposed.invoice_number || '').trim())) {
+            reasonError.textContent = 'Choose a managed vendor and enter its invoice number before approval.';
+            reasonError.classList.remove('hidden');
+            return;
+          }
+          if (action === 'approve' && (!Number.isFinite(Number(proposed.amount)) || Number(proposed.amount) <= 0)) {
+            reasonError.textContent = 'Enter an amount greater than zero before approval.';
             reasonError.classList.remove('hidden');
             return;
           }
 
           reasonError.classList.add('hidden');
           button.disabled = true;
-          const { error: e } = await sb.rpc('decide_change', { req: c.id, ok, p_reason: reason.value.trim() || null });
-          if (e) {
+          const { error: decisionError } = await sb.rpc('decide_change_request', {
+            p_request_id: c.id, p_action: action,
+            p_reason: reason.value.trim() || null,
+            p_new_row: action === 'approve' && c.new_row.type === 'expense' ? proposed : null
+          });
+          if (decisionError) {
             button.disabled = false;
-            reqList.setAttribute('role', 'alert');
-            reqList.textContent = `Could not ${ok ? 'approve' : 'reject'} this change: ${e.message}`;
+            reasonError.textContent = `Could not ${action === 'send_back' ? 'send back' : action} this request: ${decisionError.message}`;
+            reasonError.classList.remove('hidden');
             return;
           }
-          const retained = ok ? (c.new_row.attachments || []) : ((c.old_row && c.old_row.attachments) || []);
-          const replaced = ok ? ((c.old_row && c.old_row.attachments) || []) : (c.new_row.attachments || []);
-          const keep = new Set(retained.map((a) => a.id));
-          const gone = replaced.filter((a) => a.path && !keep.has(a.id)).map((a) => a.path);
-          if (gone.length) {
-            const { error: removeError } = await sb.storage.from('receipts').remove(gone);
-            if (removeError) reqList.textContent = `The request was decided, but some unused receipt files could not be removed: ${removeError.message}`;
+          let receiptWarning = '';
+          if (action !== 'send_back') {
+            const retained = action === 'approve' ? (proposed.attachments || []) : ((c.old_row && c.old_row.attachments) || []);
+            const replaced = action === 'approve' ? ((c.old_row && c.old_row.attachments) || []) : (c.new_row.attachments || []);
+            const keep = new Set(retained.map((attachment) => attachment.id));
+            const gone = replaced.filter((attachment) => attachment.path && !keep.has(attachment.id)).map((attachment) => attachment.path);
+            if (gone.length) {
+              const { error: removeError } = await sb.storage.from('receipts').remove(gone);
+              if (removeError) receiptWarning = `The request was decided, but some unused receipt files could not be removed: ${removeError.message}`;
+            }
           }
           await load();
+          if (receiptWarning) {
+            reqList.textContent = receiptWarning;
+            reqList.classList.add('adm-msg', 'bad');
+            reqList.setAttribute('role', 'alert');
+          }
         };
       });
     });
@@ -621,14 +781,15 @@
 
   async function load() {
     try {
-      const [t, profiles, settings, company, totalsResult] = await Promise.all([
+      const [t, profiles, settings, company, totalsResult, vendorResult] = await Promise.all([
         reportTransactions(),
-        sb.from('profiles').select('user_id,email,approved,is_admin,last_synced_at'),
+        sb.from('profiles').select('user_id,email,approved,is_admin,last_synced_at,approval_status,approval_reason'),
         sb.from('user_settings').select('user_id,profile'),
         sb.from('company').select('team,categories,policies').eq('id', 1).maybeSingle(),
-        sb.rpc('admin_ledger_totals')
+        sb.rpc('admin_ledger_totals'),
+        sb.from('vendors').select('id,name,vendor_trn,active').order('name')
       ]);
-      if (profiles.error || settings.error || company.error || totalsResult.error) throw (profiles.error || settings.error || company.error || totalsResult.error);
+      if (profiles.error || settings.error || company.error || totalsResult.error || vendorResult.error) throw (profiles.error || settings.error || company.error || totalsResult.error || vendorResult.error);
       txns = t;
       companyTotals = {
         received: Number(totalsResult.data.received || 0),
@@ -638,6 +799,7 @@
       renderPolicyFields(company.data);
       names = new Map((profiles.data || []).map((p) => [p.user_id, p.email]));
       (settings.data || []).forEach((s) => { if (s.profile && s.profile.fullName) names.set(s.user_id, s.profile.fullName); });
+      await renderVendors(vendorResult.data || []);
       render(); await loadUsers(profiles.data || []); await loadRequests(); await loadClaims(); await loadClosures();
       await loadTeamLinks(profiles.data || []);
       staff = await all('employees');

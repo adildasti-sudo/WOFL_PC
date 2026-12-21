@@ -508,7 +508,7 @@
       category: t.category || null, subcategory: t.subcategory || null,
       employee_uid: t.employeeUid || null, employee_name: t.employeeName || null,
       source: t.source || null, source_employee_uid: t.sourceEmployeeUid || null, source_employee_name: t.sourceEmployeeName || null,
-      vendor: t.vendor || null, invoice_number: t.invoiceNumber || null,
+      vendor_id: t.vendorId || null, vendor: t.vendor || null, invoice_number: t.invoiceNumber || null,
       vat_amount: t.vatAmount === null || t.vatAmount === undefined ? null : Number(t.vatAmount),
       vendor_trn: t.vendorTrn || null,
       recorded_by: t.recordedBy || null, created_at: t.createdAt || new Date().toISOString(),
@@ -743,7 +743,7 @@
       employeeId: row.employee_uid ? empByUid.get(row.employee_uid) : null, employeeUid: row.employee_uid, employeeName: row.employee_name,
       source: row.source, sourceEmployeeId: row.source_employee_uid ? empByUid.get(row.source_employee_uid) : null,
       sourceEmployeeUid: row.source_employee_uid, sourceEmployeeName: row.source_employee_name,
-      vendor: row.vendor, invoiceNumber: row.invoice_number, vatAmount: row.vat_amount === null ? null : Number(row.vat_amount),
+      vendorId: row.vendor_id, vendor: row.vendor, invoiceNumber: row.invoice_number, vatAmount: row.vat_amount === null ? null : Number(row.vat_amount),
       vendorTrn: row.vendor_trn,
       recordedBy: row.recorded_by, createdAt: row.created_at, deletedAt: row.deleted_at, attachments
     });
@@ -753,7 +753,7 @@
     if (!local || !row) return false;
     const mapped = localTxnFromRow(row, local, empByUid);
     const fields = ['uid', 'type', 'amount', 'date', 'notes', 'category', 'subcategory', 'employeeUid', 'employeeName',
-      'source', 'sourceEmployeeUid', 'sourceEmployeeName', 'vendor', 'invoiceNumber', 'vatAmount', 'vendorTrn',
+      'source', 'sourceEmployeeUid', 'sourceEmployeeName', 'vendorId', 'vendor', 'invoiceNumber', 'vatAmount', 'vendorTrn',
       'recordedBy', 'deletedAt', 'transferStatus', 'transferReason'];
     if (!fields.every((field) => (local[field] || null) === (mapped[field] || null))) return false;
     const ids = (items) => (items || []).map((item) => item.id).sort().join(',');
@@ -803,6 +803,18 @@
       }
     });
     await putMeta({ key: 'company', at: data.updated_at });
+    return true;
+  }
+
+  async function pullVendors() {
+    const { data, error } = await client().from('vendors').select('id,name,vendor_trn').eq('active', true).order('name');
+    if (error) throw error;
+    const vendors = (data || []).map((vendor) => ({
+      id: vendor.id, name: vendor.name, vendorTrn: vendor.vendor_trn
+    }));
+    const saved = await host.dbGet('settings', 'companyVendors');
+    if (JSON.stringify(saved && saved.vendors || []) === JSON.stringify(vendors)) return false;
+    await host.dbPut('settings', { id: 'companyVendors', vendors });
     return true;
   }
 
@@ -912,14 +924,14 @@
       else delete record.approvalAction;
       if (request.decision_reason) record.approvalReason = request.decision_reason;
       else delete record.approvalReason;
-      if (request.status === 'pending' && request.old_row) {
+      if (['pending', 'needs_changes'].includes(request.status) && request.old_row) {
         record.approvalSnapshot = localTxnFromRow(request.old_row, local, empByUid);
       } else delete record.approvalSnapshot;
       if (local && local.id) record.id = local.id;
       const metadataChanged = !local || local.approvalStatus !== record.approvalStatus ||
         local.approvalIsNew !== record.approvalIsNew || local.approvalAction !== record.approvalAction ||
         local.approvalReason !== record.approvalReason ||
-        (request.status === 'pending' && request.old_row && !localMatchesRow(local.approvalSnapshot, request.old_row, empByUid));
+        (['pending', 'needs_changes'].includes(request.status) && request.old_row && !localMatchesRow(local.approvalSnapshot, request.old_row, empByUid));
       const contentChanged = applySource && !localMatchesRow(local, source, empByUid);
       if (!metadataChanged && !contentChanged) continue;
       await host.dbPut('transactions', record);
@@ -973,6 +985,7 @@
 
     await putMeta(cursors);
     if (!status.isAdmin && await pullCompany()) touched = true;
+    if (await pullVendors()) touched = true;
     const { data: floatLimit, error: floatError } = await client().rpc('current_user_float_limit');
     if (floatError) throw floatError;
     const savedFloatLimit = await host.dbGet('settings', 'accountFloatLimit');
@@ -988,9 +1001,10 @@
   // Sync orchestration
   // -------------------------------------------------------------------------
   async function checkApproved(userId) {
-    const { data, error } = await client().from('profiles').select('approved,is_admin').eq('user_id', userId).maybeSingle();
+    const { data, error } = await client().from('profiles').select('approved,is_admin,approval_status,approval_reason').eq('user_id', userId).maybeSingle();
     if (error) throw error;
-    return { approved: !!(data && data.approved), isAdmin: !!(data && data.is_admin), exists: !!data };
+    return { approved: !!(data && data.approved), isAdmin: !!(data && data.is_admin), exists: !!data,
+      approvalStatus: data && data.approval_status, approvalReason: data && data.approval_reason };
   }
 
   function scheduleSync(ms) {
@@ -1009,11 +1023,14 @@
     try {
       setStatus({ phase: 'syncing', message: '' });
       const access = await checkApproved(userId);
-      setStatus({ isAdmin: access.isAdmin, approved: access.approved });
+      setStatus({ isAdmin: access.isAdmin, approved: access.approved, approvalStatus: access.approvalStatus, approvalReason: access.approvalReason });
       await putMeta({ key: 'approved', userId, approved: access.approved, isAdmin: access.isAdmin });
       if (!access.approved) {
         await refreshPending();
-        setStatus({ phase: 'approval', message: 'Waiting for the administrator to approve your account. Your data is safe on this phone and will upload automatically once approved.' });
+        const message = access.approvalStatus === 'rejected'
+          ? `Your account request was rejected${access.approvalReason ? `: ${access.approvalReason}` : ''}. Contact your administrator if you think this is an error.`
+          : 'Waiting for the administrator to approve your account. Your data is safe on this phone and will upload automatically once approved.';
+        setStatus({ phase: access.approvalStatus === 'rejected' ? 'rejected' : 'approval', message });
         return;
       }
       const before = await refreshPending();
@@ -1224,6 +1241,6 @@
     newUid, hashUid, compressFile, ensureCompressed,
     queueTxn, queueTxnDelete, queueClaim, queueClaimDelete, queueEmp, queueEmpDelete, queueSettings, afterRestore, pendingCount, pendingDetails, retryPending, legacyInfo, dismissMigration,
     imageUrl, hydrate, exportDataUrl, companyTotals, incomingTransfers, decideCashTransfer,
-    _test: { compressImageBlob, dataUrlToBlob, blobToDataUrl, txnRow, supportsWebp, uploadAttachment, processClaim }
+    _test: { compressImageBlob, dataUrlToBlob, blobToDataUrl, txnRow, localTxnFromRow, supportsWebp, uploadAttachment, processClaim }
   };
 }());

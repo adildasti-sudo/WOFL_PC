@@ -32,21 +32,40 @@ test('balances use approved values while expense requests are pending or rejecte
       type: 'expense', amount: 30, approvalStatus: 'pending', approvalIsNew: false,
       approvalSnapshot: { type: 'expense', amount: 20 }
     },
+    {
+      type: 'expense', amount: 35, approvalStatus: 'needs_changes', approvalIsNew: false,
+      approvalSnapshot: { type: 'expense', amount: 25 }
+    },
     { type: 'expense', amount: 7, approvalStatus: 'pending', approvalIsNew: true },
+    { type: 'expense', amount: 6, approvalStatus: 'needs_changes', approvalIsNew: true },
     { type: 'expense', amount: 4, approvalStatus: 'rejected', approvalIsNew: true }
   ]);
 
-  assert.deepEqual(totals, { received: 100, expenses: 30, transferred: 0, balance: 70 });
+  assert.deepEqual(totals, { received: 100, expenses: 55, transferred: 0, balance: 45 });
 });
 
-test('version 4 backups preserve reimbursement claims and older backups default to none', () => {
+test('version 5 backups preserve claims and device settings; older backups default to none', () => {
   const base = {
     format: 'wofl-petty-cash-backup', ownerId: null,
     data: { profile: null, employees: [], transactions: [], categories: [] }
   };
   const claim = { id: 1, uid: 'claim-uid', amount: 25, status: 'paid', attachments: [] };
-  const current = validateBackup({ ...base, version: 4, data: { ...base.data, reimbursements: [claim] } });
+  const current = validateBackup({
+    ...base,
+    version: 5,
+    data: {
+      ...base.data,
+      reimbursements: [claim],
+      settings: {
+        appearance: 'dark', companyPolicies: { receiptRequired: true }, accountFloatLimit: 500,
+        companyVendors: [{ id: 'vendor-1', name: 'Test supplier', vendorTrn: 'TRN-1' }]
+      }
+    }
+  });
   assert.deepEqual(current.reimbursements, [claim]);
+  assert.equal(current.settings.appearance, 'dark');
+  assert.equal(current.settings.accountFloatLimit, 500);
+  assert.equal(current.settings.companyVendors[0].id, 'vendor-1');
 
   const older = validateBackup({ ...base, version: 3 });
   assert.deepEqual(older.reimbursements, []);
@@ -58,6 +77,14 @@ test('backup validation rejects malformed reimbursement data', () => {
     data: { profile: null, employees: [], transactions: [], reimbursements: [{ amount: 10 }], categories: [] }
   };
   assert.throws(() => validateBackup(backup), /invalid reimbursement data/i);
+});
+
+test('backup validation rejects malformed device settings', () => {
+  const backup = {
+    format: 'wofl-petty-cash-backup', version: 5, ownerId: null,
+    data: { profile: null, employees: [], transactions: [], reimbursements: [], categories: [], settings: [] }
+  };
+  assert.throws(() => validateBackup(backup), /invalid settings data/i);
 });
 
 test('balances count confirmed transfer receipts but exclude declined transfers', () => {

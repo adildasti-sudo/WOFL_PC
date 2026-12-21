@@ -78,6 +78,8 @@ declare
   v_balance numeric;
   v_spent numeric;
   v_member_uid uuid;
+  v_category_match boolean;
+  category_record jsonb;
 begin
   if auth.uid() is null or (public.is_admin() and new.user_id = auth.uid()) then return new; end if;
 
@@ -86,25 +88,33 @@ begin
   if not found then return new; end if;
 
   if new.type = 'expense' and new.deleted_at is null then
-    if coalesce((v_policies->>'receipt_required')::boolean, false)
-      and case when jsonb_typeof(coalesce(new.attachments, '[]'::jsonb)) = 'array'
-        then jsonb_array_length(coalesce(new.attachments, '[]'::jsonb)) = 0 else true end then
-      raise exception 'A receipt is required by company policy';
+    if coalesce((v_policies->>'receipt_required')::boolean, false) then
+      if jsonb_typeof(coalesce(new.attachments, '[]'::jsonb)) is distinct from 'array'
+        or jsonb_array_length(coalesce(new.attachments, '[]'::jsonb)) = 0 then
+        raise exception 'A receipt is required by company policy';
+      end if;
     end if;
 
-    if v_categories is not null and jsonb_typeof(v_categories) = 'array'
-      and not exists (
-        select 1 from jsonb_array_elements(
-          case when jsonb_typeof(v_categories) = 'array' then v_categories else '[]'::jsonb end
-        ) category
-        where category->>'name' = new.category
-          and case when jsonb_typeof(category->'subcategories') = 'array' then exists (
-              select 1
-              from jsonb_array_elements_text(category->'subcategories') as sub(value)
-              where sub.value = new.subcategory
-            ) else true end
-      ) then
-      raise exception 'This expense category or subcategory is not in the published company list';
+    if v_categories is not null and jsonb_typeof(v_categories) = 'array' then
+      v_category_match := false;
+      for category_record in select value from jsonb_array_elements(v_categories)
+      loop
+        if category_record->>'name' = new.category then
+          if jsonb_typeof(category_record->'subcategories') is distinct from 'array'
+            or category_record->'subcategories' is null then
+            v_category_match := true;
+          elsif exists (
+            select 1
+            from jsonb_array_elements_text(category_record->'subcategories') sub(value)
+            where sub.value = new.subcategory
+          ) then
+            v_category_match := true;
+          end if;
+        end if;
+      end loop;
+      if not v_category_match then
+        raise exception 'This expense category or subcategory is not in the published company list';
+      end if;
     end if;
 
     v_limit := nullif(v_policies->'category_monthly_limits'->>new.category, '')::numeric;

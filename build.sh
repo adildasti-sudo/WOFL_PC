@@ -1,5 +1,5 @@
 set -e
-J=/usr/lib/android-sdk/platforms/android-23/android.jar
+J=${ANDROID_HOME:-/usr/lib/android-sdk}/platforms/android-35/android.jar
 rm -rf obj; mkdir obj
 VER=$((100 + ${GITHUB_RUN_NUMBER:-0}))
 echo $VER > assets/www/ota-version.txt
