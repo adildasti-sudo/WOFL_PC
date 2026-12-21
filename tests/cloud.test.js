@@ -15,6 +15,47 @@ function getUploadAttachment(storage) {
   return window.Cloud._test.uploadAttachment;
 }
 
+function getTransactionRow(transaction) {
+  const window = {
+    WOFL_CLOUD: { url: 'https://example.invalid', anonKey: 'test-key' },
+    supabase: { createClient: () => ({ auth: { onAuthStateChange() {} } }) }
+  };
+  vm.runInNewContext(cloudSource, { window, Blob, Uint8Array, atob });
+  return window.Cloud._test.txnRow(transaction, 'user-id');
+}
+
+async function processRecoveryRedirect(href, auth) {
+  let cleanedUrl;
+  const window = {
+    WOFL_CLOUD: { url: 'https://example.invalid', anonKey: 'test-key' },
+    location: { href },
+    history: { replaceState: (_state, _title, url) => { cleanedUrl = url; } },
+    supabase: { createClient: () => ({ auth: { ...auth, onAuthStateChange() {} } }) }
+  };
+  vm.runInNewContext(cloudSource, { window, Blob, Uint8Array, atob, URL, URLSearchParams, document: { title: 'WOFL' } });
+  const result = await window.Cloud.processRecoveryRedirect();
+  return { result, cleanedUrl };
+}
+
+async function requestPasswordReset() {
+  let request;
+  const window = {
+    WOFL_CLOUD: { url: 'https://example.invalid', anonKey: 'test-key' },
+    location: { origin: 'https://example.invalid', pathname: '/index.html' },
+    supabase: {
+      createClient: () => ({
+        auth: {
+          onAuthStateChange() {},
+          resetPasswordForEmail: async (email, options) => { request = { email, options }; return { error: null }; }
+        }
+      })
+    }
+  };
+  vm.runInNewContext(cloudSource, { window, Blob, Uint8Array, atob, URL });
+  await window.Cloud.resetPassword('staff@example.test');
+  return request;
+}
+
 function getClaimProcessor(claim, rpcResult) {
   const calls = [];
   const pathsRemoved = [];
@@ -58,6 +99,65 @@ test('receipt uploads cannot replace an existing object', async () => {
 
   assert.equal(uploadOptions.upsert, false);
   assert.equal(path, 'owner-id/transaction-id/receipt-id.jpg');
+});
+
+test('optional supplier details sync without calculating VAT', () => {
+  const row = getTransactionRow({
+    uid: 'txn-id', type: 'expense', amount: 25, date: '2026-12-01',
+    vendor: 'Local supplier', invoiceNumber: 'INV-42', vatAmount: 1.25, vendorTrn: 'TRN-100'
+  });
+  assert.equal(row.vendor, 'Local supplier');
+  assert.equal(row.invoice_number, 'INV-42');
+  assert.equal(row.vat_amount, 1.25);
+  assert.equal(row.vendor_trn, 'TRN-100');
+
+  const withoutDetails = getTransactionRow({ uid: 'txn-2', type: 'expense', amount: 25, date: '2026-12-01' });
+  assert.equal(withoutDetails.vendor, null);
+  assert.equal(withoutDetails.invoice_number, null);
+  assert.equal(withoutDetails.vat_amount, null);
+  assert.equal(withoutDetails.vendor_trn, null);
+});
+
+test('password recovery sets the reset session and removes tokens from the URL', async () => {
+  let session;
+  const { result, cleanedUrl } = await processRecoveryRedirect(
+    'https://example.invalid/index.html#access_token=access&refresh_token=refresh&type=recovery',
+    { setSession: async (value) => { session = value; return { error: null }; } }
+  );
+
+  assert.equal(result.active, true);
+  assert.equal(session.access_token, 'access');
+  assert.equal(session.refresh_token, 'refresh');
+  assert.equal(cleanedUrl, '/index.html');
+});
+
+test('password reset redirects to the recovery-enabled app URL', async () => {
+  const request = await requestPasswordReset();
+  assert.equal(request.email, 'staff@example.test');
+  assert.equal(request.options.redirectTo, 'https://example.invalid/index.html?password_recovery=1');
+});
+
+test('password recovery exchanges a PKCE callback code', async () => {
+  let exchangedCode;
+  const { result, cleanedUrl } = await processRecoveryRedirect(
+    'https://example.invalid/index.html?password_recovery=1&code=one-time-code',
+    { exchangeCodeForSession: async (code) => { exchangedCode = code; return { error: null }; } }
+  );
+
+  assert.equal(result.active, true);
+  assert.equal(exchangedCode, 'one-time-code');
+  assert.equal(cleanedUrl, '/index.html');
+});
+
+test('expired password recovery links show the auth error and remove URL tokens', async () => {
+  const { result, cleanedUrl } = await processRecoveryRedirect(
+    'https://example.invalid/index.html#type=recovery&error=access_denied&error_description=Link%20expired',
+    { setSession: async () => { throw new Error('Should not set an expired session'); } }
+  );
+
+  assert.equal(result.active, true);
+  assert.equal(result.error, 'Link expired');
+  assert.equal(cleanedUrl, '/index.html');
 });
 
 test('claim sync uploads receipts and submits their cloud paths', async () => {

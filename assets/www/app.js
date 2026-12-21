@@ -98,6 +98,9 @@ let state = {
   incomingTransfers: [],
   incomingTransfersError: '',
   categories: [],
+  appearance: 'system',
+  companyPolicies: { receiptRequired: false, categoryMonthlyLimits: {}, floatLimits: {} },
+  accountFloatLimit: null,
   currentView: 'dashboard',
   historyFilter: { type: 'all', from: null, to: null },
   reportFilter: { range: 'all', from: null, to: null },
@@ -240,6 +243,12 @@ function dbReplaceAll(data) {
 function formatMoney(n) {
   const num = Number(n) || 0;
   return 'AED ' + num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function applyAppearance(appearance) {
+  if (appearance === 'system') document.documentElement.removeAttribute('data-theme');
+  else document.documentElement.setAttribute('data-theme', appearance);
+  try { localStorage.setItem('wofl-appearance', appearance); } catch (_) { /* theme selection remains applied for this page */ }
 }
 
 function todayISO() {
@@ -530,6 +539,8 @@ async function buildAttachmentPreviews(receipts) {
 
 function renderPendingAttachments() {
   const container = document.getElementById('txnReceiptPreview');
+  const isExpense = getActiveTxnType() === 'expense';
+  document.getElementById('txnReceipt').required = isExpense && !!state.companyPolicies.receiptRequired && state.pendingAttachments.length === 0;
   container.innerHTML = '';
   state.pendingAttachments.forEach((attachment, index) => {
     const card = document.createElement('div');
@@ -797,6 +808,22 @@ async function loadStateFromDb() {
   const categorySettings = await dbGet('settings', 'expenseCategories');
   const storedCategories = normaliseCategories(categorySettings && categorySettings.categories);
   state.categories = storedCategories || defaultCategories();
+  const appearance = await dbGet('settings', 'appearance');
+  state.appearance = ['system', 'light', 'dark'].includes(appearance && appearance.value) ? appearance.value : 'system';
+  const policySettings = await dbGet('settings', 'companyPolicies');
+  const savedPolicies = policySettings && policySettings.value && typeof policySettings.value === 'object'
+    ? policySettings.value : {};
+  state.companyPolicies = {
+    receiptRequired: !!savedPolicies.receiptRequired,
+    categoryMonthlyLimits: savedPolicies.categoryMonthlyLimits || {},
+    floatLimits: {}
+  };
+  if (Object.keys(savedPolicies.floatLimits || {}).length) {
+    await dbPut('settings', { id: 'companyPolicies', value: state.companyPolicies });
+  }
+  const floatSetting = await dbGet('settings', 'accountFloatLimit');
+  state.accountFloatLimit = floatSetting && Number.isFinite(Number(floatSetting.value)) ? Number(floatSetting.value) : null;
+  applyAppearance(state.appearance);
   // Writing the defaults is not a user edit, so it must not be queued for upload
   // (it would otherwise overwrite the categories/profile already in the cloud).
   if (!storedCategories) await dbPut('settings', { id: 'expenseCategories', categories: state.categories });
@@ -814,6 +841,11 @@ async function init() {
   if (Cloud.enabled) applyCloudWording();
 
   if (Cloud.enabled) {
+    const recovery = await Cloud.processRecoveryRedirect();
+    if (recovery.active) {
+      showPasswordRecovery(recovery.error);
+      return;
+    }
     if (await ensureCloudSession()) await startCloud();
   }
 
@@ -918,9 +950,27 @@ function showAuthScreen() {
   document.getElementById('mainApp').classList.add('hidden');
   hideCloudOverlay();
   document.getElementById('authScreen').classList.remove('hidden');
+  document.getElementById('authForm').classList.remove('hidden');
+  document.getElementById('passwordRecoveryForm').classList.add('hidden');
   setAuthMode('signin');
   document.getElementById('btnAuthOffline').classList.toggle('hidden', navigator.onLine !== false);
   document.getElementById('authSignupToggleWrap').classList.toggle('hidden', Cloud.cfg.allowSignUp === false);
+}
+
+function showPasswordRecovery(error) {
+  document.getElementById('setupScreen').classList.add('hidden');
+  document.getElementById('mainApp').classList.add('hidden');
+  document.getElementById('authScreen').classList.remove('hidden');
+  document.getElementById('authTitle').textContent = 'Choose a new password';
+  document.getElementById('authForm').classList.add('hidden');
+  document.getElementById('passwordRecoveryForm').classList.remove('hidden');
+  const message = document.getElementById('recoveryMessage');
+  message.textContent = error || '';
+  message.classList.toggle('hidden', !error);
+  message.classList.toggle('auth-ok', false);
+  document.getElementById('recoveryPasswordField').classList.toggle('hidden', !!error);
+  document.getElementById('btnSaveNewPassword').classList.toggle('hidden', !!error);
+  document.getElementById('btnRecoveryBack').classList.toggle('hidden', !error);
 }
 
 function setAuthMode(mode) {
@@ -980,6 +1030,41 @@ async function handleAuthSubmit(e) {
   } finally {
     button.disabled = false;
     if (button.textContent === 'Please wait\u2026') button.textContent = label;
+  }
+}
+
+async function handlePasswordReset() {
+  if (!Cloud.enabled) {
+    setAuthMessage('Password reset is available when cloud sign-in is configured.');
+    return;
+  }
+  try {
+    await Cloud.resetPassword(document.getElementById('authEmail').value);
+    setAuthMessage('If an account exists for that email, a password reset link has been sent.', true);
+  } catch (error) {
+    setAuthMessage(error.message || 'Could not send the password reset email.');
+  }
+}
+
+async function handlePasswordRecoverySubmit(event) {
+  event.preventDefault();
+  const button = document.getElementById('btnSaveNewPassword');
+  const message = document.getElementById('recoveryMessage');
+  button.disabled = true;
+  button.textContent = 'Saving…';
+  message.textContent = '';
+  message.classList.add('hidden');
+  try {
+    await Cloud.updatePassword(document.getElementById('recoveryPassword').value);
+    await Cloud.signOut();
+    openSignIn();
+    setAuthMessage('Password updated. Sign in with your new password.', true);
+  } catch (error) {
+    message.textContent = error.message || 'Could not update the password.';
+    message.classList.remove('hidden');
+  } finally {
+    button.disabled = false;
+    button.textContent = 'Save new password';
   }
 }
 
@@ -1104,6 +1189,7 @@ function renderCloudStatus(st) {
     document.getElementById('navAdmin').classList.toggle('hidden', !st.isAdmin);
     document.getElementById('btnAdminLink').classList.toggle('hidden', !st.isAdmin || !!window.Capacitor);
   }
+  if (!document.getElementById('syncQueue').classList.contains('hidden')) renderSyncQueue();
 
   // --- banner above every screen, only when something needs the person's attention
   const banner = document.getElementById('syncBanner');
@@ -1116,6 +1202,49 @@ function renderCloudStatus(st) {
   banner.classList.toggle('hidden', !text);
   document.getElementById('syncBannerText').textContent = text;
   document.getElementById('btnBannerSignIn').classList.toggle('hidden', !showSignIn);
+}
+
+async function renderSyncQueue() {
+  const queue = document.getElementById('syncQueue');
+  if (!queue || !Cloud.enabled) return;
+  queue.textContent = 'Loading queued changes…';
+  try {
+    const items = await Cloud.pendingDetails();
+    queue.replaceChildren();
+    if (!items.length) {
+      queue.textContent = 'Everything is up to date.';
+      return;
+    }
+    const labels = { txn: 'Entry', claim: 'Reimbursement claim', emp: 'Team member', settings: 'Profile and categories' };
+    items.forEach((item) => {
+      const card = document.createElement('article');
+      card.className = 'sync-queue-item';
+      const title = document.createElement('strong');
+      title.textContent = labels[item.kind] || 'Change';
+      const detail = document.createElement('p');
+      const summary = item.summary || `Reference ${String(item.uid || '').slice(0, 8)}`;
+      const queuedAt = item.queuedAt ? ` · queued ${new Date(item.queuedAt).toLocaleString()}` : '';
+      detail.textContent = item.error
+        ? `${summary}${queuedAt} · needs attention after ${item.attempts} attempt${item.attempts === 1 ? '' : 's'}: ${item.error}`
+        : `${summary}${queuedAt} · waiting to upload`;
+      card.append(title, detail);
+      if (item.error) {
+        const retry = document.createElement('button');
+        retry.type = 'button';
+        retry.className = 'btn btn-secondary btn-small';
+        retry.textContent = 'Retry this item';
+        retry.addEventListener('click', async () => {
+          retry.disabled = true;
+          try { await Cloud.retryPending(item.key); }
+          catch (error) { detail.textContent = `Could not retry: ${error.message || error}`; retry.disabled = false; }
+        });
+        card.appendChild(retry);
+      }
+      queue.appendChild(card);
+    });
+  } catch (error) {
+    queue.textContent = `Could not load queued changes: ${error.message || error}`;
+  }
 }
 
 function registerServiceWorker() {
@@ -1263,12 +1392,31 @@ function renderDashboard() {
   const totals = computeTotals(state.transactions);
   renderIncomingTransfers();
   renderReimbursements();
+  renderFloatSummary(totals.balance);
 
   if (!heroAnimated) {
     animateHeroBalance(totals.balance);
     heroAnimated = true;
   } else {
     document.getElementById('heroBalance').textContent = formatMoney(totals.balance);
+  }
+
+  function renderFloatSummary(balance) {
+    const container = document.getElementById('floatSummary');
+    if (!container) return;
+    if (state.accountFloatLimit === null) {
+      container.classList.add('hidden');
+      container.replaceChildren();
+      return;
+    }
+    const remaining = Math.max(0, state.accountFloatLimit - balance);
+    container.classList.remove('hidden');
+    container.replaceChildren();
+    const title = document.createElement('strong');
+    title.textContent = 'Your cash float';
+    const detail = document.createElement('p');
+    detail.textContent = `Limit ${formatMoney(state.accountFloatLimit)} · ${formatMoney(remaining)} remaining`;
+    container.append(title, detail);
   }
 
   const count = state.transactions.length;
@@ -1688,6 +1836,7 @@ function renderProfile() {
   document.getElementById('profileDesignation').value = p.designation || '';
   document.getElementById('profileBranch').value = p.branch || '';
   document.getElementById('profileContact').value = p.contact || '';
+  document.getElementById('appearanceSelect').value = state.appearance;
   renderCategoryList();
 }
 
@@ -1944,6 +2093,10 @@ function setTxnType(type) {
   document.getElementById('txnCategoryField').classList.toggle('hidden', !showCategory);
   document.getElementById('txnSubcategoryField').classList.toggle('hidden', !showCategory);
   document.getElementById('txnEmployeeField').classList.toggle('hidden', !showTransferEmployee);
+  document.querySelector('.optional-details').classList.toggle('hidden', !showCategory);
+  const receiptRequired = showCategory && !!state.companyPolicies.receiptRequired;
+  document.getElementById('txnReceipt').required = receiptRequired && state.pendingAttachments.length === 0;
+  document.getElementById('txnReceiptLabel').textContent = receiptRequired ? 'Bills and receipts (required)' : 'Bills and receipts (optional)';
 
   document.getElementById('txnCategory').required = showCategory;
   document.getElementById('txnSubcategory').required = showCategory;
@@ -1972,6 +2125,7 @@ function getActiveTxnType() {
 function openTransactionModal(id) {
   state.editingTxnId = id || null;
   document.getElementById('txnForm').reset();
+  ['txnVendor', 'txnInvoice', 'txnVat', 'txnTrn'].forEach((field) => { document.getElementById(field).value = ''; });
   state.pendingAttachments = [];
   populateEmployeeSelects();
   populateCategorySelect();
@@ -1983,6 +2137,10 @@ function openTransactionModal(id) {
     document.getElementById('txnAmount').value = t.amount;
     document.getElementById('txnDate').value = t.date;
     document.getElementById('txnNotes').value = t.notes || '';
+    document.getElementById('txnVendor').value = t.vendor || '';
+    document.getElementById('txnInvoice').value = t.invoiceNumber || '';
+    document.getElementById('txnVat').value = t.vatAmount ?? '';
+    document.getElementById('txnTrn').value = t.vendorTrn || '';
     state.pendingAttachments = transactionAttachments(t).slice();
 
     if (t.type === 'expense') {
@@ -2031,6 +2189,33 @@ async function handleTxnSubmit(e) {
     record.category = document.getElementById('txnCategory').value;
     record.subcategory = document.getElementById('txnSubcategory').value;
     if (!record.category || !record.subcategory) { showToast('Add an expense category and subcategory in your Profile first'); return; }
+    if (state.companyPolicies.receiptRequired && !record.attachments.length) {
+      showToast('A receipt is required by your company policy');
+      return;
+    }
+    const monthlyLimit = Number(state.companyPolicies.categoryMonthlyLimits && state.companyPolicies.categoryMonthlyLimits[record.category]);
+    if (Number.isFinite(monthlyLimit) && monthlyLimit >= 0) {
+      const month = date.slice(0, 7);
+      const spent = balanceTransactions(state.transactions).filter((item) => item.type === 'expense' && item.category === record.category
+        && item.date.slice(0, 7) === month && item.id !== state.editingTxnId)
+        .reduce((sum, item) => sum + Number(item.amount), 0);
+      if (spent + amount > monthlyLimit) {
+        showToast(`${record.category} monthly limit is ${formatMoney(monthlyLimit)}`);
+        return;
+      }
+    }
+    record.vendor = document.getElementById('txnVendor').value.trim();
+    record.invoiceNumber = document.getElementById('txnInvoice').value.trim();
+    record.vendorTrn = document.getElementById('txnTrn').value.trim();
+    const vatText = document.getElementById('txnVat').value;
+    record.vatAmount = vatText === '' ? null : Number(vatText);
+    if (record.vatAmount !== null && (!Number.isFinite(record.vatAmount) || record.vatAmount < 0)) {
+      showToast('VAT amount must be zero or more');
+      return;
+    }
+    const duplicate = state.transactions.find((item) => item.id !== state.editingTxnId && item.type === 'expense'
+      && item.date === date && item.category === record.category && Number(item.amount) === amount);
+    if (duplicate && !window.confirm('A similar expense already exists for this date and category. Save this entry anyway?')) return;
   }
   if (type === 'transfer') {
     const empId = parseInt(document.getElementById('txnEmployee').value, 10);
@@ -2047,6 +2232,13 @@ async function handleTxnSubmit(e) {
       const emp = state.employees.find((x) => x.id === srcEmpId);
       record.sourceEmployeeId = srcEmpId;
       record.sourceEmployeeName = emp ? emp.name : 'Unknown';
+    }
+    if (state.accountFloatLimit !== null) {
+      const existing = state.transactions.filter((item) => item.id !== state.editingTxnId);
+      if (computeTotals(existing).balance + amount > state.accountFloatLimit) {
+        showToast(`This receipt would exceed your assigned cash float limit of ${formatMoney(state.accountFloatLimit)}`);
+        return;
+      }
     }
   }
 
@@ -2467,7 +2659,7 @@ async function doExportExcel() {
   wsSummary['!rows'] = [{ hpt: 70 }];
   XLSX.utils.book_append_sheet(wb, wsSummary, 'Summary');
 
-  const ledgerRows = [['Date', 'Type', 'Category', 'Subcategory', 'Employee / Source', 'Amount (AED)', 'Notes', 'Recorded by', 'Bills attached', 'Running balance', 'Bill preview']];
+  const ledgerRows = [['Date', 'Type', 'Category', 'Subcategory', 'Employee / Source', 'Amount (AED)', 'Notes', 'Vendor', 'Invoice number', 'VAT amount (AED)', 'Vendor TRN', 'Recorded by', 'Bills attached', 'Running balance', 'Bill preview']];
   let running = 0;
   list.forEach((t) => {
     running += t.type === 'received' ? t.amount : -t.amount;
@@ -2479,6 +2671,10 @@ async function doExportExcel() {
       t.type === 'transfer' ? t.employeeName : (t.type === 'received' ? sourceLabel(t) : ''),
       t.type === 'received' ? t.amount : -t.amount,
       t.notes || '',
+      t.vendor || '',
+      t.invoiceNumber || '',
+      t.vatAmount ?? '',
+      t.vendorTrn || '',
       t.recordedBy || '',
       transactionAttachments(t).map((attachment) => attachment.name).join('; '),
       running,
@@ -2486,7 +2682,7 @@ async function doExportExcel() {
     ]);
   });
   const wsLedger = XLSX.utils.aoa_to_sheet(ledgerRows);
-  wsLedger['!cols'] = [{ wch: 12 }, { wch: 10 }, { wch: 22 }, { wch: 28 }, { wch: 22 }, { wch: 14 }, { wch: 30 }, { wch: 16 }, { wch: 32 }, { wch: 16 }, { wch: 18 }, { wch: 18 }];
+  wsLedger['!cols'] = [{ wch: 12 }, { wch: 10 }, { wch: 22 }, { wch: 28 }, { wch: 22 }, { wch: 14 }, { wch: 30 }, { wch: 24 }, { wch: 20 }, { wch: 16 }, { wch: 18 }, { wch: 16 }, { wch: 32 }, { wch: 16 }, { wch: 18 }];
   wsLedger['!rows'] = ledgerRows.map((_, index) => (index ? { hpt: 82 } : {}));
   XLSX.utils.book_append_sheet(wb, wsLedger, 'Transactions');
 
@@ -2879,6 +3075,9 @@ function bindEvents() {
   document.getElementById('profileForm').addEventListener('submit', handleProfileSubmit);
   document.getElementById('btnResetAll').addEventListener('click', handleResetAll);
   document.getElementById('authForm').addEventListener('submit', handleAuthSubmit);
+  document.getElementById('passwordRecoveryForm').addEventListener('submit', handlePasswordRecoverySubmit);
+  document.getElementById('btnRecoveryBack').addEventListener('click', openSignIn);
+  document.getElementById('btnPasswordReset').addEventListener('click', handlePasswordReset);
   document.getElementById('btnAuthToggle').addEventListener('click', () => setAuthMode(authMode === 'signin' ? 'signup' : 'signin'));
   document.getElementById('btnAuthOffline').addEventListener('click', () => {
     document.getElementById('authScreen').classList.add('hidden');
@@ -2886,6 +3085,19 @@ function bindEvents() {
     if (done) done(false);
   });
   document.getElementById('btnSyncNow').addEventListener('click', () => { showToast('Syncing\u2026'); Cloud.syncNow(); });
+  document.getElementById('btnSyncDetails').addEventListener('click', (event) => {
+    const button = event.currentTarget;
+    const expanded = button.getAttribute('aria-expanded') === 'true';
+    button.setAttribute('aria-expanded', String(!expanded));
+    button.textContent = expanded ? 'Show sync details' : 'Hide sync details';
+    document.getElementById('syncQueue').classList.toggle('hidden', expanded);
+    if (!expanded) renderSyncQueue();
+  });
+  document.getElementById('appearanceSelect').addEventListener('change', async (event) => {
+    state.appearance = event.target.value;
+    applyAppearance(state.appearance);
+    await dbPut('settings', { id: 'appearance', value: state.appearance });
+  });
   document.getElementById('btnSignOut').addEventListener('click', handleSignOut);
   document.getElementById('btnSignInCloud').addEventListener('click', openSignIn);
   document.getElementById('btnBannerSignIn').addEventListener('click', openSignIn);

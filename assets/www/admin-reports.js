@@ -6,13 +6,33 @@
   const el = (tag, text, parent, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; if (parent) parent.appendChild(e); return e; };
   const money = (n) => Number(n || 0).toLocaleString('en', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const card = (title, viewId) => { const c = el('div', null, document.getElementById(viewId), 'adm-card'); el('h2', title, c); return c; };
-  const reqs = card('Changes waiting for approval', 'admView-approvals'), reqList = el('div', 'Loading approval requests…', reqs, 'adm-log');
+  const reqs = card('Expense approval history', 'admView-approvals');
+  const requestFilter = el('select', null, reqs);
+  requestFilter.setAttribute('aria-label', 'Filter change approval history');
+  [['pending', 'Pending'], ['approved', 'Approved'], ['rejected', 'Rejected'], ['all', 'All recent history']].forEach(([value, label]) => {
+    const option = el('option', label, requestFilter);
+    option.value = value;
+  });
+  requestFilter.value = 'pending';
+  el('p', 'History shows up to 300 most recent requests.', reqs, 'sub');
+  const reqList = el('div', 'Loading approval requests…', reqs, 'adm-log');
   const claimsCard = card('Reimbursement claims', 'admView-approvals'), claimList = el('div', 'Loading reimbursement claims…', claimsCard, 'adm-log');
   el('p', 'Only record a claim as paid after you have manually paid the staff member. Enter the bank transfer or cash voucher reference; WOFL does not send money.', claimsCard, 'sub');
   const shared = card('Company team and categories', 'admView-people');
   el('p', 'Set up the team and categories, link each team member to their app account, then publish to all staff. Account links save immediately.', shared, 'sub');
   const linkList = el('div', 'Loading team links…', shared, 'adm-log');
   const linkStatus = el('p', '', shared, 'adm-log');
+  const policyCard = card('Spending policies and cash floats', 'admView-people');
+  el('p', 'Limits are optional and do not change existing behavior until you set them. Category limits apply per staff account and calendar month. Float limits cap cash received by the linked account.', policyCard, 'sub');
+  const receiptRequired = el('input', null, policyCard);
+  receiptRequired.type = 'checkbox';
+  const receiptLabel = el('label', 'Require a receipt for each new expense', policyCard, 'adm-policy-toggle');
+  receiptLabel.prepend(receiptRequired);
+  const floatList = el('div', null, policyCard, 'adm-policy-list');
+  const categoryLimitList = el('div', null, policyCard, 'adm-policy-list');
+  const policyStatus = el('p', '', policyCard, 'adm-log');
+  const savePolicies = el('button', 'Save spending policies', policyCard, 'btn btn-primary btn-block');
+  let publishedCompany = null;
   let linkAssignments = new Map();
   el('button', 'Publish to all users', shared, 'btn btn-primary btn-block').onclick = async () => {
     const button = shared.querySelector('button');
@@ -57,7 +77,9 @@
   const closeButton = el('button', 'Close month', closeCard, 'btn btn-primary');
   const closeStatus = el('p', '', closeCard, 'adm-log');
   const closures = el('div', 'Loading month closes…', closeCard, 'adm-log');
-  let staff = [], txns = [], names = new Map();
+  const now = new Date();
+  month.value = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  let staff = [], txns = [], names = new Map(), companyTotals = { received: 0, expenses: 0, transferred: 0 };
 
   async function loadTeamLinks(profiles) {
     try {
@@ -157,26 +179,36 @@
     cells.forEach((c, i) => { const cell = el('td', c, r); if (i) cell.className = 'num'; });
     return r;
   };
-  const describe = (t) => `${t.txn_date} · ${t.type} · ${money(t.amount)} · ${[t.category, t.subcategory, t.employee_name, t.notes].filter(Boolean).join(' / ')} · ${(t.attachments || []).length} receipt(s)`;
+  const describe = (t) => `${t.txn_date} · ${t.type} · ${money(t.amount)} · ${[t.category, t.subcategory, t.employee_name, t.vendor, t.invoice_number, t.notes].filter(Boolean).join(' / ')} · ${(t.attachments || []).length} receipt(s)`;
 
   function renderOverview() {
-    const active = txns.filter((t) => !t.deleted_at);
-    const totals = { received: 0, expense: 0, transfer: 0 };
-    active.forEach((t) => {
-      if (t.type === 'received' && t.source === 'transfer') return;
-      if (Object.prototype.hasOwnProperty.call(totals, t.type)) totals[t.type] += Number(t.amount);
-    });
-    const balance = totals.received - totals.expense - totals.transfer;
+    const balance = companyTotals.received - companyTotals.expenses - companyTotals.transferred;
     const card = document.getElementById('admOverviewBalance');
     document.getElementById('admBalanceValue').textContent = `AED ${money(balance)}`;
-    document.getElementById('admBalanceReceived').textContent = `AED ${money(totals.received)}`;
-    document.getElementById('admBalanceExpenses').textContent = `AED ${money(totals.expense)}`;
-    document.getElementById('admBalanceTransferred').textContent = `AED ${money(totals.transfer)}`;
-    document.getElementById('admBalanceMeta').textContent = active.length
-      ? `${active.length} active entr${active.length === 1 ? 'y' : 'ies'} across all approved users`
-      : 'No entries recorded yet.';
+    document.getElementById('admBalanceReceived').textContent = `AED ${money(companyTotals.received)}`;
+    document.getElementById('admBalanceExpenses').textContent = `AED ${money(companyTotals.expenses)}`;
+    document.getElementById('admBalanceTransferred').textContent = `AED ${money(companyTotals.transferred)}`;
+    document.getElementById('admBalanceMeta').textContent = 'Across active entries from all approved users';
     card.classList.toggle('is-negative', balance < 0);
     card.classList.toggle('is-positive', balance >= 0);
+  }
+
+  async function reportTransactions() {
+    const rows = [];
+    for (let from = 0; ; from += 1000) {
+      let query = sb.from('transactions').select('*').is('deleted_at', null)
+        .order('user_id').order('uid').range(from, from + 999);
+      if (month.value) {
+        const [year, monthNumber] = month.value.split('-').map(Number);
+        const next = new Date(year, monthNumber, 1);
+        const nextMonth = `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, '0')}-01`;
+        query = query.gte('txn_date', `${month.value}-01`).lt('txn_date', nextMonth);
+      }
+      const { data, error } = await query;
+      if (error) throw error;
+      rows.push(...data);
+      if (data.length < 1000) return rows;
+    }
   }
 
   async function loadUsers(profiles) {
@@ -186,7 +218,11 @@
     profiles.sort((a, b) => a.approved - b.approved).forEach((p) => {
       const d = el('div', null, userList, 'adm-step2');
       el('strong', names.get(p.user_id) || p.user_id, d);
-      el('p', `${p.email} · ${!p.approved ? 'Waiting / blocked' : p.is_admin ? 'Admin' : 'Staff'}${p.user_id === me ? ' (you)' : ''}`, d);
+      const lastSynced = p.last_synced_at ? new Date(p.last_synced_at) : null;
+      const syncedToday = lastSynced && lastSynced.toDateString() === new Date().toDateString();
+      const syncLabel = syncedToday ? `Synced today · ${lastSynced.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+        : lastSynced ? `Last synced ${lastSynced.toLocaleString()}` : 'Not synced yet';
+      el('p', `${p.email} · ${!p.approved ? 'Waiting / blocked' : p.is_admin ? 'Admin' : 'Staff'}${p.user_id === me ? ' (you)' : ''} · ${syncLabel}`, d);
       if (p.user_id === me) return;
       const act = (label, change) => {
         el('button', label, d, 'btn btn-small btn-secondary').onclick = async (event) => {
@@ -212,14 +248,20 @@
   const userStatus = el('p', '', users, 'adm-log');
 
   async function loadRequests() {
-    const { data, error } = await sb.from('change_requests').select('*').eq('status', 'pending').order('created_at');
-    reqList.textContent = error ? `Could not load approval requests: ${error.message}` : data.length ? '' : 'Nothing waiting.';
+    const status = requestFilter.value;
+    let query = sb.from('change_requests').select('*').order('created_at', { ascending: false }).limit(300);
+    if (status !== 'all') query = query.eq('status', status);
+    const { data, error } = await query;
+    reqList.textContent = error ? `Could not load approval requests: ${error.message}` : data.length ? '' : `No ${status === 'all' ? '' : `${status} `}requests.`;
+    if (error) return;
     (data || []).forEach((c) => {
       const d = el('div', null, reqList, 'adm-step2');
       const requestType = !c.old_row ? 'NEW EXPENSE' : c.new_row.deleted_at ? 'DELETE' : 'EDIT';
-      el('strong', `${names.get(c.user_id) || c.user_id}: ${requestType}`, d);
+      el('strong', `${names.get(c.user_id) || c.user_id}: ${requestType} · ${c.status.toUpperCase()}`, d);
       if (c.old_row) el('p', `Current: ${describe(c.old_row)}`, d);
       el('p', `Requested: ${describe(c.new_row)}`, d);
+      if (c.decided_at) el('p', `Decided ${new Date(c.decided_at).toLocaleString()}${c.decision_reason ? ` · ${c.decision_reason}` : ''}`, d, 'sub');
+      if (c.status !== 'pending') return;
       const reasonError = el('p', '', d, 'adm-msg bad hidden');
       const reasonField = el('div', null, d, 'field');
       const reasonLabel = el('label', 'Reason if rejecting', reasonField);
@@ -238,6 +280,7 @@
             reasonError.classList.remove('hidden');
             return;
           }
+
           reasonError.classList.add('hidden');
           button.disabled = true;
           const { error: e } = await sb.rpc('decide_change', { req: c.id, ok, p_reason: reason.value.trim() || null });
@@ -260,6 +303,91 @@
       });
     });
   }
+
+  function renderPolicyFields(company) {
+    publishedCompany = company || { team: [], categories: [], policies: {} };
+    const policies = publishedCompany.policies || {};
+    receiptRequired.checked = !!policies.receipt_required;
+    floatList.replaceChildren();
+    categoryLimitList.replaceChildren();
+    (publishedCompany.team || []).forEach((member) => {
+      const field = el('div', null, floatList, 'field adm-policy-row');
+      const input = el('input', null, field);
+      input.type = 'number';
+      input.min = '0';
+      input.step = '0.01';
+      input.placeholder = 'No limit';
+      input.dataset.floatUid = member.uid;
+      input.setAttribute('aria-label', `${member.name} cash float limit in AED`);
+      input.value = policies.float_limits && policies.float_limits[member.uid] != null ? policies.float_limits[member.uid] : '';
+      input.id = `float-${member.uid}`;
+      const label = el('label', `${member.name} · float limit (AED)`, field);
+      label.htmlFor = input.id;
+    });
+    (publishedCompany.categories || []).forEach((category, index) => {
+      const field = el('div', null, categoryLimitList, 'field adm-policy-row');
+      const input = el('input', null, field);
+      input.type = 'number';
+      input.min = '0';
+      input.step = '0.01';
+      input.placeholder = 'No limit';
+      input.dataset.category = category.name;
+      input.setAttribute('aria-label', `${category.name} monthly spending limit in AED`);
+      input.value = policies.category_monthly_limits && policies.category_monthly_limits[category.name] != null
+        ? policies.category_monthly_limits[category.name] : '';
+      input.id = `category-limit-${index}`;
+      const label = el('label', `${category.name} · monthly limit (AED)`, field);
+      label.htmlFor = input.id;
+    });
+  }
+
+  savePolicies.addEventListener('click', async () => {
+    const floatLimits = {};
+    const categoryLimits = {};
+    for (const input of floatList.querySelectorAll('input')) {
+      if (input.value === '') continue;
+      const value = Number(input.value);
+      if (!Number.isFinite(value) || value < 0) {
+        policyStatus.textContent = 'Float limits must be zero or a positive amount.';
+        policyStatus.classList.add('bad');
+        input.focus();
+        return;
+      }
+      floatLimits[input.dataset.floatUid] = value;
+    }
+    for (const input of categoryLimitList.querySelectorAll('input')) {
+      if (input.value === '') continue;
+      const value = Number(input.value);
+      if (!Number.isFinite(value) || value < 0) {
+        policyStatus.textContent = 'Category limits must be zero or a positive amount.';
+        policyStatus.classList.add('bad');
+        input.focus();
+        return;
+      }
+      categoryLimits[input.dataset.category] = value;
+    }
+    savePolicies.disabled = true;
+    policyStatus.textContent = 'Saving policies…';
+    policyStatus.classList.remove('bad');
+    try {
+      const current = publishedCompany || { team: [], categories: null };
+      const policies = {
+        receipt_required: receiptRequired.checked,
+        float_limits: floatLimits,
+        category_monthly_limits: categoryLimits
+      };
+      const { error } = await sb.from('company').upsert({
+        id: 1, team: current.team || [], categories: current.categories || null, policies,
+        updated_at: new Date().toISOString()
+      });
+      if (error) throw error;
+      publishedCompany = { ...current, policies };
+      policyStatus.textContent = 'Policies saved. Staff devices apply them on their next sync.';
+    } catch (error) {
+      policyStatus.textContent = `Could not save policies: ${error.message || error}`;
+      policyStatus.classList.add('bad');
+    } finally { savePolicies.disabled = false; }
+  });
 
   async function loadClaims() {
     claimList.textContent = 'Loading reimbursement claims…';
@@ -473,7 +601,9 @@
       heading.style.gap = '12px';
       el('strong', `${x.txn_date} · ${x.type}`, heading);
       el('strong', `AED ${money(x.amount)}`, heading);
-      el('p', [x.category, x.subcategory, x.employee_name, x.notes].filter(Boolean).join(' · ') || 'No details', cell);
+      el('p', [x.category, x.subcategory, x.employee_name, x.vendor && `Vendor: ${x.vendor}`,
+        x.invoice_number && `Invoice: ${x.invoice_number}`, x.vat_amount != null && `VAT: AED ${money(x.vat_amount)}`,
+        x.vendor_trn && `TRN: ${x.vendor_trn}`, x.notes].filter(Boolean).join(' · ') || 'No details', cell);
       (x.attachments || []).filter((a) => a.path && !a.archived).forEach((a, i) => {
         const b = el('button', `View receipt ${i + 1}`, cell, 'linkbtn');
         b.onclick = async () => {
@@ -491,9 +621,21 @@
 
   async function load() {
     try {
-      const [t, profiles, settings] = await Promise.all([all('transactions'), sb.from('profiles').select('user_id,email,approved,is_admin'), sb.from('user_settings').select('user_id,profile')]);
-      if (profiles.error || settings.error) throw (profiles.error || settings.error);
+      const [t, profiles, settings, company, totalsResult] = await Promise.all([
+        reportTransactions(),
+        sb.from('profiles').select('user_id,email,approved,is_admin,last_synced_at'),
+        sb.from('user_settings').select('user_id,profile'),
+        sb.from('company').select('team,categories,policies').eq('id', 1).maybeSingle(),
+        sb.rpc('admin_ledger_totals')
+      ]);
+      if (profiles.error || settings.error || company.error || totalsResult.error) throw (profiles.error || settings.error || company.error || totalsResult.error);
       txns = t;
+      companyTotals = {
+        received: Number(totalsResult.data.received || 0),
+        expenses: Number(totalsResult.data.expenses || 0),
+        transferred: Number(totalsResult.data.transferred || 0)
+      };
+      renderPolicyFields(company.data);
       names = new Map((profiles.data || []).map((p) => [p.user_id, p.email]));
       (settings.data || []).forEach((s) => { if (s.profile && s.profile.fullName) names.set(s.user_id, s.profile.fullName); });
       render(); await loadUsers(profiles.data || []); await loadRequests(); await loadClaims(); await loadClosures();
@@ -508,7 +650,8 @@
       reqList.textContent = `Could not load approvals: ${message}`;
     }
   }
-  month.onchange = render;
+  month.onchange = load;
+  requestFilter.addEventListener('change', loadRequests);
   const start = () => { if (!main.classList.contains('hidden')) load(); };
   new MutationObserver(start).observe(main, { attributes: true, attributeFilter: ['class'] });
   start();

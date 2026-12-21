@@ -341,12 +341,12 @@
       profiles.forEach((p) => nameOf.set(p.user_id, p.email));
       settings.forEach((s) => { if (s.profile && s.profile.fullName) nameOf.set(s.user_id, s.profile.fullName); });
       const q = (v) => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`;
-      const head = ['Staff', 'Branch', 'Date', 'Type', 'Category', 'Subcategory', 'Employee / source', 'Amount (AED)', 'Notes', 'Recorded by', 'Receipts', 'Archived receipts', 'Created', 'Deleted'];
+      const head = ['Staff', 'Branch', 'Date', 'Type', 'Category', 'Subcategory', 'Employee / source', 'Amount (AED)', 'Notes', 'Vendor', 'Invoice number', 'VAT amount (AED)', 'Vendor TRN', 'Recorded by', 'Receipts', 'Archived receipts', 'Created', 'Deleted'];
       const branch = new Map(); settings.forEach((s) => branch.set(s.user_id, s.profile && s.profile.branch));
       const rows = txns.map((t) => [
         nameOf.get(t.user_id), branch.get(t.user_id), t.txn_date, t.type, t.category, t.subcategory,
         t.type === 'transfer' ? t.employee_name : (t.type === 'received' ? (t.source === 'employee' ? `Employee: ${t.source_employee_name}` : 'Bank') : ''),
-        t.type === 'received' ? t.amount : -t.amount, t.notes, t.recorded_by,
+        t.type === 'received' ? t.amount : -t.amount, t.notes, t.vendor, t.invoice_number, t.vat_amount, t.vendor_trn, t.recorded_by,
         (t.attachments || []).length, (t.attachments || []).filter((a) => a.archived).length, t.created_at, t.deleted_at || ''
       ].map(q).join(','));
       download(`WOFL-all-entries-${new Date().toISOString().slice(0, 10)}.csv`, 'text/csv', '\ufeff' + [head.map(q).join(','), ...rows].join('\r\n'));

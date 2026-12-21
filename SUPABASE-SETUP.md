@@ -123,6 +123,68 @@ update public.app_config set value = '' where key = 'invite_code';
 
 With an empty invite code, new accounts wait for an admin to approve them under **Admin → Approvals**. Existing approved accounts are not changed.
 
+## Follow-up audit migration
+
+The follow-up app changes require one additional database migration. It is separate from the earlier `security_hardening.sql` migration and is **not run by GitHub Actions or by the app**. Do not run it against production before a backup and a successful non-production test.
+
+1. Create or select a separate non-production Supabase project with test accounts and disposable data.
+2. In that project's **SQL Editor**, open `supabase/audit_followup.sql` from this repository, copy the complete file into a new query, and run it after the earlier migrations. It adds optional supplier fields, policy enforcement, a private per-person float-limit lookup, sanitized staff access to published company settings, and a successful-sync timestamp. Staff cannot read other employees' float limits. It does not update existing financial records.
+3. If the editor reports an error, stop and retain the full error. Do not continue to the app test until the migration is corrected.
+4. Verify the schema with this read-only query:
+
+   ```sql
+   select table_name, column_name
+   from information_schema.columns
+   where table_schema = 'public'
+     and ((table_name = 'transactions' and column_name in ('vendor', 'invoice_number', 'vat_amount', 'vendor_trn'))
+       or (table_name = 'profiles' and column_name = 'last_synced_at')
+       or (table_name = 'company' and column_name = 'policies'))
+   order by table_name, column_name;
+
+   select p.proname, pg_get_function_identity_arguments(p.oid) as arguments
+   from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+   where n.nspname = 'public'
+     and p.proname in ('published_company_settings', 'current_user_float_limit',
+                       'mark_sync_complete', 'admin_ledger_totals');
+
+   select policyname, cmd, qual
+   from pg_policies
+   where schemaname = 'public' and tablename = 'company' and policyname = 'company_read';
+
+   select tgname
+   from pg_trigger
+   where tgrelid = 'public.transactions'::regclass and not tgisinternal
+     and tgname = 'a_enforce_company_spending_policies';
+   ```
+
+   The first query should return six columns, the second four functions, the company policy should limit direct reads to admins, and the trigger query should return one trigger.
+5. Before testing sign-in or password recovery, add the non-production app URL to **Authentication → URL Configuration → Redirect URLs**, including the `?password_recovery=1` query parameter (or a narrowly scoped redirect pattern that allows it). Test a password reset using a test account only.
+6. In the non-production app, test with one admin and at least two staff accounts:
+   - Leave every cap blank and receipt-required off. Existing expense and receipt behavior should remain unchanged.
+   - Set one category's monthly limit and one person's float limit under **Admin → People → Spending policies and cash floats**. Confirm that a staff expense over the category limit and a cash receipt over the float limit are refused by the database as well as by the app. A staff account must not be able to submit an unpublished category/subcategory or transfer to a team member outside the published company list.
+   - Verify each staff account sees only its own cash float in the app; the published settings RPC omits the per-person float-limit map.
+   - Turn on required receipts and confirm a new expense without an attachment is rejected. Turn it off again and confirm receipts are optional.
+   - Add vendor, invoice number, VAT amount, and TRN values to a test expense. Verify they survive sync, reload, and exports. WOFL stores the VAT amount as entered and performs no tax calculation.
+   - Verify the admin **Changes waiting for approval** filter shows pending, approved, rejected, and all-history records. Confirm a successful sync changes the user's admin status to **Synced today**.
+   - Test system, light, and dark appearance; inspect the app at a narrow phone width and check keyboard focus and touch controls.
+   - Queue an item offline, reconnect, then use **Profile → Cloud backup → Show sync details** to inspect its state. Test an error only with a deliberate non-production setup; never change production policies to manufacture an error.
+7. After non-production checks and code review, use your normal change approval to run `supabase/audit_followup.sql` against production before releasing the corresponding app version. Keep the migration and app versions together.
+
+## Backup, restore, MFA, and operational prerequisites
+
+- Supabase backup schedules, point-in-time recovery, retention, and storage restore options depend on the project's current plan and region. Check **Project → Database → Backups** and the current plan limits in the Supabase dashboard; do not assume the free tier provides scheduled backups or point-in-time recovery. This repository does not create a scheduled backup job or send company data to a third-party service.
+- Before enabling production use, document the actual backup cadence and owner. To test recovery, restore a recent Supabase database backup into a **separate non-production project**, restore its corresponding receipt storage backup, then sign in with test accounts and verify balances, approvals, transfers, claims, and receipt readability. Do not test restoration by overwriting production. The Admin JSON export contains database records but not receipt photos; monthly receipt ZIPs are an archive, not a complete Supabase restore.
+- Password reset uses Supabase's email delivery. Configure and test the project's sender/domain and redirect allow-list before relying on it.
+- Admin MFA remains optional. An owner can enable and require TOTP/MFA using Supabase Auth settings and their account policy; this app does not force enrollment or claim to enforce MFA on a project whose Auth configuration does not require it.
+- For operational investigation, start with the GitHub Actions test/deploy result, the app's per-item sync error, and Supabase Auth/Database/Storage logs. No centralized crash-reporting service is configured; adding one would require a separate privacy and vendor decision. Avoid copying receipts, tokens, or personal data into issue reports.
+
+## Not included in this follow-up
+
+- Top-up request and approval workflow, and recorded cash-count history/differences, still need a separately designed workflow and database migration. Until then, record physical counts and approved cash replenishments in the existing authorized business process; do not treat an unrecorded top-up as ledger cash.
+- Receipt OCR is not included. No OCR engine or external processing provider is configured, and no receipt value should be entered automatically without a user review/confirmation step.
+- The Android target remains at API 34 pending a build against a current Android SDK and device verification of newer platform behavior. No native iOS app is planned; continue with the web app unless testing shows it is insufficient.
+- Splitting the large app modules and adding automated cloud crash reporting remain follow-up engineering work. The workflow currently runs the repository's Node tests before web deployment; use a separate staging project for database integration and release checks.
+
 ## For a brand-new Supabase project
 
 Run these files in **SQL Editor**, one at a time and in this order:
