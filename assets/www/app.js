@@ -951,7 +951,6 @@ function setCloudOverlay(opts) {
   bar.classList.toggle('hidden', opts.progress === null || opts.progress === undefined);
   if (typeof opts.progress === 'number') document.getElementById('cloudOverlayBar').style.width = `${Math.round(opts.progress * 100)}%`;
   document.getElementById('cloudOverlayActions').classList.toggle('hidden', !opts.actions);
-  document.getElementById('navAdmin').addEventListener('click', () => { window.location.href = './admin.html'; });
   document.getElementById('btnBackupFirst').classList.toggle('hidden', !opts.backupFirst);
   document.getElementById('btnStartBackup').classList.toggle('hidden', !opts.start);
   document.getElementById('btnOverlayDone').classList.toggle('hidden', !opts.done);
@@ -2552,6 +2551,7 @@ function bindEvents() {
   document.getElementById('btnSignInCloud').addEventListener('click', openSignIn);
   document.getElementById('btnBannerSignIn').addEventListener('click', openSignIn);
   document.getElementById('btnAdminLink').addEventListener('click', () => { window.location.href = './admin.html'; });
+  document.getElementById('navAdmin').addEventListener('click', () => { window.location.href = './admin.html'; });
   document.getElementById('btnBackupFirst').addEventListener('click', downloadBackup);
   document.getElementById('btnOverlayDone').addEventListener('click', () => { Cloud.dismissMigration(); hideCloudOverlay(); });
   document.getElementById('btnBackupData').addEventListener('click', downloadBackup);
