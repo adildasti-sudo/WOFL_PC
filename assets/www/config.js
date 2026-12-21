@@ -10,7 +10,7 @@
    ========================================================================== */
 window.WOFL_CLOUD = {
   url: 'https://lnlfvkoqgtpqlbsdspwr.supabase.co',          // e.g. 'https://abcdxyzcompany.supabase.co'
-  anonKey: 'Wofl@2020',      // e.g. 'eyJhbGciOi...'
+  anonKey: 'sb_publishable_NZ-hrbGPQT04UQP9DxtrzA_RqY9TKkd',      // e.g. 'eyJhbGciOi...'
 
   allowSignUp: true,        // staff can create their own account with the company sign-up code
   loginDomain: '',          // optional: e.g. 'wofl.ae' lets staff type just "adil" instead of an email
