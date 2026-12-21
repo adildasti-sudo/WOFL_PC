@@ -14,6 +14,6 @@ window.WOFL_CLOUD = {
 
   allowSignUp: true,        // staff can create their own account with the company sign-up code
   loginDomain: '',          // optional: e.g. 'wofl.ae' lets staff type just "adil" instead of an email
-  receiptTargetKB: 80,      // size each receipt photo is shrunk to (free tier = 1 GB total)
-  receiptMaxSide: 1600      // longest side in pixels (receipts stay readable at this size)
+  receiptTargetKB: 140,     // balance storage use with small-print receipt readability
+  receiptMaxSide: 2000      // longest side in pixels
 };

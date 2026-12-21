@@ -20,8 +20,8 @@
   const enabled = !!(cfg.url && cfg.anonKey && window.supabase && window.supabase.createClient);
 
   const BUCKET = 'receipts';
-  const TARGET_BYTES = Math.round((cfg.receiptTargetKB || 80) * 1024);
-  const MAX_SIDE = cfg.receiptMaxSide || 1600;
+  const TARGET_BYTES = Math.round((cfg.receiptTargetKB || 140) * 1024);
+  const MAX_SIDE = cfg.receiptMaxSide || 2000;
   const MIN_SIDE = 720;
   const PDF_KEEP_BYTES = 150 * 1024;      // small PDFs are stored as-is
   const PDF_FALLBACK_MAX_BYTES = 480 * 1024; // bucket limit is 512 KB
@@ -319,6 +319,56 @@
     return { needsConfirmation: false };
   }
 
+  async function resetPassword(idText) {
+    const email = loginId(idText);
+    if (!email || !email.includes('@')) throw new Error('Enter the email address for your account first.');
+    const redirectTo = new URL(`${window.location.origin}${window.location.pathname}`);
+    redirectTo.searchParams.set('password_recovery', '1');
+    const { error } = await client().auth.resetPasswordForEmail(email, {
+      redirectTo: redirectTo.toString()
+    });
+    if (error) throw error;
+  }
+
+  async function processRecoveryRedirect() {
+    const url = new URL(window.location.href);
+    const hash = new URLSearchParams(url.hash.replace(/^#/, ''));
+    const type = hash.get('type') || url.searchParams.get('type');
+    if (type !== 'recovery' && !url.searchParams.has('password_recovery')) return { active: false };
+    const recoveryError = hash.get('error_description') || url.searchParams.get('error_description');
+    if (recoveryError) {
+      window.history.replaceState({}, document.title, url.pathname);
+      return { active: true, error: recoveryError };
+    }
+    try {
+      let result;
+      if (hash.get('access_token') && hash.get('refresh_token')) {
+        result = await client().auth.setSession({
+          access_token: hash.get('access_token'), refresh_token: hash.get('refresh_token')
+        });
+      } else if (url.searchParams.get('token_hash')) {
+        result = await client().auth.verifyOtp({
+          token_hash: url.searchParams.get('token_hash'), type: 'recovery'
+        });
+      } else if (url.searchParams.get('code')) {
+        result = await client().auth.exchangeCodeForSession(url.searchParams.get('code'));
+      } else {
+        throw new Error('The password reset link is incomplete. Request a new link and try again.');
+      }
+      if (result.error) throw result.error;
+      window.history.replaceState({}, document.title, url.pathname);
+      return { active: true };
+    } catch (error) {
+      window.history.replaceState({}, document.title, url.pathname);
+      return { active: true, error: errText(error) };
+    }
+  }
+
+  async function updatePassword(password) {
+    const { error } = await client().auth.updateUser({ password });
+    if (error) throw error;
+  }
+
   async function signOut() {
     clearTimeout(syncTimer);
     try { await client().auth.signOut(); } catch (_) { /* local sign-out below still applies */ }
@@ -458,6 +508,9 @@
       category: t.category || null, subcategory: t.subcategory || null,
       employee_uid: t.employeeUid || null, employee_name: t.employeeName || null,
       source: t.source || null, source_employee_uid: t.sourceEmployeeUid || null, source_employee_name: t.sourceEmployeeName || null,
+      vendor: t.vendor || null, invoice_number: t.invoiceNumber || null,
+      vat_amount: t.vatAmount === null || t.vatAmount === undefined ? null : Number(t.vatAmount),
+      vendor_trn: t.vendorTrn || null,
       recorded_by: t.recordedBy || null, created_at: t.createdAt || new Date().toISOString(),
       attachments: (t.attachments || []).filter((a) => a.path).map((a) => {
         const o = { id: a.id, name: a.name, mime: a.mime, size: a.size, path: a.path };
@@ -662,9 +715,10 @@
         await refreshPending(); // count goes down while uploading
         if (progress && item.kind === 'txn') progress.entry();
       } catch (e) {
-        if (isNetworkErr(e) || isPermissionErr(e) || isAuthErr(e)) throw e;
         item.error = errText(e); item.attempts = (item.attempts || 0) + 1;
         await host.dbPut('outbox', item);
+        await refreshPending();
+        if (isNetworkErr(e) || isPermissionErr(e) || isAuthErr(e)) throw e;
       }
     }
   }
@@ -689,6 +743,8 @@
       employeeId: row.employee_uid ? empByUid.get(row.employee_uid) : null, employeeUid: row.employee_uid, employeeName: row.employee_name,
       source: row.source, sourceEmployeeId: row.source_employee_uid ? empByUid.get(row.source_employee_uid) : null,
       sourceEmployeeUid: row.source_employee_uid, sourceEmployeeName: row.source_employee_name,
+      vendor: row.vendor, invoiceNumber: row.invoice_number, vatAmount: row.vat_amount === null ? null : Number(row.vat_amount),
+      vendorTrn: row.vendor_trn,
       recordedBy: row.recorded_by, createdAt: row.created_at, deletedAt: row.deleted_at, attachments
     });
   }
@@ -697,7 +753,8 @@
     if (!local || !row) return false;
     const mapped = localTxnFromRow(row, local, empByUid);
     const fields = ['uid', 'type', 'amount', 'date', 'notes', 'category', 'subcategory', 'employeeUid', 'employeeName',
-      'source', 'sourceEmployeeUid', 'sourceEmployeeName', 'recordedBy', 'deletedAt', 'transferStatus', 'transferReason'];
+      'source', 'sourceEmployeeUid', 'sourceEmployeeName', 'vendor', 'invoiceNumber', 'vatAmount', 'vendorTrn',
+      'recordedBy', 'deletedAt', 'transferStatus', 'transferReason'];
     if (!fields.every((field) => (local[field] || null) === (mapped[field] || null))) return false;
     const ids = (items) => (items || []).map((item) => item.id).sort().join(',');
     return ids(local.attachments) === ids(mapped.attachments);
@@ -705,17 +762,31 @@
 
   // Staff phones follow the team and categories that the admin published.
   async function pullCompany() {
-    const { data } = await client().from('company').select('*').maybeSingle();
+    const { data, error } = await client().rpc('published_company_settings');
+    if (error) throw error;
     if (!data) return false;
     const seen = await getMeta('company');
-    if (seen && seen.at === data.updated_at) return false;
+    if (seen && seen.at === data.updated_at) {
+      const savedPolicies = await host.dbGet('settings', 'companyPolicies');
+      const policies = {
+        receiptRequired: !!(data.policies && data.policies.receipt_required),
+        categoryMonthlyLimits: data.policies && data.policies.category_monthly_limits || {},
+        floatLimits: {}
+      };
+      const changed = !savedPolicies || JSON.stringify(savedPolicies.value) !== JSON.stringify(policies);
+      await host.dbPut('settings', {
+        id: 'companyPolicies',
+        value: policies
+      });
+      return changed;
+    }
     const local = await host.dbGetAll('employees');
     const same = (a, b) => a.uid === b.uid || a.name.trim().toLowerCase() === b.name.trim().toLowerCase();
     for (const m of data.team) {
       const old = local.find((e) => same(e, m));
       await host.dbPut('employees', stripEmpty({
         createdAt: new Date().toISOString(), ...old, uid: old ? old.uid : m.uid, name: m.name,
-        role: m.role || '', company: true
+        role: m.role || '', floatLimit: Number.isFinite(Number(m.float_limit)) ? Number(m.float_limit) : null, company: true
       }));
     }
     const used = await host.dbGetAll('transactions');
@@ -723,6 +794,14 @@
       if (!data.team.some((m) => same(e, m)) && !used.some((t) => t.employeeId === e.id || t.sourceEmployeeId === e.id)) await host.dbDelete('employees', e.id);
     }
     if (data.categories) await host.dbPut('settings', { id: 'expenseCategories', categories: data.categories });
+    await host.dbPut('settings', {
+      id: 'companyPolicies',
+      value: {
+        receiptRequired: !!(data.policies && data.policies.receipt_required),
+        categoryMonthlyLimits: data.policies && data.policies.category_monthly_limits || {},
+        floatLimits: {}
+      }
+    });
     await putMeta({ key: 'company', at: data.updated_at });
     return true;
   }
@@ -894,6 +973,14 @@
 
     await putMeta(cursors);
     if (!status.isAdmin && await pullCompany()) touched = true;
+    const { data: floatLimit, error: floatError } = await client().rpc('current_user_float_limit');
+    if (floatError) throw floatError;
+    const savedFloatLimit = await host.dbGet('settings', 'accountFloatLimit');
+    const nextFloatLimit = floatLimit === null || floatLimit === undefined ? null : Number(floatLimit);
+    if ((savedFloatLimit && savedFloatLimit.value !== nextFloatLimit) || (!savedFloatLimit && nextFloatLimit !== null)) {
+      await host.dbPut('settings', { id: 'accountFloatLimit', value: nextFloatLimit });
+      touched = true;
+    }
     return touched;
   }
 
@@ -943,6 +1030,8 @@
       const changed = await pullAll(userId);
       if (changed && host.reloadState) await host.reloadState();
       if (host.reloadTransfers) await host.reloadTransfers();
+      const { error: syncMarkerError } = await client().rpc('mark_sync_complete');
+      if (syncMarkerError) throw syncMarkerError;
 
       const left = await refreshPending();
       if (progress) {
@@ -1097,15 +1186,43 @@
   function dismissMigration() { setStatus({ migration: null }); }
 
   async function pendingCount() { const items = await host.dbGetAll('outbox'); return items.length; }
+  async function pendingDetails() {
+    const items = (await host.dbGetAll('outbox')).sort((a, b) => a.ts - b.ts);
+    const stores = { txn: 'transactions', claim: 'reimbursements', emp: 'employees' };
+    const details = [];
+    for (const item of items) {
+      const record = stores[item.kind] ? await host.dbGetByUid(stores[item.kind], item.uid) : null;
+      const summary = item.kind === 'txn' && record
+        ? `${record.date || 'No date'} · ${record.type || 'entry'} · ${Number(record.amount || 0).toFixed(2)} AED${record.category ? ` · ${record.category}` : ''}`
+        : item.kind === 'claim' && record
+          ? `${record.expenseDate || 'No date'} · ${record.category || 'Claim'} · ${Number(record.amount || 0).toFixed(2)} AED`
+          : item.kind === 'emp' && record ? record.name : '';
+      details.push({
+        key: item.key, kind: item.kind, uid: item.uid, summary, error: item.error || '',
+        attempts: item.attempts || 0, queuedAt: item.ts || null
+      });
+    }
+    return details;
+  }
+  async function retryPending(key) {
+    const item = await host.dbGet('outbox', key);
+    if (!item) return;
+    item.error = '';
+    item.attempts = 0;
+    item.ts = Date.now() + Math.random();
+    await host.dbPut('outbox', item);
+    await refreshPending();
+    scheduleSync(100);
+  }
 
   window.Cloud = {
     enabled, cfg,
     attach, start, syncNow: (o) => syncNow(o),
     onStatus: (fn) => { listeners.push(fn); },
     getStatus: () => status,
-    storedSession, client, signIn, signUp, signOut, adoptPhone,
+    storedSession, client, signIn, signUp, resetPassword, processRecoveryRedirect, updatePassword, signOut, adoptPhone,
     newUid, hashUid, compressFile, ensureCompressed,
-    queueTxn, queueTxnDelete, queueClaim, queueClaimDelete, queueEmp, queueEmpDelete, queueSettings, afterRestore, pendingCount, legacyInfo, dismissMigration,
+    queueTxn, queueTxnDelete, queueClaim, queueClaimDelete, queueEmp, queueEmpDelete, queueSettings, afterRestore, pendingCount, pendingDetails, retryPending, legacyInfo, dismissMigration,
     imageUrl, hydrate, exportDataUrl, companyTotals, incomingTransfers, decideCashTransfer,
     _test: { compressImageBlob, dataUrlToBlob, blobToDataUrl, txnRow, supportsWebp, uploadAttachment, processClaim }
   };

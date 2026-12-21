@@ -73,11 +73,25 @@
       </div>
       <p id="authMessage" class="auth-message hidden"></p>
       <button type="submit" class="btn btn-primary btn-block" id="btnAuthSubmit">Sign in</button>
+      <div class="auth-links">
+        <button type="button" class="linkbtn" id="btnPasswordReset">Forgot password?</button>
+      </div>
       <div id="authSignupToggleWrap" class="auth-links">
         <button type="button" class="linkbtn" id="btnAuthToggle">New here? Create an account</button>
       </div>
       <div class="auth-links">
         <button type="button" class="linkbtn hidden" id="btnAuthOffline">Offline right now &mdash; continue without signing in</button>
+      </div>
+    </form>
+    <form id="passwordRecoveryForm" class="hidden">
+      <div class="field" id="recoveryPasswordField">
+        <label for="recoveryPassword">New password</label>
+        <input id="recoveryPassword" type="password" autocomplete="new-password" minlength="6" required>
+      </div>
+      <p id="recoveryMessage" class="auth-message hidden" role="status"></p>
+      <button type="submit" class="btn btn-primary btn-block" id="btnSaveNewPassword">Save new password</button>
+      <div class="auth-links">
+        <button type="button" class="linkbtn hidden" id="btnRecoveryBack">Back to sign in</button>
       </div>
     </form>
   </div>
@@ -114,6 +128,7 @@
         </div>
       </div>
 
+      <section id="floatSummary" class="float-summary hidden" aria-live="polite"></section>
       <div id="incomingTransfers" class="incoming-transfers hidden"></div>
 
       <div class="stat-row">
@@ -313,9 +328,24 @@
         <p class="cloud-detail" id="cloudStatusDetail"></p>
         <p class="cloud-help">Entries save on this phone first and upload when there is signal. Receipt photos are shrunk, uploaded, and then removed from this phone to keep it light &mdash; they open from the cloud when you tap an entry.</p>
         <button type="button" class="btn btn-secondary btn-block" id="btnSyncNow">Sync now</button>
+        <button type="button" class="btn btn-secondary btn-block" id="btnSyncDetails" aria-expanded="false" aria-controls="syncQueue">Show sync details</button>
+        <div id="syncQueue" class="sync-queue hidden" aria-live="polite"></div>
         <button type="button" class="btn btn-secondary btn-block hidden" id="btnSignInCloud">Sign in</button>
         <button type="button" class="btn btn-secondary btn-block hidden" id="btnAdminLink">Admin dashboard</button>
         <button type="button" class="btn btn-ghost btn-block" id="btnSignOut">Sign out</button>
+      </div>
+
+      <div class="appearance-zone">
+        <h3>Appearance</h3>
+        <p>Choose how WOFL looks on this device.</p>
+        <div class="field">
+          <label for="appearanceSelect">Color theme</label>
+          <select id="appearanceSelect">
+            <option value="system">Use device setting</option>
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+          </select>
+        </div>
       </div>
 
       <div class="backup-zone">
@@ -433,8 +463,29 @@
       <textarea id="txnNotes" rows="2" placeholder="What was this for? (required)" required></textarea>
     </div>
 
+    <div class="optional-details">
+    <p class="optional-details-title">Supplier details <span class="optional">(optional)</span></p>
     <div class="field">
-      <label for="txnReceipt">Bills and receipts <span class="optional">(optional)</span></label>
+      <label for="txnVendor">Vendor</label>
+      <input id="txnVendor" type="text" maxlength="160" autocomplete="organization">
+    </div>
+    <div class="field">
+      <label for="txnInvoice">Invoice number</label>
+      <input id="txnInvoice" type="text" maxlength="100">
+    </div>
+    <div class="field">
+      <label for="txnVat">VAT amount (AED)</label>
+      <input id="txnVat" type="number" inputmode="decimal" min="0" step="0.01">
+      <p class="field-hint">Recorded as provided; WOFL does not calculate tax.</p>
+    </div>
+    <div class="field">
+      <label for="txnTrn">Vendor TRN</label>
+      <input id="txnTrn" type="text" maxlength="40">
+    </div>
+    </div>
+
+    <div class="field">
+      <label for="txnReceipt" id="txnReceiptLabel">Bills and receipts (optional)</label>
       <input id="txnReceipt" type="file" accept="image/*,application/pdf,.jpg,.jpeg,.png,.pdf" capture="environment" multiple>
       <p class="field-hint">Use your camera or choose JPEG, PNG, or PDF bills. Photos are optimized for secure offline storage on this device.</p>
       <div id="txnReceiptPreview" class="receipt-preview-list" aria-live="polite"></div>
@@ -587,8 +638,8 @@
 <script src="./lib/wofl-logo-data.js"></script>
 <script src="./config.js?v=1"></script>
 <script src="./lib/supabase.min.js"></script>
-<script src="./cloud.js?v=2"></script>
-<script src="./app.js?v=18"></script>
+<script src="./cloud.js?v=3"></script>
+<script src="./app.js?v=19"></script>
 <script src="./report-view.js"></script>
 <script src="./home-admin.js"></script>
 </body>
