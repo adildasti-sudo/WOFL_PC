@@ -428,6 +428,7 @@
             reasonError.classList.remove('hidden');
             return;
           }
+
           reasonError.classList.add('hidden');
           button.disabled = true;
           const { error: decisionError } = await sb.rpc('decide_change_request', {
