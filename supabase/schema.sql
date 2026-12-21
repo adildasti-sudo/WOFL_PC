@@ -23,9 +23,9 @@ create table if not exists public.app_config (
 );
 alter table public.app_config enable row level security;   -- no policies = no API access
 
--- CHANGE THIS CODE. Staff type it when creating their account; a correct code
--- approves them automatically. Anyone else stays "unapproved" until you approve.
-insert into public.app_config (key, value) values ('invite_code', 'CHANGE-ME-1234')
+-- Sign-ups require manual approval until an administrator explicitly sets a
+-- private invite code. Never ship a shared default that can auto-approve users.
+insert into public.app_config (key, value) values ('invite_code', '')
 on conflict (key) do nothing;
 
 -- ---------- 2. Profiles ------------------------------------------------------
@@ -143,7 +143,6 @@ do $$ declare t text; begin
     execute format('drop policy if exists %1$s_update on public.%1$s', t);
     execute format('create policy %1$s_update on public.%1$s for update to authenticated using ((user_id = auth.uid() and public.is_approved()) or public.is_admin()) with check ((user_id = auth.uid() and public.is_approved()) or public.is_admin())', t);
     execute format('drop policy if exists %1$s_admin_delete on public.%1$s', t);
-    execute format('create policy %1$s_admin_delete on public.%1$s for delete to authenticated using (public.is_admin())', t);
   end loop;
 end $$;
 
@@ -165,9 +164,6 @@ create policy receipts_select on storage.objects for select to authenticated
   using (bucket_id = 'receipts' and ((storage.foldername(name))[1] = auth.uid()::text or public.is_admin()));
 
 drop policy if exists receipts_update on storage.objects;
-create policy receipts_update on storage.objects for update to authenticated
-  using (bucket_id = 'receipts' and (storage.foldername(name))[1] = auth.uid()::text and public.is_approved())
-  with check (bucket_id = 'receipts' and (storage.foldername(name))[1] = auth.uid()::text and public.is_approved());
 
 drop policy if exists receipts_delete on storage.objects;
 create policy receipts_delete on storage.objects for delete to authenticated

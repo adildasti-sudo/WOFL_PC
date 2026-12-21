@@ -36,12 +36,11 @@
   let started = false;
 
   const status = {
-    signedIn: false, userId: null, isAdmin: false, email: '', phase: enabled ? 'signed-out' : 'off',
+    signedIn: false, userId: null, isAdmin: false, approved: false, email: '', phase: enabled ? 'signed-out' : 'off',
     pending: 0, errors: 0, lastSyncAt: null, message: '',
     migration: null
   };
   const listeners = [];
-  let heldNotice = ''; // show the approval pop-up once, not once per entry
   function emit() { listeners.forEach((fn) => { try { fn(status); } catch (_) { /* UI errors must not break sync */ } }); }
   function setStatus(patch) { Object.assign(status, patch); emit(); }
 
@@ -280,7 +279,7 @@
         auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'wofl-petty-cash-auth' }
       });
       sb.auth.onAuthStateChange((event, session) => {
-        if (event === 'SIGNED_OUT') setStatus({ signedIn: false, phase: 'signed-out', email: '' });
+        if (event === 'SIGNED_OUT') setStatus({ signedIn: false, approved: false, phase: 'signed-out', email: '' });
         if (session && session.user) setStatus({ signedIn: true, userId: session.user.id, email: session.user.email || '' });
       });
     }
@@ -306,7 +305,7 @@
   async function signIn(idText, password) {
     const { data, error } = await client().auth.signInWithPassword({ email: loginId(idText), password });
     if (error) throw error;
-    setStatus({ signedIn: true, userId: data.user.id, email: data.user.email || '' });
+    setStatus({ signedIn: true, approved: false, userId: data.user.id, email: data.user.email || '' });
     return data.user;
   }
 
@@ -316,7 +315,7 @@
     });
     if (error) throw error;
     if (!data.session) return { needsConfirmation: true };
-    setStatus({ signedIn: true, userId: data.user.id, email: data.user.email || '' });
+    setStatus({ signedIn: true, approved: false, userId: data.user.id, email: data.user.email || '' });
     return { needsConfirmation: false };
   }
 
@@ -324,7 +323,7 @@
     clearTimeout(syncTimer);
     try { await client().auth.signOut(); } catch (_) { /* local sign-out below still applies */ }
     try { localStorage.removeItem('wofl-petty-cash-auth'); } catch (_) { /* ignore */ }
-    setStatus({ signedIn: false, userId: null, email: '', phase: 'signed-out' });
+    setStatus({ signedIn: false, userId: null, approved: false, email: '', phase: 'signed-out' });
   }
 
   // Called once a session exists, before the app shows data.
@@ -347,6 +346,10 @@
       return 'replaced';
     }
     if (!owner) await putMeta({ key: 'owner', userId: uid });
+    const savedAccess = await getMeta('approved');
+    if (savedAccess && savedAccess.userId === uid && savedAccess.approved) {
+      setStatus({ approved: true, isAdmin: !!savedAccess.isAdmin });
+    }
     await assignLegacyIds();
     return 'ok';
   }
@@ -411,14 +414,36 @@
   // -------------------------------------------------------------------------
   const queueTxn = (t, opts) => putOutbox('txn', t.uid, { paths: opts && opts.removedPaths, undelete: true });
   const queueTxnDelete = (t) => putOutbox('txn', t.uid, { deleted: true, paths: (t.attachments || []).filter((a) => a.path).map((a) => a.path) });
+  const queueClaim = (claim) => putOutbox('claim', claim.uid, { undelete: true });
+  const queueClaimDelete = (claim) => putOutbox('claim', claim.uid, {
+    deleted: true, paths: (claim.attachments || []).filter((a) => a.path).map((a) => a.path)
+  });
   const queueEmp = (e) => putOutbox('emp', e.uid, { undelete: true });
   const queueEmpDelete = (e) => putOutbox('emp', e.uid, { deleted: true });
   const queueSettings = () => putOutbox('settings', 'self', { undelete: true });
+  async function incomingTransfers() {
+    if (!status.userId) return [];
+    const { data, error } = await client().from('cash_transfer_requests')
+      .select('id,sender_user_id,sender_uid,receiver_uid,details,created_at')
+      .eq('receiver_user_id', status.userId).eq('status', 'pending').order('created_at');
+    if (error) throw error;
+    return data || [];
+  }
+  async function decideCashTransfer(requestId, accept) {
+    const { error } = await client().rpc('decide_cash_transfer', {
+      p_request_id: requestId, p_accept: accept,
+      p_reason: accept ? null : 'Recipient declined the transfer'
+    });
+    if (error) throw error;
+  }
   async function queueEverything() {
     if (!enabled) return;
     await assignLegacyIds();
     for (const e of await host.dbGetAll('employees')) await putOutboxNoSchedule('emp', e.uid);
     for (const t of await host.dbGetAll('transactions')) await putOutboxNoSchedule('txn', t.uid);
+    for (const claim of await host.dbGetAll('reimbursements')) {
+      if (claim.uid && ['queued', 'submitted'].includes(claim.status)) await putOutboxNoSchedule('claim', claim.uid);
+    }
     await putOutboxNoSchedule('settings', 'self');
     await refreshPending();
     scheduleSync(500);
@@ -454,8 +479,12 @@
   async function uploadAttachment(userId, txnUid, att) {
     const blob = dataUrlToBlob(att.dataUrl);
     const path = `${userId}/${txnUid}/${att.id}.${extFor(att.mime)}`;
-    const { error } = await client().storage.from(BUCKET).upload(path, blob, { contentType: att.mime, upsert: true, cacheControl: '31536000' });
-    if (error) throw error;
+    const storage = client().storage.from(BUCKET);
+    const { error } = await storage.upload(path, blob, { contentType: att.mime, upsert: false, cacheControl: '31536000' });
+    if (error) {
+      const { data: existing, error: readError } = await storage.download(path);
+      if (readError || !existing) throw error;
+    }
     return path;
   }
 
@@ -463,10 +492,15 @@
     let rec = await host.dbGetByUid('transactions', item.uid);
     if (!rec) {
       if (item.deleted) {
+        const { error: cancelError } = await client().rpc('cancel_cash_transfer', { p_sender_uid: item.uid });
+        if (cancelError) throw cancelError;
         const { error } = await client().from('transactions').update({ deleted_at: new Date().toISOString(), attachments: [] }).eq('user_id', userId).eq('uid', item.uid);
         if (error) throw error;
-        await removeFiles(item.paths);
+        const { data: held, error: heldError } = await client().from('change_requests').select('id').eq('user_id', userId).eq('uid', item.uid).eq('status', 'pending');
+        if (heldError) throw heldError;
+        if (!held.length) await removeFiles(item.paths);
       }
+
       return;
     }
 
@@ -524,9 +558,62 @@
     // 3) the row itself
     const { error } = await client().from('transactions').upsert(txnRow(rec, userId), { onConflict: 'user_id,uid' });
     if (error) throw error;
-    const held = await client().from('change_requests').select('id').eq('user_id', userId).eq('uid', rec.uid).eq('status', 'pending');
-    if (held.data && held.data.length && !heldNotice) window.alert(heldNotice = 'Your change was sent to the admin for approval. The entry stays as it was until then.');
-    await removeFiles(item.paths);
+    const { data: held, error: heldError } = await client().from('change_requests').select('id').eq('user_id', userId).eq('uid', rec.uid).eq('status', 'pending');
+    if (heldError) throw heldError;
+    if (!held.length) {
+      if (rec.approvalStatus === 'pending') {
+        delete rec.approvalStatus;
+        delete rec.approvalIsNew;
+        delete rec.approvalSnapshot;
+        delete rec.approvalReason;
+        await host.dbPut('transactions', rec);
+      }
+      await removeFiles(item.paths);
+    }
+  }
+
+  async function processClaim(item, userId) {
+    let claim = await host.dbGetByUid('reimbursements', item.uid);
+    if (item.deleted) {
+      const { data, error } = await client().rpc('cancel_reimbursement_claim', { p_uid: item.uid });
+      if (error) throw error;
+      if (data) await removeFiles(item.paths);
+      if (claim) {
+        claim.status = 'cancelled';
+        if (data) claim.attachments = [];
+        await host.dbPut('reimbursements', claim);
+      }
+      return;
+    }
+    if (!claim) return;
+    const uploaded = new Map();
+    for (const att of claim.attachments || []) {
+      if (att.path) continue;
+      if (!att.dataUrl) throw new Error(`Receipt "${att.name || 'file'}" is missing on this device. Restore a backup with the receipt and try again.`);
+      const path = await uploadAttachment(userId, claim.uid, att);
+      uploaded.set(att.id, { path, size: att.size, mime: att.mime, name: att.name });
+    }
+    if (uploaded.size) {
+      const fresh = await host.dbGetByUid('reimbursements', item.uid) || claim;
+      fresh.attachments = (fresh.attachments || []).map((att) => {
+        const saved = uploaded.get(att.id);
+        if (!saved) return att;
+        const { dataUrl, compressed, uploadError, ...rest } = att;
+        return { ...rest, ...saved };
+      });
+      await host.dbPut('reimbursements', fresh);
+      claim = fresh;
+    }
+    const attachments = (claim.attachments || []).filter((att) => att.path).map((att) => ({
+      id: att.id, name: att.name, mime: att.mime, size: att.size, path: att.path
+    }));
+    const { error } = await client().rpc('submit_reimbursement_claim', {
+      p_uid: claim.uid, p_amount: claim.amount, p_expense_date: claim.expenseDate,
+      p_category: claim.category, p_description: claim.description, p_attachments: attachments
+    });
+    if (error) throw error;
+    claim.status = 'submitted';
+    await host.dbPut('reimbursements', claim);
   }
 
   async function processEmp(item, userId) {
@@ -564,11 +651,12 @@
   async function pushOutbox(userId, progress) {
     const items = (await host.dbGetAll('outbox')).sort((a, b) => a.ts - b.ts);
     // employees first so transfers always find their employee row
-    items.sort((a, b) => (a.kind === 'emp' ? 0 : a.kind === 'settings' ? 1 : 2) - (b.kind === 'emp' ? 0 : b.kind === 'settings' ? 1 : 2) || a.ts - b.ts);
+    items.sort((a, b) => (a.kind === 'emp' ? 0 : a.kind === 'settings' ? 1 : a.kind === 'txn' ? 2 : 3) - (b.kind === 'emp' ? 0 : b.kind === 'settings' ? 1 : b.kind === 'txn' ? 2 : 3) || a.ts - b.ts);
     for (const item of items) {
       try {
         if (item.kind === 'emp') await processEmp(item, userId);
         else if (item.kind === 'settings') await processSettings(item, userId);
+        else if (item.kind === 'claim') await processClaim(item, userId);
         else await processTxn(item, userId, progress);
         await finishItem(item);
         await refreshPending(); // count goes down while uploading
@@ -589,6 +677,32 @@
     return o;
   }
 
+  function localTxnFromRow(row, local, empByUid) {
+    const localAtt = new Map(((local && local.attachments) || []).map((a) => [a.id, a]));
+    const attachments = (row.attachments || []).map((a) => {
+      const saved = localAtt.get(a.id);
+      return saved && saved.dataUrl && !saved.path ? saved : a;
+    });
+    return stripEmpty({
+      id: local && local.id, uid: row.uid, type: row.type, amount: Number(row.amount), date: row.txn_date, notes: row.notes,
+      category: row.category, subcategory: row.subcategory,
+      employeeId: row.employee_uid ? empByUid.get(row.employee_uid) : null, employeeUid: row.employee_uid, employeeName: row.employee_name,
+      source: row.source, sourceEmployeeId: row.source_employee_uid ? empByUid.get(row.source_employee_uid) : null,
+      sourceEmployeeUid: row.source_employee_uid, sourceEmployeeName: row.source_employee_name,
+      recordedBy: row.recorded_by, createdAt: row.created_at, deletedAt: row.deleted_at, attachments
+    });
+  }
+
+  function localMatchesRow(local, row, empByUid) {
+    if (!local || !row) return false;
+    const mapped = localTxnFromRow(row, local, empByUid);
+    const fields = ['uid', 'type', 'amount', 'date', 'notes', 'category', 'subcategory', 'employeeUid', 'employeeName',
+      'source', 'sourceEmployeeUid', 'sourceEmployeeName', 'recordedBy', 'deletedAt', 'transferStatus', 'transferReason'];
+    if (!fields.every((field) => (local[field] || null) === (mapped[field] || null))) return false;
+    const ids = (items) => (items || []).map((item) => item.id).sort().join(',');
+    return ids(local.attachments) === ids(mapped.attachments);
+  }
+
   // Staff phones follow the team and categories that the admin published.
   async function pullCompany() {
     const { data } = await client().from('company').select('*').maybeSingle();
@@ -599,7 +713,10 @@
     const same = (a, b) => a.uid === b.uid || a.name.trim().toLowerCase() === b.name.trim().toLowerCase();
     for (const m of data.team) {
       const old = local.find((e) => same(e, m));
-      await host.dbPut('employees', stripEmpty({ createdAt: new Date().toISOString(), ...old, uid: old ? old.uid : m.uid, name: m.name, role: m.role || '', company: true }));
+      await host.dbPut('employees', stripEmpty({
+        createdAt: new Date().toISOString(), ...old, uid: old ? old.uid : m.uid, name: m.name,
+        role: m.role || '', company: true
+      }));
     }
     const used = await host.dbGetAll('transactions');
     for (const e of local) {
@@ -613,10 +730,13 @@
   async function companyTotals() {
     const sum = { received: 0, expense: 0, transfer: 0 };
     for (let from = 0; ; from += 1000) {
-      const { data, error } = await client().from('transactions').select('type,amount').is('deleted_at', null)
+      const { data, error } = await client().from('transactions').select('type,amount,source').is('deleted_at', null)
         .order('user_id').order('uid').range(from, from + 999);
       if (error) throw error;
-      data.forEach((t) => { sum[t.type] += Number(t.amount); });
+      data.forEach((t) => {
+        if (t.type === 'received' && t.source === 'transfer') return;
+        sum[t.type] += Number(t.amount);
+      });
       if (data.length < 1000) return sum;
     }
   }
@@ -667,26 +787,109 @@
         const local = await host.dbGetByUid('transactions', r.uid);
         if (!pending.has(`txn:${r.uid}`)) {
           if (r.deleted_at) { if (local) await host.dbDelete('transactions', local.id); }
-          else {
-            const localAtt = new Map(((local && local.attachments) || []).map((a) => [a.id, a]));
-            const attachments = (r.attachments || []).map((a) => {
-              const l = localAtt.get(a.id);
-              return l && l.dataUrl && !l.path ? l : a;
-            });
-            await host.dbPut('transactions', stripEmpty({
-              id: local && local.id, uid: r.uid, type: r.type, amount: Number(r.amount), date: r.txn_date, notes: r.notes,
-              category: r.category, subcategory: r.subcategory,
-              employeeId: r.employee_uid ? empByUid.get(r.employee_uid) : null, employeeUid: r.employee_uid, employeeName: r.employee_name,
-              source: r.source, sourceEmployeeId: r.source_employee_uid ? empByUid.get(r.source_employee_uid) : null,
-              sourceEmployeeUid: r.source_employee_uid, sourceEmployeeName: r.source_employee_name,
-              recordedBy: r.recorded_by, createdAt: r.created_at, attachments
-            }));
-          }
+          else await host.dbPut('transactions', localTxnFromRow(r, local, empByUid));
           touched = true;
         }
         cursors.transactions = r.updated_at;
       }
       if (data.length < PAGE_SIZE) break;
+    }
+
+    // Keep approval state on the local entry so staff can see decisions even
+    // when the transaction itself did not change (for example, a rejection).
+    const latestRequests = new Map();
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await client().from('change_requests')
+        .select('id,uid,status,decision_reason,old_row,new_row,created_at')
+        .eq('user_id', userId).order('id', { ascending: false }).range(from, from + 999);
+      if (error) throw error;
+      for (const request of data) {
+        if (!latestRequests.has(request.uid)) latestRequests.set(request.uid, request);
+      }
+      if (data.length < 1000) break;
+    }
+    for (const request of latestRequests.values()) {
+      if (pending.has(`txn:${request.uid}`)) continue;
+      const local = await host.dbGetByUid('transactions', request.uid);
+      if (request.status === 'approved' && request.new_row.deleted_at) {
+        if (local) await host.dbDelete('transactions', local.id);
+        continue;
+      }
+
+      const pendingDelete = request.status === 'pending' && request.new_row.deleted_at && request.old_row;
+      let source = pendingDelete || (request.status === 'rejected' && request.old_row) ? request.old_row : request.new_row;
+      let applySource = !local;
+      if (local && request.status === 'pending' && request.old_row && localMatchesRow(local, request.old_row, empByUid)) applySource = true;
+      if (local && request.status === 'approved' && request.old_row && localMatchesRow(local, request.old_row, empByUid)) applySource = true;
+      if (local && request.status === 'rejected' && request.new_row && localMatchesRow(local, request.new_row, empByUid) && request.old_row) {
+        source = request.old_row;
+        applySource = true;
+      }
+      if (!source) continue;
+      const record = applySource ? localTxnFromRow(source, local, empByUid) : { ...local };
+      record.approvalStatus = request.status;
+      record.approvalIsNew = !request.old_row;
+      if (pendingDelete) record.approvalAction = 'delete';
+      else delete record.approvalAction;
+      if (request.decision_reason) record.approvalReason = request.decision_reason;
+      else delete record.approvalReason;
+      if (request.status === 'pending' && request.old_row) {
+        record.approvalSnapshot = localTxnFromRow(request.old_row, local, empByUid);
+      } else delete record.approvalSnapshot;
+      if (local && local.id) record.id = local.id;
+      const metadataChanged = !local || local.approvalStatus !== record.approvalStatus ||
+        local.approvalIsNew !== record.approvalIsNew || local.approvalAction !== record.approvalAction ||
+        local.approvalReason !== record.approvalReason ||
+        (request.status === 'pending' && request.old_row && !localMatchesRow(local.approvalSnapshot, request.old_row, empByUid));
+      const contentChanged = applySource && !localMatchesRow(local, source, empByUid);
+      if (!metadataChanged && !contentChanged) continue;
+      await host.dbPut('transactions', record);
+      touched = true;
+    }
+
+    // Claims are small records, so fetch all pages to keep approval and payment
+    // status current even when an older claim changes after a newer one.
+    for (let from = 0; ; from += PAGE_SIZE) {
+      const { data, error } = await client().from('reimbursement_claims').select('*')
+        .eq('claimant_user_id', userId).order('id', { ascending: true }).range(from, from + PAGE_SIZE - 1);
+      if (error) throw error;
+      for (const row of data) {
+        if (pending.has(`claim:${row.uid}`)) continue;
+        const local = await host.dbGetByUid('reimbursements', row.uid);
+        if (local && local.updatedAt === row.updated_at) continue;
+        const localAtt = new Map(((local && local.attachments) || []).map((att) => [att.id, att]));
+        const attachments = (row.attachments || []).map((att) => {
+          const saved = localAtt.get(att.id);
+          return saved && saved.dataUrl && !saved.path ? saved : att;
+        });
+        await host.dbPut('reimbursements', stripEmpty({
+          id: local && local.id, uid: row.uid, amount: Number(row.amount), expenseDate: row.expense_date,
+          category: row.category, description: row.description, attachments, status: row.status,
+          createdAt: row.created_at, updatedAt: row.updated_at, decisionReason: row.decision_reason,
+          paymentReference: row.payment_reference, paidAt: row.paid_at
+        }));
+        touched = true;
+      }
+      if (data.length < PAGE_SIZE) break;
+    }
+
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await client().from('cash_transfer_requests')
+        .select('sender_uid,status,decision_reason')
+        .eq('sender_user_id', userId).order('id', { ascending: false }).range(from, from + 999);
+      if (error) throw error;
+      for (const request of data) {
+        const local = await host.dbGetByUid('transactions', request.sender_uid);
+        if (!local || pending.has(`txn:${request.sender_uid}`)) continue;
+        const reason = request.decision_reason || null;
+        if (local.transferStatus === request.status && (local.transferReason || null) === reason) continue;
+        local.transferStatus = request.status;
+        if (reason) local.transferReason = reason;
+        else delete local.transferReason;
+        await host.dbPut('transactions', local);
+        touched = true;
+      }
+      if (data.length < 1000) break;
     }
 
     await putMeta(cursors);
@@ -719,7 +922,8 @@
     try {
       setStatus({ phase: 'syncing', message: '' });
       const access = await checkApproved(userId);
-      setStatus({ isAdmin: access.isAdmin });
+      setStatus({ isAdmin: access.isAdmin, approved: access.approved });
+      await putMeta({ key: 'approved', userId, approved: access.approved, isAdmin: access.isAdmin });
       if (!access.approved) {
         await refreshPending();
         setStatus({ phase: 'approval', message: 'Waiting for the administrator to approve your account. Your data is safe on this phone and will upload automatically once approved.' });
@@ -738,6 +942,7 @@
       if (!(opts && opts.pullOnly)) await pushOutbox(userId, progress);
       const changed = await pullAll(userId);
       if (changed && host.reloadState) await host.reloadState();
+      if (host.reloadTransfers) await host.reloadTransfers();
 
       const left = await refreshPending();
       if (progress) {
@@ -900,8 +1105,8 @@
     getStatus: () => status,
     storedSession, client, signIn, signUp, signOut, adoptPhone,
     newUid, hashUid, compressFile, ensureCompressed,
-    queueTxn, queueTxnDelete, queueEmp, queueEmpDelete, queueSettings, afterRestore, pendingCount, legacyInfo, dismissMigration,
-    imageUrl, hydrate, exportDataUrl, companyTotals,
-    _test: { compressImageBlob, dataUrlToBlob, blobToDataUrl, txnRow, supportsWebp }
+    queueTxn, queueTxnDelete, queueClaim, queueClaimDelete, queueEmp, queueEmpDelete, queueSettings, afterRestore, pendingCount, legacyInfo, dismissMigration,
+    imageUrl, hydrate, exportDataUrl, companyTotals, incomingTransfers, decideCashTransfer,
+    _test: { compressImageBlob, dataUrlToBlob, blobToDataUrl, txnRow, supportsWebp, uploadAttachment, processClaim }
   };
 }());

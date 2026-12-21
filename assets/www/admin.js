@@ -12,7 +12,7 @@
 
   if (!cfg.url || !cfg.anonKey) {
     $('admLogin').classList.remove('hidden');
-    $('admLoginMsg').textContent = 'config.js has no Supabase URL / key yet.';
+    $('admLoginMsg').textContent = 'Cloud sync is not configured. Add the project URL and key in config.js before signing in.';
     $('admLoginMsg').classList.remove('hidden');
     return;
   }
@@ -33,7 +33,10 @@
   }
 
   function showLogin(msg) {
+    document.body.classList.add('is-guest');
+    $('admPageTitle').textContent = 'Administrator sign-in';
     $('admMain').classList.add('hidden');
+    document.querySelectorAll('.adm-nav').forEach((nav) => nav.classList.add('hidden'));
     $('admSignOut').classList.add('hidden');
     $('admLogin').classList.remove('hidden');
     $('admLoginMsg').textContent = msg || '';
@@ -49,6 +52,9 @@
     }
     $('admLogin').classList.add('hidden');
     $('admMain').classList.remove('hidden');
+    document.body.classList.remove('is-guest');
+    $('admPageTitle').textContent = 'Home';
+    document.querySelectorAll('.adm-nav').forEach((nav) => nav.classList.remove('hidden'));
     $('admSignOut').classList.remove('hidden');
     await refreshAll();
   }
@@ -81,6 +87,7 @@
   async function loadStats() {
     const { data, error } = await sb.rpc('admin_stats');
     if (error) { $('mCounts').textContent = `Could not load usage: ${error.message}`; return; }
+    if (!data) { $('mCounts').textContent = 'Usage information is not available right now.'; return; }
     const avg = monthlyBytes.length ? monthlyBytes.reduce((a, b) => a + b, 0) / monthlyBytes.length : 0;
     const left = STORAGE_LIMIT - data.storage_bytes;
     let note = `${data.storage_files} receipt files stored.`;
@@ -92,16 +99,34 @@
   }
 
   async function loadApprovals() {
-    const { data } = await sb.from('profiles').select('user_id,email,created_at').eq('approved', false).order('created_at');
+    const { data, error } = await sb.from('profiles').select('user_id,email,created_at').eq('approved', false).order('created_at');
     const rows = $('admApprovalRows');
+    $('admApprovalStatus').textContent = '';
     rows.innerHTML = '';
+    if (error) {
+      $('admApprovals').classList.remove('hidden');
+      $('admApprovalStatus').textContent = `Could not load account approvals: ${error.message}`;
+      return;
+    }
     $('admApprovals').classList.toggle('hidden', !(data && data.length));
     (data || []).forEach((p) => {
       const tr = document.createElement('tr');
       const td = document.createElement('td'); td.textContent = p.email || p.user_id;
       const tdBtn = document.createElement('td'); tdBtn.className = 'num';
       const b = document.createElement('button'); b.className = 'btn btn-small btn-primary'; b.textContent = 'Approve';
-      b.onclick = async () => { b.disabled = true; await sb.from('profiles').update({ approved: true }).eq('user_id', p.user_id); loadApprovals(); loadStats(); };
+      b.onclick = async () => {
+        b.disabled = true;
+        b.textContent = 'Approving…';
+        try {
+          const { error: updateError } = await sb.from('profiles').update({ approved: true }).eq('user_id', p.user_id);
+          if (updateError) throw updateError;
+          await Promise.all([loadApprovals(), loadStats()]);
+        } catch (updateError) {
+          b.disabled = false;
+          b.textContent = 'Approve';
+          $('admApprovalStatus').textContent = `Could not approve this account: ${updateError.message || updateError}`;
+        }
+      };
       tdBtn.appendChild(b); tr.append(td, tdBtn); rows.appendChild(tr);
     });
   }
@@ -112,7 +137,15 @@
     const { data, error } = await sb.from('receipt_usage').select('month,files,bytes');
     const body = $('admMonthRows');
     body.innerHTML = '';
-    if (error) { body.innerHTML = `<tr><td colspan="4">${error.message}</td></tr>`; return; }
+    if (error) {
+      const row = document.createElement('tr');
+      const cell = document.createElement('td');
+      cell.colSpan = 4;
+      cell.textContent = `Could not load receipt months: ${error.message}`;
+      row.appendChild(cell);
+      body.appendChild(row);
+      return;
+    }
     const byMonth = new Map();
     (data || []).forEach((r) => {
       const k = monthKey(r.month);
@@ -136,10 +169,10 @@
     loadStats();
   }
 
-  async function fetchAll(table, select, filter) {
+  async function fetchAll(table, select, filter, ownerColumn = 'user_id') {
     const out = [];
     for (let from = 0; ; from += 1000) {
-      let q = sb.from(table).select(select).order('user_id', { ascending: true }).order('uid', { ascending: true }).range(from, from + 999);
+      let q = sb.from(table).select(select).order(ownerColumn, { ascending: true }).order('uid', { ascending: true }).range(from, from + 999);
       if (filter) q = filter(q);
       const { data, error } = await q;
       if (error) throw error;
@@ -163,7 +196,11 @@
       const start = `${month}-01`;
       const end = new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 10);
       log('admArchiveLog', `Collecting ${month}\u2026`);
-      const txns = await fetchAll('transactions', 'user_id,uid,txn_date,type,amount,notes,recorded_by,attachments', (q) => q.gte('txn_date', start).lt('txn_date', end).is('deleted_at', null));
+      const [txns, claims] = await Promise.all([
+        fetchAll('transactions', 'user_id,uid,txn_date,type,amount,notes,recorded_by,attachments', (q) => q.gte('txn_date', start).lt('txn_date', end).is('deleted_at', null)),
+        fetchAll('reimbursement_claims', 'id,uid,claimant_user_id,expense_date,amount,description,category,attachments',
+          (q) => q.gte('expense_date', start).lt('expense_date', end), 'claimant_user_id')
+      ]);
       const settings = await sb.from('user_settings').select('user_id,profile');
       const profiles = await sb.from('profiles').select('user_id,email');
       const nameOf = new Map();
@@ -172,7 +209,19 @@
 
       const items = [];
       txns.forEach((t) => (t.attachments || []).forEach((a) => {
-        if (a.path && !a.archived) items.push({ t, a, who: safe(nameOf.get(t.user_id)) });
+        if (a.path && !a.archived) items.push({
+          table: 'transactions', row: t, ownerId: t.user_id, uid: t.uid, date: t.txn_date,
+          type: t.type, amount: t.amount, notes: t.notes, recordedBy: t.recorded_by, a,
+          who: safe(nameOf.get(t.user_id))
+        });
+      }));
+      claims.forEach((claim) => (claim.attachments || []).forEach((a) => {
+        if (a.path && !a.archived) items.push({
+          table: 'reimbursement_claims', row: claim, ownerId: claim.claimant_user_id, uid: claim.uid,
+          date: claim.expense_date, type: 'reimbursement', amount: claim.amount,
+          notes: `${claim.category} · ${claim.description}`, recordedBy: 'Reimbursement claim', a,
+          who: safe(nameOf.get(claim.claimant_user_id))
+        });
       }));
       if (!items.length) { log('admArchiveLog', 'Nothing to archive for that month.'); return; }
 
@@ -186,11 +235,11 @@
           const { data, error } = await sb.storage.from(BUCKET).download(it.a.path);
           if (error || !data) { failed += 1; } else {
             const buf = new Uint8Array(await data.arrayBuffer());
-            const name = `${month}/${it.who}/${it.t.txn_date}_${it.t.type}_${Number(it.t.amount).toFixed(2)}_${String(it.a.id).slice(0, 8)}.${extFor(it.a.mime)}`;
+            const name = `${month}/${it.who}/${it.date}_${it.type}_${Number(it.amount).toFixed(2)}_${String(it.a.id).slice(0, 8)}.${extFor(it.a.mime)}`;
             entries.push({ name, data: buf });
             totalBytes += buf.length;
             const q = (v) => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`;
-            csv.push([q(name), q(it.t.txn_date), q(it.t.type), q(it.t.amount), q(it.t.notes), q(it.t.recorded_by), q(it.who)].join(','));
+            csv.push([q(name), q(it.date), q(it.type), q(it.amount), q(it.notes), q(it.recordedBy), q(it.who)].join(','));
           }
           done += 1;
           log('admArchiveLog', `Downloading receipts\u2026 ${done} of ${items.length}`);
@@ -234,12 +283,23 @@
         log('admArchiveLog', `Removing files\u2026 ${Math.min(i + 100, paths.length)} of ${paths.length}`);
       }
       // 2) mark the receipts as archived on their entries (phones will show "Archived")
-      const byTxn = new Map();
-      items.forEach((i) => byTxn.set(`${i.t.user_id}|${i.t.uid}`, i.t));
-      const archivedIds = new Set(items.map((i) => i.a.id));
-      for (const t of byTxn.values()) {
-        const attachments = (t.attachments || []).map((a) => (archivedIds.has(a.id) ? { ...a, archived: true } : a));
-        const { error } = await sb.from('transactions').update({ attachments }).eq('user_id', t.user_id).eq('uid', t.uid);
+      const byRecord = new Map();
+      items.forEach((i) => {
+        const key = `${i.table}|${i.uid}`;
+        if (!byRecord.has(key)) byRecord.set(key, { ...i, attachmentIds: [] });
+        byRecord.get(key).attachmentIds.push(i.a.id);
+      });
+      for (const archived of byRecord.values()) {
+        if (archived.table === 'reimbursement_claims') {
+          const { error } = await sb.rpc('archive_reimbursement_receipts', {
+            p_claim_id: archived.row.id, p_attachment_ids: archived.attachmentIds
+          });
+          if (error) throw error;
+          continue;
+        }
+        const archivedIds = new Set(archived.attachmentIds);
+        const attachments = (archived.row.attachments || []).map((a) => (archivedIds.has(a.id) ? { ...a, archived: true } : a));
+        const { error } = await sb.from('transactions').update({ attachments }).eq('user_id', archived.row.user_id).eq('uid', archived.row.uid);
         if (error) throw error;
       }
       log('admArchiveLog', `Done. ${items.length} receipts from ${month} were removed from the cloud (${fmtMB(pendingArchive.totalBytes)} freed).`);
@@ -248,6 +308,8 @@
       await refreshAll();
     } catch (err) {
       log('admArchiveLog', `Stopped: ${err.message || err}. Some files may already be removed \u2014 your ZIP has all of them.`);
+    } finally {
+      if (pendingArchive) $('admDeleteBtn').disabled = !$('admSavedConfirm').checked;
     }
   });
 
@@ -261,13 +323,14 @@
   }
 
   async function loadEverything() {
-    const [txns, emps, profiles, settings] = await Promise.all([
+    const [txns, emps, profiles, settings, claims] = await Promise.all([
       fetchAll('transactions', '*'),
       fetchAll('employees', '*'),
       sb.from('profiles').select('*').then((r) => r.data || []),
-      sb.from('user_settings').select('*').then((r) => r.data || [])
+      sb.from('user_settings').select('*').then((r) => r.data || []),
+      fetchAll('reimbursement_claims', '*', null, 'claimant_user_id')
     ]);
-    return { txns, emps, profiles, settings };
+    return { txns, emps, profiles, settings, claims };
   }
 
   $('admCsvBtn').addEventListener('click', async () => {
@@ -295,8 +358,8 @@
     log('admBackupLog', 'Collecting all data\u2026');
     try {
       const all = await loadEverything();
-      download(`WOFL-full-data-${new Date().toISOString().slice(0, 10)}.json`, 'application/json', JSON.stringify({ exportedAt: new Date().toISOString(), profiles: all.profiles, user_settings: all.settings, employees: all.emps, transactions: all.txns }));
-      log('admBackupLog', `Downloaded ${all.txns.length} entries, ${all.emps.length} employees, ${all.profiles.length} accounts. Receipt photos are not included \u2014 they are in the monthly ZIPs.`);
+      download(`WOFL-full-data-${new Date().toISOString().slice(0, 10)}.json`, 'application/json', JSON.stringify({ exportedAt: new Date().toISOString(), profiles: all.profiles, user_settings: all.settings, employees: all.emps, transactions: all.txns, reimbursement_claims: all.claims }));
+      log('admBackupLog', `Downloaded ${all.txns.length} entries, ${all.claims.length} reimbursement claims, ${all.emps.length} employees, ${all.profiles.length} accounts. Receipt photos are not included \u2014 they are in the monthly ZIPs.`);
     } catch (err) { log('admBackupLog', `Failed: ${err.message || err}`); }
   });
 
@@ -333,5 +396,5 @@
   }
 
   window.WoflAdmin = { _test: { buildZip, crc32 } };
-  boot().catch((e) => showLogin(e.message || String(e)));
+  boot().catch((e) => showLogin(`Could not open administrator tools: ${e.message || e}`));
 }());

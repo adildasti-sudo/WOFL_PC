@@ -270,6 +270,32 @@ main#viewport { padding: 0 20px 8px; }
 }
 .section-head h2 { font-size: 17px; font-weight: 700; }
 
+.reimbursement-zone {
+  margin-top: 24px;
+  padding: 16px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+.reimbursement-zone .section-head { align-items: flex-start; gap: 12px; }
+.reimbursement-zone .section-head > div { min-width: 0; }
+.reimbursement-zone .section-head p { margin-top: 5px; font-size: 13px; color: var(--espresso-soft); line-height: 1.45; }
+.reimbursement-zone .btn-small { flex-shrink: 0; }
+.claim-form { margin: 14px 0; padding: 14px; border-radius: var(--radius-md); background: var(--cream); }
+.claim-form .btn + .btn { margin-top: 8px; }
+.claim-card { padding: 13px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--cream); }
+.claim-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.claim-heading strong { min-width: 0; overflow-wrap: anywhere; }
+.claim-card > p { margin-top: 7px; color: var(--espresso-soft); font-size: 13px; line-height: 1.45; }
+.claim-card .claim-detail { color: var(--espresso); }
+.claim-status { flex-shrink: 0; padding: 4px 8px; border-radius: 999px; background: var(--slate-bg); color: var(--slate); font-size: 11px; font-weight: 700; }
+.claim-status-approved, .claim-status-paid { background: var(--pine-bg); color: var(--pine); }
+.claim-status-rejected { background: var(--clay-bg); color: var(--clay); }
+.claim-status-queued, .claim-status-cancelling { background: var(--slate-bg); color: var(--slate); }
+.claim-receipt { display: block; margin-top: 8px; }
+.claim-cancel { margin-top: 10px; }
+.claim-form .bad { color: var(--danger); }
+
 /* ---------------------------------- Entry list / cards ---------------------------------- */
 
 .entry-list { display: flex; flex-direction: column; gap: 9px; margin-bottom: 10px; }
@@ -303,6 +329,25 @@ main#viewport { padding: 0 20px 8px; }
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .entry-meta { font-size: 12.5px; color: var(--espresso-soft); margin-top: 2px; }
+.entry-approval-status { font-size: 11.5px; line-height: 1.35; margin-top: 4px; overflow-wrap: anywhere; }
+.entry-approval-pending { color: #8A5A00; }
+.entry-approval-rejected { color: var(--clay); }
+.entry-approval-approved { color: var(--pine); }
+.entry-transfer-uploading, .entry-transfer-pending { color: #8A5A00; }
+.entry-transfer-confirmed { color: var(--pine); }
+.entry-transfer-rejected, .entry-transfer-cancelled { color: var(--clay); }
+
+.incoming-transfers { margin: 14px 0; display: flex; flex-direction: column; gap: 10px; }
+.incoming-transfer-card {
+  background: var(--card); border: 1px solid var(--border);
+  border-left: 4px solid var(--caramel-dark); border-radius: var(--radius-md);
+  padding: 15px; display: flex; flex-direction: column; gap: 9px;
+}
+.incoming-transfer-card h2 { font-size: 15px; }
+.incoming-transfer-card > p:not(.entry-approval-status) { color: var(--espresso-soft); font-size: 13px; overflow-wrap: anywhere; }
+.incoming-transfer-card .incoming-transfer-amount { color: var(--espresso); font-size: 21px; font-weight: 700; }
+.incoming-transfer-actions { display: flex; flex-wrap: wrap; gap: 9px; }
+.incoming-transfer-actions .btn { flex: 1; min-height: 48px; }
 
 .entry-amount { font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .entry-received .entry-amount { color: var(--pine); }
