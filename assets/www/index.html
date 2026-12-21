@@ -471,6 +471,25 @@
         <option value="">Select a managed vendor</option>
       </select>
     </div>
+    <button type="button" class="linkbtn" id="btnToggleVendorRequest">Vendor not listed? Request a new vendor</button>
+    <div id="vendorRequestForm" class="hidden">
+      <p class="field-hint">The vendor will be available for expenses after an admin reviews and approves the request. Your expense draft stays on this device.</p>
+      <div class="field">
+        <label for="vendorRequestName">Proposed vendor name</label>
+        <input id="vendorRequestName" type="text" maxlength="160" autocomplete="organization">
+      </div>
+      <div class="field">
+        <label for="vendorRequestTrn">Vendor TRN</label>
+        <input id="vendorRequestTrn" type="text" maxlength="40" autocomplete="off">
+      </div>
+      <div class="sheet-actions">
+        <button type="button" class="btn btn-secondary" id="btnCancelVendorRequest">Cancel</button>
+        <button type="button" class="btn btn-primary" id="btnSubmitVendorRequest">Send for approval</button>
+      </div>
+    </div>
+    <div id="vendorRequestStatus" class="field-hint" role="status" aria-live="polite"></div>
+    <div id="vendorRequestHistory" aria-live="polite"></div>
+    <button type="button" class="btn btn-small btn-secondary" id="btnRefreshVendors">Refresh vendor approvals</button>
     <div class="field">
       <label for="txnInvoice">Invoice number</label>
       <input id="txnInvoice" type="text" maxlength="100" autocomplete="off">

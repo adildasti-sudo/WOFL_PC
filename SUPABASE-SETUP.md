@@ -4,7 +4,7 @@ The app deployment and the database changes are separate. Merging the pull reque
 
 ## Earlier migrations (skip if already installed)
 
-These steps document the earlier app migrations. You have confirmed that your staging Supabase project already has `schema.sql`, `approvals.sql`, `company.sql`, `security_hardening.sql`, and `audit_followup.sql`, so you can skip this section. Do not rerun those files for the vendor and approval-workflow update. Its new, separate migration is documented under **Vendor and review workflow migration** below.
+These steps document the earlier app migrations. You have confirmed that your staging Supabase project already has `schema.sql`, `approvals.sql`, `company.sql`, `security_hardening.sql`, and `audit_followup.sql`, so you can skip this section. Do not rerun those files for vendor workflows. The already-tested vendor directory migration and the new staff proposal migration are documented separately below.
 
 1. **Save a backup first.** In the app, open **Admin → Settings** and download **Full data — JSON**; it now includes reimbursement claim records. Receipt photos are separate: archive each needed month and save the ZIP somewhere safe. Monthly receipt ZIPs include both transaction and reimbursement receipts; the JSON file does not contain the photos.
 2. Open [Supabase](https://supabase.com/dashboard), select the WOFL project, then open **SQL Editor**.
@@ -237,9 +237,9 @@ For the staging project that already has the earlier migrations:
    - Try another request and send it back with a correction comment. Verify staff sees the comment, can edit and resubmit, and its pending amount does not change the balance until approved. Confirm month close is blocked while a request is pending or sent back. Reject a third request with a comment and verify the reason reaches staff.
    - Create a new disposable sign-up. As admin approve one account and reject another with a reason. Confirm the rejected user sees the reason and cannot sync or submit claims; confirm an approved user can sign in and sync.
    - Test month-close last, using a staging month you are willing to leave closed. Confirm it remains blocked while a request is pending or sent back; after all requests are resolved, close the test month and confirm the closed-month state and balance/report totals. Do not close a production month as part of testing.
-8. Only after the staging checks pass, arrange a production backup, then run `audit_workflow.sql` manually in production SQL Editor before deploying the matching app. Do not run the migration against a live project as a test.
+8. Only after the staging checks pass, arrange a production backup, then run `audit_workflow.sql` and `audit_vendor_requests.sql` manually in production SQL Editor, in that order, before deploying the matching app. Do not run the migrations against a live project as a test.
 
-For a brand-new Supabase project, run `supabase/audit_workflow.sql` after `supabase/audit_followup.sql` as the sixth and final migration below. When setting up the first administrator, also set its approval status:
+For a brand-new Supabase project, run `supabase/audit_workflow.sql` after `supabase/audit_followup.sql` as the sixth migration, then run `supabase/audit_vendor_requests.sql` as the seventh. When setting up the first administrator, also set its approval status:
 
 ```sql
 update public.profiles
@@ -247,6 +247,34 @@ set approved = true, approval_status = 'approved', approval_reason = null, is_ad
 where lower(email) = lower('you@example.com')
 returning user_id, email, approved, approval_status, is_admin;
 ```
+
+## Staff vendor proposals
+
+The expense form's **Vendor not listed? Request a new vendor** flow requires `supabase/audit_vendor_requests.sql` after `audit_workflow.sql`. The migration creates a staff-readable request history and admin-only decisions; staff cannot write directly to the managed vendor directory. Do not deploy the matching app before applying this migration to its target Supabase project.
+
+For the staging project that already has `audit_workflow.sql`:
+
+1. Make a fresh JSON backup and use the local preview instructions above to run the matching app against the **staging** Supabase URL/key.
+2. Open `supabase/audit_vendor_requests.sql`, copy the entire file, paste it into a new query in the staging project's **Supabase Dashboard → SQL Editor**, and click **Run**. Do not combine it with a deployment workflow. If it errors, stop and retain the complete error output.
+3. Confirm the schema and RPCs are present with this read-only check:
+
+   ```sql
+   select table_name
+   from information_schema.tables
+   where table_schema = 'public' and table_name = 'vendor_requests';
+
+   select p.proname, pg_get_function_identity_arguments(p.oid) as arguments
+   from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+   where n.nspname = 'public'
+     and p.proname in ('submit_vendor_request', 'decide_vendor_request')
+   order by p.proname;
+   ```
+
+   Confirm one table and both functions are returned. The table editor should allow admins to view requests; staff should see only their own request history.
+4. With disposable staging users, open a new expense and request a vendor name/TRN. Confirm the request appears in the admin **Vendor requests** queue and the expense remains saved as a local draft, not submitted. Try a duplicate existing vendor name/TRN and confirm the server rejects it.
+5. As admin, test **Approve as submitted**, **Approve with changes** (change both name and TRN), and **Reject request** with a reason. Confirm the new/modified vendor appears in the managed directory; rejected requests show the reason to staff. An unapproved or rejected vendor must not be selectable for a submitted expense.
+6. As staff, sync/refresh after an admin decision. For approval, confirm the vendor becomes available, the saved expense details and receipts can be resumed, and the expense submits with the approved vendor/TRN. For rejection, correct the proposal or choose an existing vendor and confirm the local expense draft remains available. Reload the app before resuming to confirm the draft persists on that device.
+7. Keep this migration and the matching app version together for any later production release. Never test by applying SQL or using real financial records in production.
 
 ## Backup, restore, MFA, and operational prerequisites
 
@@ -273,6 +301,7 @@ Run these files in **SQL Editor**, one at a time and in this order:
 4. `supabase/security_hardening.sql`
 5. `supabase/audit_followup.sql`
 6. `supabase/audit_workflow.sql`
+7. `supabase/audit_vendor_requests.sql`
 
 Then create your first account through the app. In Supabase SQL Editor, replace the example email below with the email you used and run:
 

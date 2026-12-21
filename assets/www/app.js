@@ -100,6 +100,8 @@ let state = {
   categories: [],
   appearance: 'system',
   vendors: [],
+  vendorRequests: [],
+  pendingVendorExpenseDraft: null,
   companyPolicies: { receiptRequired: false, categoryMonthlyLimits: {}, floatLimits: {} },
   accountFloatLimit: null,
   currentView: 'dashboard',
@@ -604,6 +606,7 @@ async function handleReceiptInput(e) {
     const attachmentLists = await Promise.all(files.map(makeAttachments));
     state.pendingAttachments.push(...attachmentLists.flat());
     renderPendingAttachments();
+    scheduleVendorExpenseDraftSave();
   } catch (err) {
     showToast(err && err.message ? err.message : 'Could not add this receipt');
   } finally {
@@ -850,7 +853,12 @@ async function loadStateFromDb() {
   state.appearance = ['system', 'light', 'dark'].includes(appearance && appearance.value) ? appearance.value : 'system';
   const policySettings = await dbGet('settings', 'companyPolicies');
   const vendorSettings = await dbGet('settings', 'companyVendors');
+  const vendorRequestSettings = await dbGet('settings', 'vendorRequests');
+  const vendorDraftSetting = await dbGet('settings', 'pendingVendorExpenseDraft');
   state.vendors = vendorSettings && Array.isArray(vendorSettings.vendors) ? vendorSettings.vendors : [];
+  state.vendorRequests = vendorRequestSettings && Array.isArray(vendorRequestSettings.requests) ? vendorRequestSettings.requests : [];
+  state.pendingVendorExpenseDraft = vendorDraftSetting && vendorDraftSetting.value && typeof vendorDraftSetting.value === 'object'
+    ? vendorDraftSetting.value : null;
   const savedPolicies = policySettings && policySettings.value && typeof policySettings.value === 'object'
     ? policySettings.value : {};
   state.companyPolicies = {
@@ -2181,9 +2189,185 @@ function populateVendorSelect(selectedId, legacyVendor, legacyTrn) {
   document.getElementById('txnTrn').value = selected ? selected.vendorTrn : (legacyTrn || '');
 }
 
+function renderVendorRequestHistory() {
+  const list = document.getElementById('vendorRequestHistory');
+  const draft = state.pendingVendorExpenseDraft;
+  const request = draft && state.vendorRequests.find((item) => String(item.id) === String(draft.requestId));
+  const status = document.getElementById('vendorRequestStatus');
+  list.replaceChildren();
+
+  if (!state.vendorRequests.length) {
+    status.textContent = draft ? 'Expense saved on this device while the vendor request is pending.' : '';
+    return;
+  }
+
+  state.vendorRequests.slice(0, 5).forEach((item) => {
+    const row = document.createElement('p');
+    row.className = 'field-hint';
+    const outcome = item.status === 'approved'
+      ? (item.decisionAction === 'approve_modified' ? `Approved with changes: ${item.approvedName}` : `Approved: ${item.approvedName || item.requestedName}`)
+      : item.status === 'rejected' ? `Rejected${item.decisionReason ? `: ${item.decisionReason}` : ''}` : 'Waiting for admin approval';
+    row.textContent = `${item.requestedName} — ${outcome}`;
+    list.appendChild(row);
+  });
+
+  if (request && request.status === 'approved') {
+    const vendorSelected = document.getElementById('txnVendor').value === request.approvedVendorId;
+    status.textContent = vendorSelected
+      ? `“${request.approvedName || request.requestedName}” is approved and selected. Review your saved expense, then submit it.`
+      : `“${request.approvedName || request.requestedName}” is approved. Refresh vendors, then resume your saved expense.`;
+  } else if (request && request.status === 'rejected') {
+    status.textContent = `Vendor request rejected${request.decisionReason ? `: ${request.decisionReason}` : ''}. Your expense draft is saved; request a corrected vendor or choose an existing one.`;
+  } else if (draft) {
+    status.textContent = 'Your expense draft is saved on this device while the vendor request is pending.';
+  } else {
+    status.textContent = '';
+  }
+}
+
+function collectVendorExpenseDraft() {
+  return {
+    amount: document.getElementById('txnAmount').value,
+    date: document.getElementById('txnDate').value,
+    notes: document.getElementById('txnNotes').value,
+    category: document.getElementById('txnCategory').value,
+    subcategory: document.getElementById('txnSubcategory').value,
+    vendorId: document.getElementById('txnVendor').value,
+    invoiceNumber: document.getElementById('txnInvoice').value,
+    vatAmount: document.getElementById('txnVat').value,
+    attachments: state.pendingAttachments.slice(),
+    requestId: state.pendingVendorExpenseDraft && state.pendingVendorExpenseDraft.requestId
+  };
+}
+
+async function saveVendorExpenseDraft(requestId) {
+  const draft = collectVendorExpenseDraft();
+  if (requestId !== undefined) draft.requestId = requestId;
+  state.pendingVendorExpenseDraft = draft;
+  await dbPut('settings', { id: 'pendingVendorExpenseDraft', value: draft });
+  renderVendorRequestHistory();
+}
+
+let vendorDraftSaveTimer = null;
+function scheduleVendorExpenseDraftSave() {
+  if (!state.pendingVendorExpenseDraft || state.editingTxnId || getActiveTxnType() !== 'expense') return;
+  clearTimeout(vendorDraftSaveTimer);
+  vendorDraftSaveTimer = setTimeout(() => {
+    saveVendorExpenseDraft().catch((error) => showToast(`Could not save expense draft: ${error.message || error}`));
+  }, 600);
+}
+
+function restoreVendorExpenseDraft() {
+  const draft = state.pendingVendorExpenseDraft;
+  if (!draft) return;
+  document.getElementById('txnAmount').value = draft.amount || '';
+  document.getElementById('txnDate').value = draft.date || todayISO();
+  document.getElementById('txnNotes').value = draft.notes || '';
+  populateCategorySelect(draft.category || '');
+  populateSubcategories(draft.category || '', draft.subcategory || '');
+  document.getElementById('txnInvoice').value = draft.invoiceNumber || '';
+  document.getElementById('txnVat').value = draft.vatAmount || '';
+  state.pendingAttachments = Array.isArray(draft.attachments) ? draft.attachments.slice() : [];
+  const request = state.vendorRequests.find((item) => String(item.id) === String(draft.requestId));
+  const selectedVendorId = request && request.status === 'approved' ? request.approvedVendorId : draft.vendorId;
+  populateVendorSelect(selectedVendorId || '');
+  renderPendingAttachments();
+  renderVendorRequestHistory();
+}
+
+async function submitVendorRequest() {
+  const name = document.getElementById('vendorRequestName').value.trim();
+  const vendorTrn = document.getElementById('vendorRequestTrn').value.trim();
+  const status = document.getElementById('vendorRequestStatus');
+  const button = document.getElementById('btnSubmitVendorRequest');
+  const cloudStatus = Cloud.getStatus();
+  if (!Cloud.enabled || !cloudStatus.signedIn || !cloudStatus.approved || cloudStatus.isAdmin) {
+    status.textContent = 'Sign in with an approved staff account to request a vendor.';
+    status.classList.add('bad');
+    return;
+  }
+  if (!name || !vendorTrn) {
+    status.textContent = 'Enter both the vendor name and TRN.';
+    status.classList.add('bad');
+    return;
+  }
+  button.disabled = true;
+  status.textContent = 'Submitting vendor request…';
+  status.classList.remove('bad');
+  let submittedRequestId = null;
+  try {
+    await saveVendorExpenseDraft();
+    submittedRequestId = await Cloud.requestVendor(name, vendorTrn);
+    if (submittedRequestId == null) throw new Error('The server did not return a vendor request ID.');
+    const request = {
+      id: submittedRequestId, requestedName: name, requestedTrn: vendorTrn, status: 'pending',
+      decisionAction: null, decisionReason: null, approvedVendorId: null,
+      approvedName: null, approvedTrn: null, createdAt: new Date().toISOString(), decidedAt: null
+    };
+    state.vendorRequests = [request, ...state.vendorRequests.filter((item) => String(item.id) !== String(submittedRequestId))].slice(0, 50);
+    await dbPut('settings', { id: 'vendorRequests', requests: state.vendorRequests });
+    state.pendingVendorExpenseDraft.requestId = submittedRequestId;
+    await dbPut('settings', { id: 'pendingVendorExpenseDraft', value: state.pendingVendorExpenseDraft });
+    document.getElementById('vendorRequestForm').classList.add('hidden');
+    document.getElementById('vendorRequestName').value = '';
+    document.getElementById('vendorRequestTrn').value = '';
+    renderVendorRequestHistory();
+    status.textContent = 'Vendor request sent. Your expense draft is saved on this device and will be available after approval.';
+  } catch (error) {
+    status.textContent = submittedRequestId == null
+      ? `Could not submit vendor request: ${error.message || error}`
+      : `Vendor request was submitted, but its status could not be saved on this device. Sync to recover it. Details: ${error.message || error}`;
+    status.classList.add('bad');
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function refreshVendorDirectory() {
+  const button = document.getElementById('btnRefreshVendors');
+  const status = document.getElementById('vendorRequestStatus');
+  if (!Cloud.enabled || !Cloud.getStatus().signedIn) {
+    status.textContent = 'Sign in before refreshing the vendor directory.';
+    status.classList.add('bad');
+    return;
+  }
+  button.disabled = true;
+  status.textContent = 'Refreshing vendor approvals…';
+  status.classList.remove('bad');
+  try {
+    if (state.pendingVendorExpenseDraft && !state.editingTxnId && getActiveTxnType() === 'expense') {
+      clearTimeout(vendorDraftSaveTimer);
+      await saveVendorExpenseDraft();
+    }
+    await Cloud.syncNow({ pullOnly: true });
+    const syncStatus = Cloud.getStatus();
+    if (syncStatus.phase !== 'synced') {
+      throw new Error(syncStatus.message || 'Sync did not complete successfully.');
+    }
+    await loadStateFromDb();
+    const draft = state.pendingVendorExpenseDraft;
+    const request = draft && state.vendorRequests.find((item) => String(item.id) === String(draft.requestId));
+    if (request && request.status === 'approved') {
+      populateVendorSelect(request.approvedVendorId || '');
+      document.getElementById('txnVendor').dispatchEvent(new Event('change'));
+    }
+    renderVendorRequestHistory();
+  } catch (error) {
+    status.textContent = `Could not refresh vendor approvals: ${error.message || error}`;
+    status.classList.add('bad');
+  } finally {
+    button.disabled = false;
+  }
+}
+
 function openTransactionModal(id) {
   state.editingTxnId = id || null;
   document.getElementById('txnForm').reset();
+  document.getElementById('btnToggleVendorRequest').classList.toggle('hidden', !!id);
+  document.getElementById('vendorRequestForm').classList.add('hidden');
+  document.getElementById('vendorRequestStatus').classList.toggle('hidden', !!id);
+  document.getElementById('vendorRequestHistory').classList.toggle('hidden', !!id);
+  document.getElementById('btnRefreshVendors').classList.toggle('hidden', !!id);
   ['txnInvoice', 'txnVat', 'txnTrn'].forEach((field) => { document.getElementById(field).value = ''; });
   populateVendorSelect();
   state.pendingAttachments = [];
@@ -2222,8 +2406,13 @@ function openTransactionModal(id) {
     document.getElementById('txnSource').value = 'bank';
     setTxnType('received');
     document.getElementById('txnDate').value = todayISO();
+    if (state.pendingVendorExpenseDraft) {
+      setTxnType('expense');
+      restoreVendorExpenseDraft();
+    }
   }
 
+  renderVendorRequestHistory();
   renderPendingAttachments();
   showSheet('modalTransaction');
 }
@@ -2354,6 +2543,10 @@ async function handleTxnSubmit(e) {
     showToast('Entry saved');
   }
 
+  if (!state.editingTxnId && type === 'expense' && state.pendingVendorExpenseDraft) {
+    await dbDelete('settings', 'pendingVendorExpenseDraft');
+    state.pendingVendorExpenseDraft = null;
+  }
   hideSheet('modalTransaction');
   renderCurrentView();
 }
@@ -3236,8 +3429,21 @@ function bindEvents() {
 
   // FAB + transaction modal
   document.getElementById('fabAdd').addEventListener('click', () => openTransactionModal());
-  document.getElementById('btnCloseTxnModal').addEventListener('click', () => hideSheet('modalTransaction'));
+  document.getElementById('btnCloseTxnModal').addEventListener('click', async () => {
+    if (state.pendingVendorExpenseDraft && !state.editingTxnId && getActiveTxnType() === 'expense') {
+      clearTimeout(vendorDraftSaveTimer);
+      try {
+        await saveVendorExpenseDraft();
+      } catch (error) {
+        showToast(`Could not save expense draft: ${error.message || error}`);
+        return;
+      }
+    }
+    hideSheet('modalTransaction');
+  });
   document.getElementById('txnForm').addEventListener('submit', handleTxnSubmit);
+  document.getElementById('txnForm').addEventListener('input', scheduleVendorExpenseDraftSave);
+  document.getElementById('txnForm').addEventListener('change', scheduleVendorExpenseDraftSave);
   document.getElementById('btnDeleteTxn').addEventListener('click', handleDeleteTxn);
   document.getElementById('txnReceipt').addEventListener('change', handleReceiptInput);
   document.getElementById('txnReceiptPreview').addEventListener('click', (e) => {
@@ -3245,6 +3451,7 @@ function bindEvents() {
     if (!remove) return;
     state.pendingAttachments.splice(Number(remove.dataset.attachmentIndex), 1);
     renderPendingAttachments();
+    scheduleVendorExpenseDraftSave();
   });
   document.querySelectorAll('#txnTypeSegment .segment').forEach((seg) => {
     seg.addEventListener('click', () => setTxnType(seg.dataset.type));
@@ -3252,7 +3459,18 @@ function bindEvents() {
   document.getElementById('txnVendor').addEventListener('change', () => {
     const vendor = state.vendors.find((item) => item.id === document.getElementById('txnVendor').value);
     document.getElementById('txnTrn').value = vendor ? vendor.vendorTrn : '';
+    scheduleVendorExpenseDraftSave();
   });
+  document.getElementById('btnToggleVendorRequest').addEventListener('click', () => {
+    const form = document.getElementById('vendorRequestForm');
+    form.classList.toggle('hidden');
+    if (!form.classList.contains('hidden')) document.getElementById('vendorRequestName').focus();
+  });
+  document.getElementById('btnCancelVendorRequest').addEventListener('click', () => {
+    document.getElementById('vendorRequestForm').classList.add('hidden');
+  });
+  document.getElementById('btnSubmitVendorRequest').addEventListener('click', submitVendorRequest);
+  document.getElementById('btnRefreshVendors').addEventListener('click', refreshVendorDirectory);
   document.getElementById('txnCategory').addEventListener('change', (e) => populateSubcategories(e.target.value, ''));
   document.getElementById('txnSource').addEventListener('change', (e) => {
     const isEmployee = e.target.value === 'employee';
