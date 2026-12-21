@@ -208,12 +208,36 @@ For the staging project that already has the earlier migrations:
    ```
 
    Confirm the vendor table is readable in Supabase's table editor as an administrator, both unique indexes and all three functions are present, and the vendor trigger query returns one row. The profile query should return `approval_status` and `approval_reason`.
-6. Deploy the matching app build to the staging URL and test with disposable admin/staff accounts:
+6. Safely preview the matching app build against staging before publishing anything:
+   - The Pages workflow deploys only `main` (and a manual run deploys to the same Pages site). Do **not** run it on this feature branch for staging; that would replace the live site. A pull request run tests the code but does not deploy it.
+   - In PowerShell, from the repository root on the matching feature branch, make a copy of the web app outside the repository. This keeps the staging credentials out of Git:
+
+     ```powershell
+     $source = Join-Path (Get-Location) 'assets\www'
+     $stage = Join-Path $env:TEMP 'wofl-pr3-staging'
+     if (Test-Path $stage) { throw "Choose a new staging folder name; this folder already exists: $stage" }
+     New-Item -ItemType Directory -Path $stage | Out-Null
+     Copy-Item -Path (Join-Path $source '*') -Destination $stage -Recurse
+     notepad (Join-Path $stage 'config.js')
+     ```
+
+   - In the copied `config.js`, replace only `url` and `anonKey` with the **staging** Supabase Project URL and anon/public key from **Project Settings → API**. Never use a production URL/key here and never use the `service_role` key. Save the copy; do not copy it back into the repository or commit it.
+   - Start a local web server in PowerShell:
+
+     ```powershell
+     py -m http.server 8001 --bind 127.0.0.1 --directory $stage
+     ```
+
+     If `py` is not recognized, use `python` instead. On the same computer, open `http://localhost:8001/` for the staff app and `http://localhost:8001/admin.html` for the admin screen. Keep the PowerShell window open while testing; press **Ctrl+C** to stop the server. This preview is local and is not a public staging website.
+   - If testing password-reset or email-confirmation links from this local preview, add `http://localhost:8001/**` under **Supabase Authentication → URL Configuration → Redirect URLs** in the staging project only. This is not needed for ordinary sign-in and expense workflow tests.
+7. Test with disposable staging admin/staff accounts and data:
    - As admin, add a vendor. Try adding the same name with different capitalization/extra spaces, then the same TRN with a different name. Both duplicates must be rejected. Archive and reactivate a vendor.
-   - As staff, sync and submit an expense using a registered vendor. Vendor, invoice number, and TRN are required; VAT remains optional. Confirm details persist after sync/reload and remain attached to the vendor. Attempt an invoice without a vendor and a direct database submission with a mismatched TRN; both must be refused.
-   - Submit a test expense, then as admin edit its amount/date/category/vendor/invoice details and approve it. Confirm the corrected values appear for staff and in totals. Try a second request and send it back with a correction comment; verify staff sees the comment, can edit and resubmit, and the pending amount does not change the balance until approved. Confirm month close is blocked while a request is pending or sent back. Reject a third request with a comment and verify the reason reaches staff.
+   - As staff, submit an expense with a registered vendor. Confirm the form requires vendor and invoice number, the vendor's TRN is carried through, VAT can be left blank, and the details persist after sync/reload. Attempt to submit without a vendor or invoice number; the app must refuse it. To verify server-side TRN enforcement, in the **staging** SQL Editor run a deliberately invalid insert using a disposable staff `user_id` from `public.profiles` and the test vendor `id` from `public.vendors`; set `vendor_trn` to a value different from that vendor's TRN. The insert must fail with the vendor-TRN validation error. Do not test this in production.
+   - Submit a test expense, then as admin edit its amount/date/category/vendor/invoice details and approve it. Confirm the corrected values appear for staff and in totals. Record the starting balance: a new unapproved expense must not reduce it; after approval, only the admin-approved amount should reduce it.
+   - Try another request and send it back with a correction comment. Verify staff sees the comment, can edit and resubmit, and its pending amount does not change the balance until approved. Confirm month close is blocked while a request is pending or sent back. Reject a third request with a comment and verify the reason reaches staff.
    - Create a new disposable sign-up. As admin approve one account and reject another with a reason. Confirm the rejected user sees the reason and cannot sync or submit claims; confirm an approved user can sign in and sync.
-7. Only after the staging checks pass, arrange a production backup, then run `audit_workflow.sql` manually in production SQL Editor before deploying the matching app. Do not run the migration against a live project as a test.
+   - Test month-close last, using a staging month you are willing to leave closed. Confirm it remains blocked while a request is pending or sent back; after all requests are resolved, close the test month and confirm the closed-month state and balance/report totals. Do not close a production month as part of testing.
+8. Only after the staging checks pass, arrange a production backup, then run `audit_workflow.sql` manually in production SQL Editor before deploying the matching app. Do not run the migration against a live project as a test.
 
 For a brand-new Supabase project, run `supabase/audit_workflow.sql` after `supabase/audit_followup.sql` as the sixth and final migration below. When setting up the first administrator, also set its approval status:
 
