@@ -182,7 +182,7 @@ The follow-up app changes require one additional database migration. It is separ
 
 - Top-up request and approval workflow, and recorded cash-count history/differences, still need a separately designed workflow and database migration. Until then, record physical counts and approved cash replenishments in the existing authorized business process; do not treat an unrecorded top-up as ledger cash.
 - Receipt OCR is not included. No OCR engine or external processing provider is configured, and no receipt value should be entered automatically without a user review/confirmation step.
-- The Android target remains at API 34 pending a build against a current Android SDK and device verification of newer platform behavior. No native iOS app is planned; continue with the web app unless testing shows it is insufficient.
+- The Android wrapper targets API 35 and the build installs the Android 35 platform jar. Verify the signed APK on a current Android device before release; edge-case Android behavior may still require a manual review. No native iOS app is planned; continue with the web app unless testing shows it is insufficient.
 - Splitting the large app modules and adding automated cloud crash reporting remain follow-up engineering work. The workflow currently runs the repository's Node tests before web deployment; use a separate staging project for database integration and release checks.
 
 ## For a brand-new Supabase project

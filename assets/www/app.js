@@ -229,6 +229,16 @@ function dbReplaceAll(data) {
     data.transactions.forEach((transaction) => stores.transactions.put(transaction));
     (data.reimbursements || []).forEach((claim) => stores.reimbursements.put(claim));
     stores.settings.put({ id: 'expenseCategories', categories: data.categories });
+    if (data.settings && data.settings.appearance) {
+      stores.settings.put({ id: 'appearance', value: ['system', 'light', 'dark'].includes(data.settings.appearance) ? data.settings.appearance : 'system' });
+    }
+    if (data.settings && data.settings.companyPolicies && typeof data.settings.companyPolicies === 'object') {
+      stores.settings.put({ id: 'companyPolicies', value: data.settings.companyPolicies });
+    }
+    if (data.settings && data.settings.accountFloatLimit !== undefined) {
+      const limit = Number(data.settings.accountFloatLimit);
+      stores.settings.put({ id: 'accountFloatLimit', value: Number.isFinite(limit) ? limit : null });
+    }
 
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error || new Error('Could not restore the backup'));
@@ -688,7 +698,7 @@ function showToast(msg) {
 // ---------------------------------------------------------------------------
 
 const BACKUP_FORMAT = 'wofl-petty-cash-backup';
-const BACKUP_VERSION = 4;
+const BACKUP_VERSION = 5;
 
 function buildBackup() {
   const cloudStatus = Cloud.getStatus();
@@ -704,13 +714,18 @@ function buildBackup() {
       employees: state.employees,
       transactions: state.transactions,
       reimbursements: state.reimbursements,
-      categories: state.categories
+      categories: state.categories,
+      settings: {
+        appearance: state.appearance,
+        companyPolicies: state.companyPolicies,
+        accountFloatLimit: state.accountFloatLimit
+      }
     }
   };
 }
 
 function validateBackup(backup) {
-  if (!backup || typeof backup !== 'object' || backup.format !== BACKUP_FORMAT || ![1, 2, 3, BACKUP_VERSION].includes(backup.version)) {
+  if (!backup || typeof backup !== 'object' || backup.format !== BACKUP_FORMAT || ![1, 2, 3, 4, BACKUP_VERSION].includes(backup.version)) {
     throw new Error('This is not a compatible WOFL Petty Cash backup file');
   }
   if (backup.ownerId !== undefined && backup.ownerId !== null
@@ -733,6 +748,9 @@ function validateBackup(backup) {
   if (data.reimbursements !== undefined && (!Array.isArray(data.reimbursements)
     || data.reimbursements.some((claim) => !claim || typeof claim !== 'object' || !Number.isFinite(claim.id)))) {
     throw new Error('This backup has invalid reimbursement data');
+  }
+  if (data.settings !== undefined && (typeof data.settings !== 'object' || data.settings === null || Array.isArray(data.settings))) {
+    throw new Error('This backup has invalid settings data');
   }
   const categories = backup.version === 1 ? defaultCategories() : normaliseCategories(data.categories);
   if (!categories) throw new Error('This backup has invalid category data');
@@ -782,6 +800,19 @@ async function handleRestoreBackupFile(e) {
       state.reimbursements = data.reimbursements;
       state.pendingClaimAttachments = [];
       state.categories = data.categories;
+      if (data.settings) {
+        if (['system', 'light', 'dark'].includes(data.settings.appearance)) {
+          state.appearance = data.settings.appearance;
+          applyAppearance(state.appearance);
+        }
+        if (data.settings.companyPolicies && typeof data.settings.companyPolicies === 'object') {
+          state.companyPolicies = data.settings.companyPolicies;
+        }
+        if (data.settings.accountFloatLimit !== undefined) {
+          const limit = Number(data.settings.accountFloatLimit);
+          state.accountFloatLimit = Number.isFinite(limit) ? limit : null;
+        }
+      }
       state.pendingAttachments = [];
       state.editingTxnId = null;
       state.editingEmpId = null;
