@@ -109,6 +109,12 @@
   const now = new Date();
   month.value = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
   let staff = [], txns = [], names = new Map(), companyTotals = { received: 0, expenses: 0, transferred: 0 };
+  const topCategoriesCard = card('Top spending categories', 'admView-overview');
+  el('p', 'Approved expenses in the selected report period.', topCategoriesCard, 'sub');
+  const topCategoriesList = el('div', null, topCategoriesCard, 'adm-overview-list');
+  const recentEntriesCard = card('Latest entries', 'admView-overview');
+  el('p', 'Most recent approved activity in the selected report period.', recentEntriesCard, 'sub');
+  const recentEntriesList = el('div', null, recentEntriesCard, 'adm-overview-list');
 
   async function loadTeamLinks(profiles) {
     try {
@@ -205,7 +211,12 @@
   };
   const row = (t, cells) => {
     const r = el('tr', null, t.tBodies[0]);
-    cells.forEach((c, i) => { const cell = el('td', c, r); if (i) cell.className = 'num'; });
+    const labels = [...t.tHead.rows[0].cells].map((cell) => cell.textContent);
+    cells.forEach((c, i) => {
+      const cell = el('td', c, r);
+      cell.dataset.label = labels[i] || '';
+      if (i) cell.className = 'num';
+    });
     return r;
   };
   const describe = (t) => `${t.txn_date} · ${t.type} · ${money(t.amount)} · ${[t.category, t.subcategory, t.employee_name, t.vendor, t.invoice_number, t.vendor_trn && `TRN ${t.vendor_trn}`, t.vat_amount != null && `VAT ${money(t.vat_amount)}`, t.notes].filter(Boolean).join(' / ')} · ${(t.attachments || []).length} receipt(s)`;
@@ -220,6 +231,51 @@
     document.getElementById('admBalanceMeta').textContent = 'Across active entries from all approved users';
     card.classList.toggle('is-negative', balance < 0);
     card.classList.toggle('is-positive', balance >= 0);
+
+    const periodEntries = txns.filter((entry) => !entry.deleted_at && (!month.value || entry.txn_date.startsWith(month.value)));
+    const categories = new Map();
+    periodEntries.filter((entry) => entry.type === 'expense').forEach((entry) => {
+      const category = entry.category || 'Other';
+      categories.set(category, (categories.get(category) || 0) + Number(entry.amount));
+    });
+    topCategoriesList.replaceChildren();
+    const topCategories = [...categories].sort((a, b) => b[1] - a[1]).slice(0, 4);
+    if (!topCategories.length) {
+      el('p', 'No approved expenses in this period yet.', topCategoriesList, 'adm-empty');
+    } else {
+      const highest = topCategories[0][1];
+      topCategories.forEach(([category, amount]) => {
+        const item = el('div', null, topCategoriesList, 'adm-spend-row');
+        const head = el('div', null, item, 'adm-spend-head');
+        el('span', category, head);
+        el('strong', `AED ${money(amount)}`, head);
+        const track = el('div', null, item, 'adm-spend-track');
+        const fill = el('div', null, track, 'adm-spend-fill');
+        fill.style.width = `${Math.max(4, amount / highest * 100)}%`;
+        fill.setAttribute('aria-hidden', 'true');
+      });
+    }
+
+    recentEntriesList.replaceChildren();
+    const recentEntries = periodEntries
+      .sort((a, b) => b.txn_date.localeCompare(a.txn_date)
+        || String(b.created_at || '').localeCompare(String(a.created_at || '')))
+      .slice(0, 5);
+    if (!recentEntries.length) {
+      el('p', 'No approved entries in this period yet.', recentEntriesList, 'adm-empty');
+    } else {
+      recentEntries.forEach((entry) => {
+        const type = entry.type || 'expense';
+        const item = el('article', null, recentEntriesList, 'adm-activity-item');
+        const icon = el('span', type === 'expense' ? '−' : type === 'received' ? '+' : '↗', item, 'adm-activity-icon');
+        icon.setAttribute('aria-hidden', 'true');
+        const copy = el('div', null, item, 'adm-activity-copy');
+        el('strong', entry.vendor || entry.category || (type === 'received' ? 'Cash received' : 'Cash transfer'), copy);
+        const detail = [names.get(entry.user_id) || 'Staff', entry.txn_date, entry.subcategory].filter(Boolean).join(' · ');
+        el('span', detail, copy);
+        el('strong', `AED ${money(entry.amount)}`, item, `adm-activity-amount is-${type}`);
+      });
+    }
   }
 
   async function reportTransactions() {
@@ -907,6 +963,10 @@
       const message = e.message || e;
       document.getElementById('admBalanceValue').textContent = 'Unavailable';
       document.getElementById('admBalanceMeta').textContent = `Could not load balances: ${message}`;
+      topCategoriesList.replaceChildren();
+      el('p', `Could not load spending categories: ${message}`, topCategoriesList, 'adm-empty is-error');
+      recentEntriesList.replaceChildren();
+      el('p', `Could not load recent entries: ${message}`, recentEntriesList, 'adm-empty is-error');
       out.textContent = `Could not load report data: ${message}`;
       userList.textContent = `Could not load users: ${message}`;
       reqList.textContent = `Could not load approvals: ${message}`;

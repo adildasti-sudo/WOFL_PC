@@ -101,18 +101,25 @@
   async function loadApprovals() {
     const { data, error } = await sb.from('profiles').select('user_id,email,created_at,approval_status').eq('approval_status', 'pending').order('created_at');
     const rows = $('admApprovalRows');
+    const pendingAlert = $('admPendingAlert');
     $('admApprovalStatus').textContent = '';
     rows.innerHTML = '';
     if (error) {
       $('admApprovals').classList.remove('hidden');
+      if (pendingAlert) pendingAlert.classList.add('hidden');
       $('admApprovalStatus').textContent = `Could not load account approvals: ${error.message}`;
       return;
+    }
+    if (pendingAlert) {
+      const count = (data || []).length;
+      pendingAlert.classList.toggle('hidden', count === 0);
+      $('admPendingCount').textContent = `${count} account${count === 1 ? '' : 's'} need approval`;
     }
     $('admApprovals').classList.toggle('hidden', !(data && data.length));
     (data || []).forEach((p) => {
       const tr = document.createElement('tr');
-      const td = document.createElement('td'); td.textContent = p.email || p.user_id;
-      const tdBtn = document.createElement('td'); tdBtn.className = 'num';
+      const td = document.createElement('td'); td.textContent = p.email || p.user_id; td.dataset.label = 'Account';
+      const tdBtn = document.createElement('td'); tdBtn.className = 'num'; tdBtn.dataset.label = 'Decision';
       const reason = document.createElement('input');
       reason.type = 'text'; reason.maxLength = 500; reason.placeholder = 'Reason required to reject';
       reason.setAttribute('aria-label', `Reason to reject ${p.email || p.user_id}`);
@@ -169,10 +176,10 @@
     if (!monthRows.length) { body.innerHTML = '<tr><td colspan="4">No receipts in the cloud.</td></tr>'; return; }
     monthRows.forEach((m) => {
       const tr = document.createElement('tr');
-      const c1 = document.createElement('td'); c1.textContent = m.month;
-      const c2 = document.createElement('td'); c2.className = 'num'; c2.textContent = m.files;
-      const c3 = document.createElement('td'); c3.className = 'num'; c3.textContent = fmtMB(m.bytes);
-      const c4 = document.createElement('td'); c4.className = 'num';
+      const c1 = document.createElement('td'); c1.textContent = m.month; c1.dataset.label = 'Month';
+      const c2 = document.createElement('td'); c2.className = 'num'; c2.textContent = m.files; c2.dataset.label = 'Receipts';
+      const c3 = document.createElement('td'); c3.className = 'num'; c3.textContent = fmtMB(m.bytes); c3.dataset.label = 'Size';
+      const c4 = document.createElement('td'); c4.className = 'num'; c4.dataset.label = 'Action';
       const b = document.createElement('button'); b.className = 'btn btn-small btn-secondary'; b.textContent = 'Archive\u2026';
       b.onclick = () => archiveMonth(m.month, b);
       c4.appendChild(b); tr.append(c1, c2, c3, c4); body.appendChild(tr);
