@@ -53,7 +53,7 @@ Your current schema and approvals scripts are already installed. Apply the migra
    ```
 
    `manual_approval_only` should be `true` when the example invite code was still installed. The two policy queries should return no rows. The audit count can be zero until a transaction is created or changed. `old_row` should say `YES` under `is_nullable`; the function arguments should include `p_reason text`; and the trigger definition should include both `INSERT` and `UPDATE`.
-6. Merge the pull request to `main`. GitHub Actions publishes the web app; check the **Actions** tab for the Pages deployment result.
+6. Merge the pull request to `main`. GitHub Actions runs the automated tests before publishing the web app; check the **Actions** tab for both the test and Pages deployment results. To prevent merging before tests pass, open the repository's **Settings → Branches** (or **Rulesets**), add a rule for `main`, enable **Require status checks to pass**, and select the `test` check.
 7. Test with a non-production staff account and admin account. Create and sync a small expense as staff; it should show **Waiting for admin approval** and must not reduce the balance. As admin, reject it with a reason; the staff entry should show that reason. Submit another test expense and approve it; only then should it reduce the balance. Also create and sync a receipt, then verify the receipt opens. Do not test by editing production financial records.
 
 The migration leaves a custom invite code unchanged. If you had set the code to a different value and want manual approval for every new account, open **SQL Editor** and run:
