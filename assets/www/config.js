@@ -9,8 +9,8 @@
    Leave url/anonKey empty to keep using the app as a local-only tracker.
    ========================================================================== */
 window.WOFL_CLOUD = {
-  url: '',          // e.g. 'https://abcdxyzcompany.supabase.co'
-  anonKey: '',      // e.g. 'eyJhbGciOi...'
+  url: 'https://lnlfvkoqgtpqlbsdspwr.supabase.co',          // e.g. 'https://abcdxyzcompany.supabase.co'
+  anonKey: 'Wofl@2020',      // e.g. 'eyJhbGciOi...'
 
   allowSignUp: true,        // staff can create their own account with the company sign-up code
   loginDomain: '',          // optional: e.g. 'wofl.ae' lets staff type just "adil" instead of an email
