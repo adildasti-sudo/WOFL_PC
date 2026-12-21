@@ -221,12 +221,17 @@
     #admApprovalRows td:last-child { flex-basis: 100%; }
     #admApprovalRows td:last-child input { flex-basis: 100%; }
   }
+  .adm-top-logo { display: none; flex: none; align-items: center; min-height: 44px; }
+  .adm-top-logo img { display: block; width: 62px; height: auto; }
+  .adm-top h1 { margin-right: auto; }
+  .is-guest .adm-top-logo { display: flex; }
+  @media (max-width: 760px) { .adm-top-logo { display: flex; } .adm-top { flex-wrap: wrap; } .adm-top h1 { order: 3; width: 100%; } .adm-top-actions { margin-left: auto; } }
 </style>
 </head>
 <body class="admin-page is-guest">
 <div class="adm-shell">
   <aside class="adm-sidebar" aria-label="Administrator navigation">
-    <img class="adm-brand" src="./assets/wofl-logo.png" alt="WOFL">
+    <a href="./index.html" aria-label="Go to the main app"><img class="adm-brand" src="./assets/wofl-logo.png" alt=""></a>
     <nav class="adm-nav hidden">
       <button type="button" data-adm-view="overview" aria-current="page">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="5" rx="2"/><rect x="13" y="10" width="8" height="11" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/></svg><span>Home</span>
@@ -248,6 +253,7 @@
 
   <div class="adm-content">
     <header class="adm-top">
+      <a class="adm-top-logo" href="./index.html" aria-label="Go to the main app"><img src="./assets/wofl-logo.png" alt=""></a>
       <h1 id="admPageTitle">Administrator sign-in</h1>
       <div class="adm-top-actions">
         <a class="linkbtn" href="./index.html">Back to app</a>

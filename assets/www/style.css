@@ -1082,3 +1082,6 @@ button:disabled { cursor: not-allowed; opacity: 0.58; }
   .app, .bottomnav, .sheet:not(.sheet-small) { max-width: 720px; }
   .fab { right: calc(50vw - 340px); }
 }
+
+/* Logo is the Home button */
+button.topbar-brand { appearance: none; border: 0; background: none; padding: 0; min-height: 44px; color: inherit; font-family: inherit; font-weight: 700; cursor: pointer; }
