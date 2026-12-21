@@ -17,6 +17,7 @@ jobs:
           node-version: 22
       - run: node --test tests/*.test.js
   deploy:
+    if: github.event_name != 'pull_request'
     needs: test
     runs-on: ubuntu-24.04
     concurrency:
