@@ -4,7 +4,9 @@ on:
     branches: [main]
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
+concurrency:
+  group: release
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -26,3 +28,11 @@ jobs:
         with:
           name: WOFL-OTA-update
           path: ota-out/
+      - name: Publish update to GitHub Releases
+        if: github.ref == 'refs/heads/main'
+        run: |
+          VER=$(cat ota-out/version.txt)
+          gh release create "v$VER" ota-out/update.bin ota-out/version.txt WOFL-Petty-Cash.apk \
+            --target "$GITHUB_SHA" --title "Version $VER" --notes "Automatic build" --latest
+        env:
+          GH_TOKEN: ${{ github.token }}
