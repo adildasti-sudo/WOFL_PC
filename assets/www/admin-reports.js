@@ -96,7 +96,7 @@
       vendorStatus.classList.add('bad');
     } finally { addVendorButton.disabled = false; }
   });
-  const rep = card('Staff report', 'admView-reports');
+  const rep = card('Reports', 'admView-reports');
   const month = el('input', null, rep); month.type = 'month';
   el('p', 'Leave the month empty for all time.', rep, 'sub');
   const out = el('div', 'Loading reports…', rep, 'adm-log');
@@ -907,36 +907,75 @@
     totalRow.style.fontWeight = '700';
     totalRow.lastElementChild.classList.add(total.received - total.expense - total.transfer < 0 ? 'balance-negative' : 'balance-positive');
     el('p', 'Balances include money transferred to team members.', out, 'adm-log');
-    el('h2', 'Cash statement', out);
-    const st = table(out, ['Details', 'In (Dr)', 'Out (Cr)', month.value ? 'Running net' : 'Balance']);
-    let running = 0;
-    [...list].sort((a, b) => `${a.txn_date}${a.created_at || ''}`.localeCompare(`${b.txn_date}${b.created_at || ''}`)).forEach((x) => {
-      if (x.type === 'received' && x.source === 'transfer') return;
-      const moneyIn = x.type === 'received' ? Number(x.amount) : 0, moneyOut = moneyIn ? 0 : Number(x.amount);
-      running += moneyIn - moneyOut;
-      row(st, [`${x.txn_date} · ${names.get(x.user_id) || 'Staff'} · ${x.vendor || x.category || x.type}`, moneyIn ? money(moneyIn) : '', moneyOut ? money(moneyOut) : '', money(running)]);
-    });
-    el('h2', 'Spending by category', out);
-    const cats = new Map();
-    list.filter((x) => x.type === 'expense').forEach((x) => cats.set(x.category || 'Other', (cats.get(x.category || 'Other') || 0) + Number(x.amount)));
-    const ct = table(out, ['Category', 'AED']);
-    [...cats].sort((a, b) => b[1] - a[1]).forEach(([k, v]) => row(ct, [k, money(v)]));
+    addReports(list);
+  }
 
-    el('h2', 'VAT by vendor', out);
-    const spent = list.filter((x) => x.type === 'expense');
-    const vat = new Map();
-    spent.forEach((x) => { if (Number(x.vat_amount)) vat.set(x.vendor || 'No vendor', (vat.get(x.vendor || 'No vendor') || 0) + Number(x.vat_amount)); });
-    const vt = table(out, ['Vendor', 'VAT (AED)']);
-    [...vat].sort((a, b) => b[1] - a[1]).forEach(([k, v]) => row(vt, [k, money(v)]));
-    el('button', 'Download accounting CSV', out, 'btn btn-secondary btn-block').onclick = () => {
-      const cell = (v) => { let s = String(v ?? ''); if (typeof v !== 'number' && /^[=+\-@]/.test(s)) s = `'${s}`; return `"${s.replace(/"/g, '""')}"`; };
-      const rows = [['Date', 'Person', 'Vendor', 'TRN', 'Invoice', 'Category', 'Net', 'VAT', 'Gross'],
-        ...spent.map((x) => [x.txn_date, names.get(x.user_id), x.vendor, x.vendor_trn, x.invoice_number, x.category, +(x.amount - (x.vat_amount || 0)).toFixed(2), Number(x.vat_amount || 0), Number(x.amount)])];
-      const link = el('a');
-      link.href = URL.createObjectURL(new Blob(['\ufeff' + rows.map((r) => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv' }));
-      link.download = `wofl-expenses-${month.value || 'all'}.csv`;
-      link.click();
+  // Report picker: the staff summary drawn above, plus the reports below. Every one downloads as CSV.
+  let chosen = 'Staff summary';
+  function addReports(list) {
+    const staffParts = [...out.children];
+    const who = (x) => names.get(x.user_id) || 'Staff';
+    const sorted = [...list].sort((a, b) => `${a.txn_date}${a.created_at || ''}`.localeCompare(`${b.txn_date}${b.created_at || ''}`));
+    const ledger = sorted.filter((x) => !(x.type === 'received' && x.source === 'transfer'));
+    const spent = sorted.filter((x) => x.type === 'expense');
+    const what = (x) => `${x.txn_date} · ${who(x)} · ${x.vendor || x.category || x.employee_name || x.type}`;
+    const group = (items, key, values) => {
+      const map = new Map();
+      items.forEach((x) => { const k = key(x), v = values(x), sum = map.get(k); map.set(k, sum ? sum.map((n, i) => n + v[i]) : v); });
+      return [...map].map(([k, v]) => [k, ...v]);
     };
+    const reports = {
+      'Staff summary': () => {
+        const staffRows = group(ledger, who, (x) => [x.type === 'received' ? +x.amount : 0, x.type === 'expense' ? +x.amount : 0, x.type === 'transfer' ? +x.amount : 0]);
+        return [['Person', 'Received', 'Spent', 'Transferred'], staffRows];
+      },
+      'Cash statement': () => {
+        let running = 0;
+        return [['Details', 'In (Dr)', 'Out (Cr)', month.value ? 'Running net' : 'Balance'], ledger.map((x) => {
+          const moneyIn = x.type === 'received' ? +x.amount : 0, moneyOut = moneyIn ? 0 : +x.amount;
+          running = Math.round((running + moneyIn - moneyOut) * 100) / 100;
+          return [what(x), moneyIn, moneyOut, running];
+        })];
+      },
+      'By category': () => [['Category', 'AED'], group(spent, (x) => [x.category || 'Other', x.subcategory].filter(Boolean).join(' / '), (x) => [+x.amount]).sort((a, b) => b[1] - a[1])],
+      'Vendor and VAT': () => [['Vendor', 'Gross', 'VAT'], group(spent, (x) => [x.vendor || 'No vendor', x.vendor_trn && `TRN ${x.vendor_trn}`].filter(Boolean).join(' · '), (x) => [+x.amount, +(x.vat_amount || 0)]).sort((a, b) => b[1] - a[1])],
+      'Expense detail': () => [['Details', 'Net', 'VAT', 'Gross'], spent.map((x) => [`${what(x)}${x.invoice_number ? ` · Invoice ${x.invoice_number}` : ''}`, +(x.amount - (x.vat_amount || 0)).toFixed(2), +(x.vat_amount || 0), +x.amount])],
+      'Transfers': () => [['Details', 'AED'], sorted.filter((x) => x.type === 'transfer').map((x) => [`${x.txn_date} · ${who(x)} to ${x.employee_name || 'employee'}`, +x.amount])],
+      'Missing receipts': () => [['Details', 'AED'], spent.filter((x) => !(x.attachments || []).length).map((x) => [what(x), +x.amount])],
+      'Daily totals': () => [['Date', 'In', 'Out'], group(ledger, (x) => x.txn_date, (x) => (x.type === 'received' ? [+x.amount, 0] : [0, +x.amount]))]
+    };
+    const picker = el('div', null, null, 'filter-row');
+    const body = el('div', null, out);
+    out.prepend(picker);
+    const show = () => {
+      [...picker.children].forEach((b) => { b.classList.toggle('chip-active', b.textContent === chosen); b.setAttribute('aria-pressed', b.textContent === chosen); });
+      staffParts.forEach((part) => { part.hidden = chosen !== 'Staff summary'; });
+      body.replaceChildren();
+      const [head, data] = reports[chosen]();
+      if (chosen !== 'Staff summary') {
+        if (!data.length) el('p', 'Nothing to show for this period.', body, 'adm-empty');
+        else {
+          const t = table(body, head);
+          data.forEach((r) => row(t, r.map((v) => (typeof v === 'number' ? money(v) : v))));
+        }
+      }
+      const button = el('button', `Download ${chosen} (CSV)`, body, 'btn btn-secondary btn-block');
+      button.type = 'button';
+      button.disabled = !data.length;
+      button.onclick = () => {
+        const cell = (v) => { let text = String(v ?? ''); if (typeof v !== 'number' && /^[=+\-@]/.test(text)) text = `'${text}`; return `"${text.replace(/"/g, '""')}"`; };
+        const link = el('a');
+        link.href = URL.createObjectURL(new Blob(['\ufeff' + [head, ...data].map((r) => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv' }));
+        link.download = `wofl-${chosen.toLowerCase().replace(/ /g, '-')}-${month.value || 'all'}.csv`;
+        link.click();
+      };
+    };
+    Object.keys(reports).forEach((name) => {
+      const chip = el('button', name, picker, 'chip');
+      chip.type = 'button';
+      chip.onclick = () => { chosen = name; show(); };
+    });
+    show();
   }
 
   function showStaff(parent, name, list) {

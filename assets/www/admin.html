@@ -226,6 +226,11 @@
   .adm-top h1 { margin-right: auto; }
   .is-guest .adm-top-logo { display: flex; }
   @media (max-width: 760px) { .adm-top-logo { display: flex; } .adm-top { flex-wrap: wrap; } .adm-top h1 { order: 3; width: 100%; } .adm-top-actions { margin-left: auto; } }
+  /* Let the page grow with its content so nothing hides under the bottom menu */
+  html, body.admin-page { height: auto; }
+  .adm-table tbody td:first-child { text-align: left; }
+  .adm-table-wrap + .btn, .adm-empty + .btn { margin-top: 12px; }
+  @media (max-width: 760px) { body.admin-page { padding-bottom: calc(100px + env(safe-area-inset-bottom)); } }
 </style>
 </head>
 <body class="admin-page is-guest">
