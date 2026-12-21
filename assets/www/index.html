@@ -140,6 +140,43 @@
         <p>Nothing recorded yet.</p>
         <p class="empty-sub">Tap the + button to log cash received, an expense, or a transfer.</p>
       </div>
+
+      <section class="reimbursement-zone">
+        <div class="section-head">
+          <div>
+            <h2>My reimbursements</h2>
+            <p class="sub">Submit work expenses paid with your own money and follow their status.</p>
+          </div>
+          <button type="button" class="btn btn-primary btn-small" id="btnNewClaim">New claim</button>
+        </div>
+        <form id="claimForm" class="claim-form hidden">
+          <div class="field">
+            <label for="claimAmount">Amount (AED)</label>
+            <input id="claimAmount" type="number" min="0.01" step="0.01" required>
+          </div>
+          <div class="field">
+            <label for="claimDate">Expense date</label>
+            <input id="claimDate" type="date" required>
+          </div>
+          <div class="field">
+            <label for="claimCategory">Category</label>
+            <select id="claimCategory" required></select>
+          </div>
+          <div class="field">
+            <label for="claimDescription">What was this expense for?</label>
+            <textarea id="claimDescription" maxlength="500" required></textarea>
+          </div>
+          <div class="field">
+            <label for="claimReceipts">Receipts <span class="optional">(optional)</span></label>
+            <input id="claimReceipts" type="file" accept="image/*,application/pdf,.pdf" multiple>
+            <div id="claimReceiptPreview" class="receipt-preview-list"></div>
+          </div>
+          <p id="claimFormMessage" class="adm-log" role="status"></p>
+          <button type="submit" class="btn btn-primary btn-block">Submit claim</button>
+          <button type="button" class="btn btn-secondary btn-block" id="btnCancelClaim">Cancel</button>
+        </form>
+        <div id="reimbursementList" class="entry-list"></div>
+      </section>
     </section>
 
     <!-- ---------- HISTORY ---------- -->
@@ -550,8 +587,8 @@
 <script src="./lib/wofl-logo-data.js"></script>
 <script src="./config.js?v=1"></script>
 <script src="./lib/supabase.min.js"></script>
-<script src="./cloud.js?v=1"></script>
-<script src="./app.js?v=17"></script>
+<script src="./cloud.js?v=2"></script>
+<script src="./app.js?v=18"></script>
 <script src="./report-view.js"></script>
 <script src="./home-admin.js"></script>
 </body>

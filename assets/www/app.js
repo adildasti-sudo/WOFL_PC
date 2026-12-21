@@ -12,7 +12,7 @@
 // ---------------------------------------------------------------------------
 
 const DB_NAME = 'WOFLPettyCashDB';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 
 // Kept inline specifically so exports also work when index.html is opened
@@ -93,6 +93,8 @@ let state = {
   profile: null,
   employees: [],
   transactions: [],
+  reimbursements: [],
+  pendingClaimAttachments: [],
   incomingTransfers: [],
   incomingTransfersError: '',
   categories: [],
@@ -131,6 +133,9 @@ function openDB() {
       }
       if (!database.objectStoreNames.contains('settings')) {
         database.createObjectStore('settings', { keyPath: 'id' });
+      }
+      if (!database.objectStoreNames.contains('reimbursements')) {
+        database.createObjectStore('reimbursements', { keyPath: 'id', autoIncrement: true }).createIndex('uid', 'uid');
       }
       // v3 (cloud backup): outbox of unsent changes, small key/value meta store,
       // and a uid index so the sync layer can find records by their cloud id.
@@ -196,7 +201,7 @@ function dbDelete(storeName, key) {
 }
 
 function dbClearAll() {
-  return Promise.all(['profile', 'employees', 'transactions', 'settings', 'outbox', 'meta'].map((storeName) => new Promise((resolve, reject) => {
+  return Promise.all(['profile', 'employees', 'transactions', 'reimbursements', 'settings', 'outbox', 'meta'].map((storeName) => new Promise((resolve, reject) => {
     const tx = db.transaction(storeName, 'readwrite');
     tx.objectStore(storeName).clear();
     tx.oncomplete = () => resolve();
@@ -206,11 +211,12 @@ function dbClearAll() {
 
 function dbReplaceAll(data) {
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(['profile', 'employees', 'transactions', 'settings'], 'readwrite');
+    const tx = db.transaction(['profile', 'employees', 'transactions', 'reimbursements', 'settings'], 'readwrite');
     const stores = {
       profile: tx.objectStore('profile'),
       employees: tx.objectStore('employees'),
       transactions: tx.objectStore('transactions'),
+      reimbursements: tx.objectStore('reimbursements'),
       settings: tx.objectStore('settings')
     };
 
@@ -218,6 +224,7 @@ function dbReplaceAll(data) {
     if (data.profile) stores.profile.put(data.profile);
     data.employees.forEach((employee) => stores.employees.put(employee));
     data.transactions.forEach((transaction) => stores.transactions.put(transaction));
+    (data.reimbursements || []).forEach((claim) => stores.reimbursements.put(claim));
     stores.settings.put({ id: 'expenseCategories', categories: data.categories });
 
     tx.oncomplete = () => resolve();
@@ -670,7 +677,7 @@ function showToast(msg) {
 // ---------------------------------------------------------------------------
 
 const BACKUP_FORMAT = 'wofl-petty-cash-backup';
-const BACKUP_VERSION = 3;
+const BACKUP_VERSION = 4;
 
 function buildBackup() {
   const cloudStatus = Cloud.getStatus();
@@ -685,13 +692,14 @@ function buildBackup() {
       profile: state.profile,
       employees: state.employees,
       transactions: state.transactions,
+      reimbursements: state.reimbursements,
       categories: state.categories
     }
   };
 }
 
 function validateBackup(backup) {
-  if (!backup || typeof backup !== 'object' || backup.format !== BACKUP_FORMAT || ![1, 2, BACKUP_VERSION].includes(backup.version)) {
+  if (!backup || typeof backup !== 'object' || backup.format !== BACKUP_FORMAT || ![1, 2, 3, BACKUP_VERSION].includes(backup.version)) {
     throw new Error('This is not a compatible WOFL Petty Cash backup file');
   }
   if (backup.ownerId !== undefined && backup.ownerId !== null
@@ -711,9 +719,13 @@ function validateBackup(backup) {
   if (data.transactions.some((transaction) => !transaction || typeof transaction !== 'object' || !Number.isFinite(transaction.id))) {
     throw new Error('This backup has invalid transaction data');
   }
+  if (data.reimbursements !== undefined && (!Array.isArray(data.reimbursements)
+    || data.reimbursements.some((claim) => !claim || typeof claim !== 'object' || !Number.isFinite(claim.id)))) {
+    throw new Error('This backup has invalid reimbursement data');
+  }
   const categories = backup.version === 1 ? defaultCategories() : normaliseCategories(data.categories);
   if (!categories) throw new Error('This backup has invalid category data');
-  return { ...data, categories, backupOwnerId: backup.ownerId || null };
+  return { ...data, reimbursements: data.reimbursements || [], categories, backupOwnerId: backup.ownerId || null };
 }
 
 function downloadBackup() {
@@ -747,14 +759,17 @@ async function handleRestoreBackupFile(e) {
     return;
   }
 
-  const attachmentCount = data.transactions.reduce((count, transaction) => count + transactionAttachments(transaction).length, 0);
+  const attachmentCount = data.transactions.reduce((count, transaction) => count + transactionAttachments(transaction).length, 0)
+    + data.reimbursements.reduce((count, claim) => count + transactionAttachments(claim).length, 0);
   const ownershipWarning = data.backupOwnerId ? '' : ' This older or offline backup does not identify an account; while signed in, its data may sync to the current account.';
-  openConfirmOverSheet(null, 'Restore this backup?', `This will replace all current data on this device with ${data.transactions.length} entries, ${data.employees.length} employees, and ${attachmentCount} attached bill${attachmentCount === 1 ? '' : 's'}.${ownershipWarning}`, async () => {
+  openConfirmOverSheet(null, 'Restore this backup?', `This will replace all current data on this device with ${data.transactions.length} entries, ${data.reimbursements.length} reimbursement claim${data.reimbursements.length === 1 ? '' : 's'}, ${data.employees.length} employees, and ${attachmentCount} attached bill${attachmentCount === 1 ? '' : 's'}.${ownershipWarning}`, async () => {
     try {
       await dbReplaceAll(data);
       state.profile = data.profile;
       state.employees = data.employees;
       state.transactions = data.transactions;
+      state.reimbursements = data.reimbursements;
+      state.pendingClaimAttachments = [];
       state.categories = data.categories;
       state.pendingAttachments = [];
       state.editingTxnId = null;
@@ -778,6 +793,7 @@ async function loadStateFromDb() {
   state.profile = await dbGet('profile', 'self');
   state.employees = await dbGetAll('employees');
   state.transactions = await dbGetAll('transactions');
+  state.reimbursements = await dbGetAll('reimbursements');
   const categorySettings = await dbGet('settings', 'expenseCategories');
   const storedCategories = normaliseCategories(categorySettings && categorySettings.categories);
   state.categories = storedCategories || defaultCategories();
@@ -845,7 +861,7 @@ const cloudHost = {
   },
   // Another account's data was on this phone and the user agreed to replace it.
   async wipeLocal() {
-    await Promise.all(['profile', 'employees', 'transactions', 'settings', 'outbox'].map((name) => new Promise((resolve, reject) => {
+    await Promise.all(['profile', 'employees', 'transactions', 'reimbursements', 'settings', 'outbox'].map((name) => new Promise((resolve, reject) => {
       const tx = db.transaction(name, 'readwrite');
       tx.objectStore(name).clear();
       tx.oncomplete = () => resolve();
@@ -892,7 +908,7 @@ function applyCloudWording() {
   set('.backup-zone > p:first-of-type', 'Download a copy of your details, team and entries as a file. Receipt photos live in the cloud, so they are not inside this file. Restore it on this or another phone whenever needed.');
   set('.backup-zone .backup-note', 'Restoring replaces the data currently on this phone; entries already in the cloud sync back automatically.');
   set('.danger-zone h3', 'Remove data from this phone');
-  set('.danger-zone > p', 'Removes entries, employees and receipts from this phone and signs you out. Your cloud copy is not touched \u2014 sign in again to load it back.');
+  set('.danger-zone > p', 'Removes entries, reimbursement claims, employees and receipts from this phone and signs you out. Your cloud copy is not touched \u2014 sign in again to load it back.');
   set('#btnResetAll', 'Remove data from this phone');
   set('.app-version', 'WOFL Petty Cash Tracking \u00b7 backed up to the cloud');
 }
@@ -1246,6 +1262,7 @@ function animateHeroBalance(target) {
 function renderDashboard() {
   const totals = computeTotals(state.transactions);
   renderIncomingTransfers();
+  renderReimbursements();
 
   if (!heroAnimated) {
     animateHeroBalance(totals.balance);
@@ -1273,6 +1290,179 @@ function renderDashboard() {
     recentList.classList.remove('hidden');
     renderFlatEntryList(recentList, recent);
   }
+}
+
+function renderReimbursements() {
+  const list = document.getElementById('reimbursementList');
+  if (!list) return;
+  list.replaceChildren();
+  if (!state.reimbursements.length) {
+    const empty = document.createElement('p');
+    empty.className = 'empty-sub';
+    empty.textContent = 'No reimbursement claims yet.';
+    list.appendChild(empty);
+    return;
+  }
+  const labels = {
+    queued: 'Waiting to sync', submitted: 'Waiting for admin', approved: 'Approved · payment not recorded',
+    rejected: 'Rejected', paid: 'Paid', cancelled: 'Cancelled', cancelling: 'Cancelling…'
+  };
+  state.reimbursements.slice().sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))).forEach((claim) => {
+    const card = document.createElement('article');
+    card.className = 'claim-card';
+    const heading = document.createElement('div');
+    heading.className = 'claim-heading';
+    const title = document.createElement('strong');
+    title.textContent = `${claim.category} · ${formatMoney(claim.amount)}`;
+    const status = document.createElement('span');
+    status.className = `claim-status claim-status-${claim.status}`;
+    status.textContent = labels[claim.status] || claim.status;
+    heading.append(title, status);
+    const details = document.createElement('p');
+    details.textContent = `${formatDate(claim.expenseDate)} · ${claim.description}`;
+    card.append(heading, details);
+    if (claim.decisionReason) {
+      const reason = document.createElement('p');
+      reason.className = 'claim-detail';
+      reason.textContent = `Admin's reason: ${claim.decisionReason}`;
+      card.appendChild(reason);
+    }
+    if (claim.paymentReference) {
+      const payment = document.createElement('p');
+      payment.className = 'claim-detail';
+      payment.textContent = `Payment reference: ${claim.paymentReference}`;
+      card.appendChild(payment);
+    }
+    (claim.attachments || []).forEach((attachment, index) => {
+      if (attachment.archived) {
+        const archived = document.createElement('p');
+        archived.className = 'claim-detail';
+        archived.textContent = `Receipt ${index + 1} was saved in the monthly archive.`;
+        card.appendChild(archived);
+        return;
+      }
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'linkbtn claim-receipt';
+      button.textContent = `View receipt ${index + 1}`;
+      button.onclick = async () => {
+        const popup = window.open('about:blank', '_blank');
+        if (!popup) {
+          showToast('Allow pop-ups to open this receipt.');
+          return;
+        }
+        try {
+          const url = await Cloud.imageUrl(attachment);
+          if (!url) throw new Error('Receipt is not available.');
+          popup.opener = null;
+          popup.location.href = url;
+        } catch (error) {
+          popup.close();
+          showToast(error.message || 'Could not open receipt');
+        }
+      };
+      card.appendChild(button);
+    });
+    if (['queued', 'submitted'].includes(claim.status)) {
+      const cancel = document.createElement('button');
+      cancel.type = 'button';
+      cancel.className = 'btn btn-secondary btn-small claim-cancel';
+      cancel.textContent = 'Cancel claim';
+      cancel.onclick = async () => {
+        if (!window.confirm('Cancel this reimbursement claim?')) return;
+        claim.status = 'cancelling';
+        await dbPut('reimbursements', claim);
+        await Cloud.queueClaimDelete(claim);
+        renderReimbursements();
+      };
+      card.appendChild(cancel);
+    }
+    list.appendChild(card);
+  });
+}
+
+function renderClaimAttachments() {
+  const container = document.getElementById('claimReceiptPreview');
+  container.replaceChildren();
+  state.pendingClaimAttachments.forEach((attachment, index) => {
+    const card = document.createElement('div');
+    card.className = 'receipt-preview-card';
+    const name = document.createElement('p');
+    name.className = 'receipt-preview-name';
+    name.textContent = attachment.name;
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'receipt-remove';
+    remove.dataset.claimAttachmentIndex = String(index);
+    remove.setAttribute('aria-label', `Remove ${attachment.name}`);
+    remove.textContent = '\u00d7';
+    card.append(name, remove);
+    container.appendChild(card);
+  });
+}
+
+async function handleClaimReceiptInput(event) {
+  const files = Array.from(event.target.files || []);
+  event.target.value = '';
+  if (!files.length) return;
+  const message = document.getElementById('claimFormMessage');
+  try {
+    const attachments = await Promise.all(files.map(makeAttachments));
+    state.pendingClaimAttachments.push(...attachments.flat());
+    renderClaimAttachments();
+    message.textContent = '';
+  } catch (error) {
+    message.textContent = error.message || 'Could not add this receipt.';
+    message.classList.add('bad');
+  }
+}
+
+async function submitReimbursementClaim(event) {
+  event.preventDefault();
+  const status = Cloud.getStatus();
+  const message = document.getElementById('claimFormMessage');
+  if (!Cloud.enabled || !status.signedIn || !status.approved) {
+    message.textContent = 'Sign in with an approved app account and sync once before submitting a claim. You can then submit while offline.';
+    message.classList.add('bad');
+    return;
+  }
+  const amount = Number(document.getElementById('claimAmount').value);
+  const expenseDate = document.getElementById('claimDate').value;
+  if (!Number.isFinite(amount) || amount <= 0 || !expenseDate || expenseDate > todayISO()) {
+    message.textContent = 'Enter a positive amount and an expense date that is not in the future.';
+    message.classList.add('bad');
+    return;
+  }
+  const claim = {
+    uid: Cloud.newUid(), amount, expenseDate,
+    category: document.getElementById('claimCategory').value,
+    description: document.getElementById('claimDescription').value.trim(),
+    attachments: state.pendingClaimAttachments, status: 'queued',
+    createdAt: new Date().toISOString()
+  };
+  if (!claim.category || !claim.description) {
+    message.textContent = 'Choose a category and describe the expense.';
+    message.classList.add('bad');
+    return;
+  }
+  const submitButton = event.submitter || document.querySelector('#claimForm button[type="submit"]');
+  submitButton.disabled = true;
+  message.textContent = 'Saving claim…';
+  message.classList.remove('bad');
+  try {
+    claim.id = await dbPut('reimbursements', claim);
+    state.reimbursements.push(claim);
+    await Cloud.queueClaim(claim);
+    state.pendingClaimAttachments = [];
+    document.getElementById('claimForm').reset();
+    document.getElementById('claimForm').classList.add('hidden');
+    renderClaimAttachments();
+    renderReimbursements();
+    showToast('Claim saved. It will sync when connected.');
+  } catch (error) {
+    message.textContent = `Could not save claim: ${error.message || error}`;
+    message.classList.add('bad');
+  } finally { submitButton.disabled = false; }
 }
 
 function renderIncomingTransfers() {
@@ -2020,13 +2210,15 @@ function handleResetAll() {
   const pending = Cloud.getStatus().pending;
   const title = cloud ? 'Remove data from this phone?' : 'Erase all data?';
   const message = cloud
-    ? `This removes every entry, employee and receipt from this phone and signs you out. Your cloud copy is not touched \u2014 sign in again to load it back.${pending ? ` ${pending} change${pending === 1 ? '' : 's'} not yet uploaded will be lost.` : ''}`
-    : 'This permanently deletes every entry, employee, and your saved details from this device. This cannot be undone.';
+    ? `This removes every entry, reimbursement claim, employee and receipt from this phone and signs you out. Your cloud copy is not touched \u2014 sign in again to load it back.${pending ? ` ${pending} change${pending === 1 ? '' : 's'} not yet uploaded will be lost.` : ''}`
+    : 'This permanently deletes every entry, reimbursement claim, employee, and your saved details from this device. This cannot be undone.';
   openConfirmOverSheet(null, title, message, async () => {
     await dbClearAll();
     state.profile = null;
     state.employees = [];
     state.transactions = [];
+    state.reimbursements = [];
+    state.pendingClaimAttachments = [];
     state.categories = defaultCategories();
     await saveCategories();
     heroAnimated = false;
@@ -2709,6 +2901,50 @@ function bindEvents() {
   document.getElementById('btnCloseCategoryModal').addEventListener('click', () => hideSheet('modalCategory'));
   document.getElementById('categoryForm').addEventListener('submit', handleCategorySubmit);
   document.getElementById('btnDeleteCategoryItem').addEventListener('click', handleDeleteCategoryItem);
+  document.getElementById('btnNewClaim').addEventListener('click', () => {
+    const form = document.getElementById('claimForm');
+    const message = document.getElementById('claimFormMessage');
+    const date = document.getElementById('claimDate');
+    const category = document.getElementById('claimCategory');
+    category.replaceChildren();
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = 'Choose a category';
+    category.appendChild(placeholder);
+    state.categories.forEach((item) => {
+      const option = document.createElement('option');
+      option.value = item.name;
+      option.textContent = item.name;
+      category.appendChild(option);
+    });
+    date.max = todayISO();
+    if (!date.value) date.value = todayISO();
+    message.textContent = '';
+    message.classList.remove('bad');
+    form.classList.toggle('hidden');
+    if (!form.classList.contains('hidden')) {
+      const cloudStatus = Cloud.getStatus();
+      if (!Cloud.enabled || !cloudStatus.signedIn || !cloudStatus.approved) {
+        message.textContent = 'Sign in with an approved app account and sync once before submitting a claim. You can then submit while offline.';
+        message.classList.add('bad');
+      }
+      form.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  });
+  document.getElementById('btnCancelClaim').addEventListener('click', () => {
+    document.getElementById('claimForm').reset();
+    document.getElementById('claimForm').classList.add('hidden');
+    state.pendingClaimAttachments = [];
+    renderClaimAttachments();
+  });
+  document.getElementById('claimForm').addEventListener('submit', submitReimbursementClaim);
+  document.getElementById('claimReceipts').addEventListener('change', handleClaimReceiptInput);
+  document.getElementById('claimReceiptPreview').addEventListener('click', (event) => {
+    const remove = event.target.closest('[data-claim-attachment-index]');
+    if (!remove) return;
+    state.pendingClaimAttachments.splice(Number(remove.dataset.claimAttachmentIndex), 1);
+    renderClaimAttachments();
+  });
 
   // Navigation
   document.querySelectorAll('[data-nav]').forEach((el) => {

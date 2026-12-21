@@ -107,6 +107,7 @@ begin
   raise exception 'Only a completed month can be closed';
  end if;
  lock table public.transactions in share row exclusive mode;
+ lock table public.reimbursement_claims in share row exclusive mode;
  select max(c.closed_month) into v_latest from public.month_closures c;
  if v_latest is not null and p_month<=v_latest then
   raise exception 'Choose a month later than the most recently closed month (%)', v_latest;
@@ -118,6 +119,10 @@ begin
  if exists(select 1 from public.cash_transfer_requests r
    where r.status='pending' and (r.details->>'txn_date')::date<(p_month+interval '1 month')::date) then
   raise exception 'Resolve pending transfer confirmations before closing this month';
+ end if;
+ if exists(select 1 from public.reimbursement_claims r
+   where r.status in ('submitted','approved') and r.expense_date<(p_month+interval '1 month')::date) then
+  raise exception 'Resolve reimbursement claims before closing this month';
  end if;
  select coalesce(sum(case t.type when 'received' then t.amount when 'expense' then -t.amount when 'transfer' then -t.amount else 0 end),0)
  into closing_balance
@@ -304,3 +309,175 @@ revoke all on function public.audit_transaction_change() from public, anon, auth
 drop trigger if exists audit_transactions on public.transactions;
 create trigger audit_transactions after insert or update or delete on public.transactions
  for each row execute function public.audit_transaction_change();
+
+create table if not exists public.reimbursement_claims(
+ id bigint generated always as identity primary key,
+ uid uuid not null,
+ claimant_user_id uuid not null references auth.users(id) on delete cascade,
+ amount numeric(14,2) not null check(amount>0),
+ expense_date date not null,
+ category text not null,
+ description text not null,
+ attachments jsonb not null default '[]'::jsonb check(jsonb_typeof(attachments)='array'),
+ status text not null default 'submitted'
+  check(status in ('submitted','approved','rejected','paid','cancelled')),
+ created_at timestamptz not null default now(),
+ updated_at timestamptz not null default now(),
+ decided_at timestamptz,
+ decided_by uuid,
+ decision_reason text,
+ paid_at timestamptz,
+ paid_by uuid,
+ payment_reference text,
+ payment_txn_uid uuid not null default gen_random_uuid(),
+ unique(claimant_user_id,uid)
+);
+alter table public.reimbursement_claims enable row level security;
+revoke all on public.reimbursement_claims from public,anon,authenticated;
+grant select on public.reimbursement_claims to authenticated;
+drop policy if exists reimbursement_claims_participant_read on public.reimbursement_claims;
+create policy reimbursement_claims_participant_read on public.reimbursement_claims
+ for select to authenticated using(claimant_user_id=auth.uid() or public.is_admin());
+create index if not exists reimbursement_claims_status_date_idx
+ on public.reimbursement_claims(status,expense_date);
+create or replace function public.touch_reimbursement_claim()
+returns trigger language plpgsql set search_path=public as $$
+begin
+ new.updated_at:=now();
+ return new;
+end $$;
+drop trigger if exists reimbursement_claim_updated on public.reimbursement_claims;
+create trigger reimbursement_claim_updated before update on public.reimbursement_claims
+ for each row execute function public.touch_reimbursement_claim();
+
+create or replace function public.submit_reimbursement_claim(
+ p_uid uuid,p_amount numeric,p_expense_date date,p_category text,p_description text,p_attachments jsonb default '[]'::jsonb
+)
+returns void language plpgsql security definer set search_path=public as $$
+declare v_uid uuid:=auth.uid();
+begin
+ if v_uid is null or not exists(select 1 from public.profiles p where p.user_id=v_uid and p.approved) then
+  raise exception 'An approved signed-in account is required to submit a claim';
+ end if;
+ if p_uid is null or p_amount is null or p_amount<=0 or p_expense_date is null or p_expense_date>current_date
+   or nullif(btrim(p_category),'') is null or nullif(btrim(p_description),'') is null
+   or char_length(btrim(p_category))>100 or char_length(btrim(p_description))>500
+   or jsonb_typeof(coalesce(p_attachments,'[]'::jsonb))<>'array' then
+  raise exception 'Complete the amount, date, category, description, and receipt details';
+ end if;
+ if exists(select 1 from jsonb_array_elements(coalesce(p_attachments,'[]'::jsonb)) a
+   where coalesce(a->>'path','') not like v_uid::text||'/'||p_uid::text||'/%') then
+  raise exception 'Receipt path does not belong to this claim';
+ end if;
+ lock table public.transactions in row exclusive mode;
+ lock table public.reimbursement_claims in row exclusive mode;
+ if exists(select 1 from public.month_closures m
+   where p_expense_date<(m.closed_month+interval '1 month')::date) then
+  raise exception 'The expense date is in a closed month';
+ end if;
+ insert into public.reimbursement_claims as current_claim(uid,claimant_user_id,amount,expense_date,category,description,attachments)
+ values(p_uid,v_uid,p_amount,p_expense_date,btrim(p_category),btrim(p_description),coalesce(p_attachments,'[]'::jsonb))
+ on conflict(claimant_user_id,uid) do update set
+  amount=excluded.amount,expense_date=excluded.expense_date,category=excluded.category,
+  description=excluded.description,attachments=excluded.attachments,updated_at=now()
+ where current_claim.status='submitted';
+end $$;
+revoke all on function public.submit_reimbursement_claim(uuid,numeric,date,text,text,jsonb) from public,anon;
+grant execute on function public.submit_reimbursement_claim(uuid,numeric,date,text,text,jsonb) to authenticated;
+
+create or replace function public.decide_reimbursement_claim(p_claim_id bigint,p_approve boolean,p_reason text default null)
+returns void language plpgsql security definer set search_path=public as $$
+declare c public.reimbursement_claims;
+begin
+ if not public.is_admin() then raise exception 'admin only'; end if;
+ if p_approve is null then raise exception 'Choose approve or reject'; end if;
+ if not p_approve and (nullif(btrim(p_reason),'') is null or char_length(btrim(p_reason))>500) then
+  raise exception 'Enter a rejection reason of 500 characters or fewer';
+ end if;
+ select * into c from public.reimbursement_claims where id=p_claim_id for update;
+ if not found then raise exception 'Claim is no longer waiting for a decision'; end if;
+ if (p_approve and c.status='approved') or
+   (not p_approve and c.status='rejected' and c.decision_reason=btrim(p_reason)) then return; end if;
+ if c.status<>'submitted' then raise exception 'Claim is no longer waiting for a decision'; end if;
+ if exists(select 1 from public.month_closures m where c.expense_date<(m.closed_month+interval '1 month')::date) then
+  raise exception 'This expense date is in a closed month';
+ end if;
+ update public.reimbursement_claims set status=case when p_approve then 'approved' else 'rejected' end,
+  decided_at=now(),decided_by=auth.uid(),decision_reason=case when p_approve then null else btrim(p_reason) end
+ where id=p_claim_id;
+end $$;
+revoke all on function public.decide_reimbursement_claim(bigint,boolean,text) from public,anon;
+grant execute on function public.decide_reimbursement_claim(bigint,boolean,text) to authenticated;
+
+create or replace function public.record_reimbursement_payment(p_claim_id bigint,p_reference text)
+returns void language plpgsql security definer set search_path=public as $$
+declare c public.reimbursement_claims; v_name text;
+begin
+ if not public.is_admin() then raise exception 'admin only'; end if;
+ if nullif(btrim(p_reference),'') is null or char_length(btrim(p_reference))>200 then
+  raise exception 'Enter a payment reference of 200 characters or fewer';
+ end if;
+ lock table public.transactions in row exclusive mode;
+ select * into c from public.reimbursement_claims where id=p_claim_id for update;
+ if not found then raise exception 'Reimbursement claim not found'; end if;
+ if c.status='paid' and c.payment_reference=btrim(p_reference) then return; end if;
+ if c.status<>'approved' then raise exception 'Only an approved claim can be marked paid'; end if;
+ if exists(select 1 from public.month_closures m where c.expense_date<(m.closed_month+interval '1 month')::date) then
+  raise exception 'This expense date is in a closed month';
+ end if;
+ select coalesce(nullif(s.profile->>'fullName',''),p.email,'Staff member') into v_name
+ from public.profiles p left join public.user_settings s on s.user_id=p.user_id
+ where p.user_id=c.claimant_user_id;
+ insert into public.transactions(
+  user_id,uid,type,amount,txn_date,notes,category,source,employee_name,recorded_by,attachments,deleted_at
+ ) values(
+  auth.uid(),c.payment_txn_uid,'expense',c.amount,c.expense_date,
+  'Reimbursement to '||coalesce(v_name,'Staff member')||': '||c.description||' · Payment reference: '||btrim(p_reference),
+  c.category,'reimbursement',v_name,'Reimbursement payment','[]'::jsonb,null
+ );
+ update public.reimbursement_claims set status='paid',paid_at=now(),paid_by=auth.uid(),payment_reference=btrim(p_reference)
+ where id=p_claim_id;
+end $$;
+revoke all on function public.record_reimbursement_payment(bigint,text) from public,anon;
+grant execute on function public.record_reimbursement_payment(bigint,text) to authenticated;
+
+create or replace function public.cancel_reimbursement_claim(p_uid uuid)
+returns boolean language plpgsql security definer set search_path=public as $$
+declare changed integer; already_cancelled boolean;
+begin
+ update public.reimbursement_claims set status='cancelled',decided_at=now(),decided_by=auth.uid(),
+  decision_reason='Cancelled by claimant',attachments='[]'::jsonb
+ where claimant_user_id=auth.uid() and uid=p_uid and status='submitted';
+ get diagnostics changed=row_count;
+ if changed>0 then return true; end if;
+ select exists(select 1 from public.reimbursement_claims
+   where claimant_user_id=auth.uid() and uid=p_uid
+    and status='cancelled' and decision_reason='Cancelled by claimant') into already_cancelled;
+ return already_cancelled;
+end $$;
+revoke all on function public.cancel_reimbursement_claim(uuid) from public,anon;
+grant execute on function public.cancel_reimbursement_claim(uuid) to authenticated;
+
+create or replace function public.archive_reimbursement_receipts(p_claim_id bigint,p_attachment_ids jsonb)
+returns void language plpgsql security definer set search_path=public as $$
+declare c public.reimbursement_claims; updated_attachments jsonb;
+begin
+ if not public.is_admin() then raise exception 'admin only'; end if;
+ if jsonb_typeof(p_attachment_ids)<>'array' then raise exception 'Invalid receipt list'; end if;
+ select * into c from public.reimbursement_claims where id=p_claim_id for update;
+ if not found then raise exception 'Reimbursement claim not found'; end if;
+ if exists(select 1 from jsonb_array_elements_text(p_attachment_ids) requested(id)
+   where not exists(select 1 from jsonb_array_elements(c.attachments) as saved(value)
+     where saved.value->>'id'=requested.id)) then
+  raise exception 'Receipt is no longer attached to this claim';
+ end if;
+ select coalesce(jsonb_agg(
+   case when exists(select 1 from jsonb_array_elements_text(p_attachment_ids) requested(id)
+      where requested.id=element.value->>'id')
+      then element.value||jsonb_build_object('archived',true) else element.value end
+ ),'[]'::jsonb) into updated_attachments
+ from jsonb_array_elements(c.attachments) as element(value);
+ update public.reimbursement_claims set attachments=updated_attachments where id=p_claim_id;
+end $$;
+revoke all on function public.archive_reimbursement_receipts(bigint,jsonb) from public,anon;
+grant execute on function public.archive_reimbursement_receipts(bigint,jsonb) to authenticated;

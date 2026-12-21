@@ -7,6 +7,8 @@
   const money = (n) => Number(n || 0).toLocaleString('en', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const card = (title, viewId) => { const c = el('div', null, document.getElementById(viewId), 'adm-card'); el('h2', title, c); return c; };
   const reqs = card('Changes waiting for approval', 'admView-approvals'), reqList = el('div', 'Loading approval requests…', reqs, 'adm-log');
+  const claimsCard = card('Reimbursement claims', 'admView-approvals'), claimList = el('div', 'Loading reimbursement claims…', claimsCard, 'adm-log');
+  el('p', 'Only record a claim as paid after you have manually paid the staff member. Enter the bank transfer or cash voucher reference; WOFL does not send money.', claimsCard, 'sub');
   const shared = card('Company team and categories', 'admView-people');
   el('p', 'Set up the team and categories, link each team member to their app account, then publish to all staff. Account links save immediately.', shared, 'sub');
   const linkList = el('div', 'Loading team links…', shared, 'adm-log');
@@ -259,6 +261,122 @@
     });
   }
 
+  async function loadClaims() {
+    claimList.textContent = 'Loading reimbursement claims…';
+    const claims = [];
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await sb.from('reimbursement_claims').select('*')
+        .order('created_at', { ascending: false }).range(from, from + 999);
+      if (error) {
+        claimList.textContent = `Could not load reimbursement claims: ${error.message}`;
+        claimList.classList.add('bad');
+        return;
+      }
+      claims.push(...data);
+      if (data.length < 1000) break;
+    }
+    claimList.replaceChildren();
+    if (!claims.length) {
+      claimList.textContent = 'No reimbursement claims yet.';
+      return;
+    }
+    claims.forEach((claim) => {
+      const item = el('article', null, claimList, 'adm-step2');
+      el('strong', `${names.get(claim.claimant_user_id) || claim.claimant_user_id} · AED ${money(claim.amount)}`, item);
+      el('p', `${claim.expense_date} · ${claim.category} · ${claim.description}`, item);
+      el('p', `Status: ${claim.status}`, item, 'sub');
+      if (claim.decision_reason) el('p', `Reason: ${claim.decision_reason}`, item);
+      if (claim.payment_reference) el('p', `Payment reference: ${claim.payment_reference}`, item);
+      (claim.attachments || []).forEach((attachment, index) => {
+        if (attachment.archived) {
+          el('p', `Receipt ${index + 1} is in the monthly archive.`, item, 'sub');
+          return;
+        }
+        if (!attachment.path) return;
+        const button = el('button', `View receipt ${index + 1}`, item, 'linkbtn');
+        button.onclick = async () => {
+          button.disabled = true;
+          const popup = window.open('about:blank', '_blank');
+          if (!popup) {
+            button.textContent = 'Allow pop-ups to open this receipt.';
+            button.disabled = false;
+            return;
+          }
+          try {
+            const { data, error } = await sb.storage.from('receipts').createSignedUrl(attachment.path, 300);
+            if (error) throw error;
+            popup.opener = null;
+            popup.location.href = data.signedUrl;
+          } catch (error) {
+            popup.close();
+            button.textContent = `Could not open receipt: ${error.message || error}`;
+          } finally { button.disabled = false; }
+        };
+      });
+      if (claim.status === 'submitted') {
+        const reasonField = el('div', null, item, 'field');
+        el('label', 'Reason if rejecting', reasonField);
+        const reason = el('textarea', null, reasonField);
+        reason.maxLength = 500;
+        reason.rows = 2;
+        reason.placeholder = 'Required when you reject this claim';
+        const status = el('p', '', item, 'adm-log');
+        [['Approve', true, 'btn-primary'], ['Reject', false, 'btn-secondary']].forEach(([label, approve, cls]) => {
+          el('button', label, item, `btn btn-small ${cls}`).onclick = async (event) => {
+            const button = event.currentTarget;
+            if (!approve && !reason.value.trim()) {
+              reason.focus();
+              status.textContent = 'Enter a reason before rejecting this claim.';
+              status.classList.add('bad');
+              return;
+            }
+            button.disabled = true;
+            try {
+              const { error } = await sb.rpc('decide_reimbursement_claim', {
+                p_claim_id: claim.id, p_approve: approve, p_reason: reason.value.trim() || null
+              });
+              if (error) throw error;
+              await load();
+            } catch (error) {
+              status.textContent = `Could not ${approve ? 'approve' : 'reject'} this claim: ${error.message || error}`;
+              status.classList.add('bad');
+              button.disabled = false;
+            }
+          };
+        });
+      } else if (claim.status === 'approved') {
+        el('p', 'After completing the bank transfer or cash payment, enter its reference below.', item, 'sub');
+        const refField = el('div', null, item, 'field');
+        el('label', 'Manual payment reference', refField);
+        const reference = el('input', null, refField);
+        reference.maxLength = 200;
+        reference.placeholder = 'Bank transfer ID or cash voucher number';
+        const status = el('p', '', item, 'adm-log');
+        el('button', 'Record payment', item, 'btn btn-small btn-primary').onclick = async (event) => {
+          const button = event.currentTarget;
+          if (!reference.value.trim()) {
+            status.textContent = 'Enter the payment reference after paying the staff member.';
+            status.classList.add('bad');
+            reference.focus();
+            return;
+          }
+          button.disabled = true;
+          try {
+            const { error } = await sb.rpc('record_reimbursement_payment', {
+              p_claim_id: claim.id, p_reference: reference.value.trim()
+            });
+            if (error) throw error;
+            await load();
+          } catch (error) {
+            status.textContent = `Could not record payment: ${error.message || error}`;
+            status.classList.add('bad');
+            button.disabled = false;
+          }
+        };
+      }
+    });
+  }
+
   async function loadClosures() {
     closures.textContent = '';
     const { data, error } = await sb.from('month_closures').select('closed_month,closing_balance,closed_at')
@@ -378,7 +496,7 @@
       txns = t;
       names = new Map((profiles.data || []).map((p) => [p.user_id, p.email]));
       (settings.data || []).forEach((s) => { if (s.profile && s.profile.fullName) names.set(s.user_id, s.profile.fullName); });
-      render(); await loadUsers(profiles.data || []); await loadRequests(); await loadClosures();
+      render(); await loadUsers(profiles.data || []); await loadRequests(); await loadClaims(); await loadClosures();
       await loadTeamLinks(profiles.data || []);
       staff = await all('employees');
     } catch (e) {
