@@ -7,6 +7,18 @@
   const box = el('div'); main.prepend(box);
   const card = (title) => { const c = el('div', null, box, 'adm-card'); el('h2', title, c); return c; };
   const reqs = card('Changes waiting for approval'), reqList = el('div', null, reqs);
+  const shared = card('Company team and categories');
+  el('p', 'Set them up on your own Team screen and categories, sync, then publish to all staff.', shared, 'sub');
+  el('button', 'Publish to all users', shared, 'btn btn-primary btn-block').onclick = async () => {
+    const me = (await sb.auth.getSession()).data.session.user.id;
+    const [team, mine] = await Promise.all([
+      sb.from('employees').select('uid,name,role').eq('user_id', me).is('deleted_at', null),
+      sb.from('user_settings').select('categories').eq('user_id', me).maybeSingle()]);
+    if (team.error || mine.error) return alert((team.error || mine.error).message);
+    if (!confirm(`Publish ${team.data.length} team member(s) and your categories to everyone?`)) return;
+    const { error } = await sb.from('company').upsert({ id: 1, team: team.data, categories: mine.data && mine.data.categories, updated_at: new Date().toISOString() });
+    alert(error ? error.message : 'Published. Staff get it at their next sync.');
+  };
   const users = card('Users'), userList = el('div', null, users);
   const rep = card('Staff report');
   const month = el('input', null, rep); month.type = 'month';

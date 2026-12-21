@@ -589,6 +589,38 @@
     return o;
   }
 
+  // Staff phones follow the team and categories that the admin published.
+  async function pullCompany() {
+    const { data } = await client().from('company').select('*').maybeSingle();
+    if (!data) return false;
+    const seen = await getMeta('company');
+    if (seen && seen.at === data.updated_at) return false;
+    const local = await host.dbGetAll('employees');
+    const same = (a, b) => a.uid === b.uid || a.name.trim().toLowerCase() === b.name.trim().toLowerCase();
+    for (const m of data.team) {
+      const old = local.find((e) => same(e, m));
+      await host.dbPut('employees', stripEmpty({ createdAt: new Date().toISOString(), ...old, uid: old ? old.uid : m.uid, name: m.name, role: m.role || '', company: true }));
+    }
+    const used = await host.dbGetAll('transactions');
+    for (const e of local) {
+      if (!data.team.some((m) => same(e, m)) && !used.some((t) => t.employeeId === e.id || t.sourceEmployeeId === e.id)) await host.dbDelete('employees', e.id);
+    }
+    if (data.categories) await host.dbPut('settings', { id: 'expenseCategories', categories: data.categories });
+    await putMeta({ key: 'company', at: data.updated_at });
+    return true;
+  }
+
+  async function companyTotals() {
+    const sum = { received: 0, expense: 0, transfer: 0 };
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await client().from('transactions').select('type,amount').is('deleted_at', null)
+        .order('user_id').order('uid').range(from, from + 999);
+      if (error) throw error;
+      data.forEach((t) => { sum[t.type] += Number(t.amount); });
+      if (data.length < 1000) return sum;
+    }
+  }
+
   async function pullAll(userId) {
     const cursors = (await getMeta('cursors')) || { key: 'cursors' };
     const pending = new Set((await host.dbGetAll('outbox')).map((i) => i.key));
@@ -658,6 +690,7 @@
     }
 
     await putMeta(cursors);
+    if (!status.isAdmin && await pullCompany()) touched = true;
     return touched;
   }
 
@@ -868,7 +901,7 @@
     storedSession, client, signIn, signUp, signOut, adoptPhone,
     newUid, hashUid, compressFile, ensureCompressed,
     queueTxn, queueTxnDelete, queueEmp, queueEmpDelete, queueSettings, afterRestore, pendingCount, legacyInfo, dismissMigration,
-    imageUrl, hydrate, exportDataUrl,
+    imageUrl, hydrate, exportDataUrl, companyTotals,
     _test: { compressImageBlob, dataUrlToBlob, blobToDataUrl, txnRow, supportsWebp }
   };
 }());

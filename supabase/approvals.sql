@@ -47,3 +47,5 @@ drop policy if exists receipts_delete on storage.objects;
 create policy receipts_delete on storage.objects for delete to authenticated using (bucket_id='receipts' and (public.is_admin()
  or ((storage.foldername(name))[1]=auth.uid()::text and not exists(
    select 1 from public.transactions t, jsonb_array_elements(t.attachments) a where t.user_id=auth.uid() and a->>'path'=storage.objects.name))));
+
+grant select on public.change_requests to authenticated;
