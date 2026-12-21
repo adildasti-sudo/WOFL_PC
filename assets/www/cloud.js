@@ -41,6 +41,7 @@
     migration: null
   };
   const listeners = [];
+  let heldNotice = ''; // show the approval pop-up once, not once per entry
   function emit() { listeners.forEach((fn) => { try { fn(status); } catch (_) { /* UI errors must not break sync */ } }); }
   function setStatus(patch) { Object.assign(status, patch); emit(); }
 
@@ -524,7 +525,7 @@
     const { error } = await client().from('transactions').upsert(txnRow(rec, userId), { onConflict: 'user_id,uid' });
     if (error) throw error;
     const held = await client().from('change_requests').select('id').eq('user_id', userId).eq('uid', rec.uid).eq('status', 'pending');
-    if (held.data && held.data.length) window.alert('Your change was sent to the admin for approval. The entry stays as it was until then.');
+    if (held.data && held.data.length && !heldNotice) window.alert(heldNotice = 'Your change was sent to the admin for approval. The entry stays as it was until then.');
     await removeFiles(item.paths);
   }
 
@@ -570,6 +571,7 @@
         else if (item.kind === 'settings') await processSettings(item, userId);
         else await processTxn(item, userId, progress);
         await finishItem(item);
+        await refreshPending(); // count goes down while uploading
         if (progress && item.kind === 'txn') progress.entry();
       } catch (e) {
         if (isNetworkErr(e) || isPermissionErr(e) || isAuthErr(e)) throw e;
@@ -714,7 +716,7 @@
       setStatus({
         phase: left.some((i) => i.error) || photoProblems ? 'error' : 'synced',
         lastSyncAt: new Date().toISOString(),
-        message: photoProblems ? `${photoProblems} receipt${photoProblems === 1 ? '' : 's'} could not be uploaded and ${photoProblems === 1 ? 'is' : 'are'} still on this phone.` : (left.some((i) => i.error) ? 'Some changes could not be sent. They will be retried.' : '')
+        message: photoProblems ? `${photoProblems} receipt${photoProblems === 1 ? '' : 's'} could not be uploaded and ${photoProblems === 1 ? 'is' : 'are'} still on this phone.` : (left.some((i) => i.error) ? `Some changes could not be sent: ${left.find((i) => i.error).error}` : '')
       });
     } catch (e) {
       await refreshPending().catch(() => {});
