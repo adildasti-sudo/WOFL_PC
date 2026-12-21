@@ -26,6 +26,71 @@ drop policy if exists cr_read on public.change_requests;
 create policy cr_read on public.change_requests for select to authenticated using (user_id=auth.uid() or public.is_admin());
 grant select on public.change_requests to authenticated;
 
+create table if not exists public.month_closures(
+ closed_month date primary key check (closed_month=date_trunc('month',closed_month)::date),
+ closing_balance numeric(14,2) not null,
+ closed_by uuid not null references auth.users(id),
+ closed_at timestamptz not null default now()
+);
+alter table public.month_closures enable row level security;
+drop policy if exists month_closures_admin_read on public.month_closures;
+create policy month_closures_admin_read on public.month_closures for select to authenticated using (public.is_admin());
+grant select on public.month_closures to authenticated;
+
+create or replace function public.prevent_closed_period_changes()
+returns trigger language plpgsql security definer set search_path=public as $$
+declare locked_through date;
+begin
+ select (closed_month + interval '1 month' - interval '1 day')::date into locked_through
+ from public.month_closures order by closed_month desc limit 1;
+ if locked_through is null then
+  if tg_op = 'DELETE' then return old; else return new; end if;
+ end if;
+ if (tg_op = 'INSERT' and new.txn_date <= locked_through)
+   or (tg_op = 'UPDATE' and (old.txn_date <= locked_through or new.txn_date <= locked_through))
+   or (tg_op = 'DELETE' and old.txn_date <= locked_through) then
+  raise exception 'Transactions dated on or before % are locked after month close', locked_through;
+ end if;
+ if tg_op = 'DELETE' then return old; else return new; end if;
+end $$;
+drop trigger if exists a_guard_closed_month on public.transactions;
+create trigger a_guard_closed_month before insert or update or delete on public.transactions
+ for each row execute function public.prevent_closed_period_changes();
+
+create or replace function public.close_month(p_month date)
+returns table(closed_month date, closing_balance numeric, closed_at timestamptz)
+language plpgsql security definer set search_path=public as $$
+declare v_latest date;
+begin
+ if not public.is_admin() then raise exception 'admin only'; end if;
+ if p_month is null or p_month<>date_trunc('month',p_month)::date then
+  raise exception 'Choose the first day of a month';
+ end if;
+ if p_month>=date_trunc('month',current_date)::date then
+  raise exception 'Only a completed month can be closed';
+ end if;
+ lock table public.transactions in share row exclusive mode;
+ select max(c.closed_month) into v_latest from public.month_closures c;
+ if v_latest is not null and p_month<=v_latest then
+  raise exception 'Choose a month later than the most recently closed month (%)', v_latest;
+ end if;
+ if exists(select 1 from public.change_requests r
+   where r.status='pending' and (r.new_row->>'txn_date')::date<(p_month+interval '1 month')::date) then
+  raise exception 'Resolve pending transaction approvals before closing this month';
+ end if;
+ select coalesce(sum(case t.type when 'received' then t.amount when 'expense' then -t.amount when 'transfer' then -t.amount else 0 end),0)
+ into closing_balance
+ from public.transactions t
+ where t.deleted_at is null and t.txn_date<(p_month+interval '1 month')::date;
+ insert into public.month_closures(closed_month,closing_balance,closed_by)
+ values(p_month,closing_balance,auth.uid())
+ returning month_closures.closed_month,month_closures.closing_balance,month_closures.closed_at
+ into closed_month,closing_balance,closed_at;
+ return next;
+end $$;
+revoke all on function public.close_month(date) from public,anon;
+grant execute on function public.close_month(date) to authenticated;
+
 create or replace function public.guard_txn()
 returns trigger language plpgsql security definer set search_path=public as $$
 begin

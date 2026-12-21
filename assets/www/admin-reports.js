@@ -36,7 +36,21 @@
   const month = el('input', null, rep); month.type = 'month';
   el('p', 'Leave the month empty for all time.', rep, 'sub');
   const out = el('div', 'Loading reports…', rep, 'adm-log');
+  const closeCard = card('Month close', 'admView-reports');
+  el('p', 'Closing a month records the company balance and locks transaction dates through that month. Resolve pending approvals first; closed periods cannot be reopened here.', closeCard, 'sub');
+  const closeMonth = el('input', null, closeCard); closeMonth.type = 'month';
+  const closeButton = el('button', 'Close month', closeCard, 'btn btn-primary');
+  const closeStatus = el('p', '', closeCard, 'adm-log');
+  const closures = el('div', 'Loading month closes…', closeCard, 'adm-log');
   let staff = [], txns = [], names = new Map();
+
+  function previousMonthValue() {
+    const date = new Date();
+    date.setDate(1);
+    date.setMonth(date.getMonth() - 1);
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+  }
+  closeMonth.value = previousMonthValue();
 
   async function all(table) {
     const rows = [];
@@ -161,6 +175,51 @@
     });
   }
 
+  async function loadClosures() {
+    closures.textContent = '';
+    const { data, error } = await sb.from('month_closures').select('closed_month,closing_balance,closed_at')
+      .order('closed_month', { ascending: false });
+    if (error) {
+      closures.textContent = `Could not load month closes: ${error.message}`;
+      closures.classList.add('bad');
+      return;
+    }
+    if (!data.length) {
+      closures.textContent = 'No months have been closed yet.';
+      return;
+    }
+    data.forEach((closure) => {
+      const item = el('div', null, closures, 'adm-step2');
+      const closedMonth = closure.closed_month.slice(0, 7);
+      el('strong', `${closedMonth}: AED ${money(closure.closing_balance)}`, item);
+      el('p', `Closed ${new Date(closure.closed_at).toLocaleString()}`, item, 'sub');
+    });
+  }
+
+  closeButton.onclick = async () => {
+    if (!closeMonth.value) {
+      closeStatus.textContent = 'Choose a month to close.';
+      closeStatus.classList.add('bad');
+      return;
+    }
+    const monthStart = `${closeMonth.value}-01`;
+    if (!await window.confirmAdminAction(`Close ${closeMonth.value}? This permanently locks transaction dates through the end of that month.`)) return;
+    closeButton.disabled = true;
+    closeStatus.textContent = 'Closing month…';
+    closeStatus.classList.remove('bad');
+    try {
+      const { data, error } = await sb.rpc('close_month', { p_month: monthStart });
+      if (error) throw error;
+      const closure = Array.isArray(data) ? data[0] : data;
+      if (!closure) throw new Error('The database did not return the month close result.');
+      closeStatus.textContent = `Closed ${closeMonth.value}. Closing balance: AED ${money(closure.closing_balance)}.`;
+      await loadClosures();
+    } catch (error) {
+      closeStatus.textContent = `Could not close the month: ${error.message || error}`;
+      closeStatus.classList.add('bad');
+    } finally { closeButton.disabled = false; }
+  };
+
   function render() {
     renderOverview();
     out.textContent = '';
@@ -232,7 +291,7 @@
       txns = t;
       names = new Map((profiles.data || []).map((p) => [p.user_id, p.email]));
       (settings.data || []).forEach((s) => { if (s.profile && s.profile.fullName) names.set(s.user_id, s.profile.fullName); });
-      render(); await loadUsers(profiles.data || []); await loadRequests();
+      render(); await loadUsers(profiles.data || []); await loadRequests(); await loadClosures();
       staff = await all('employees');
     } catch (e) {
       const message = e.message || e;
