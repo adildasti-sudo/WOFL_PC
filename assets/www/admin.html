@@ -231,6 +231,12 @@
   .adm-table tbody td:first-child { text-align: left; }
   .adm-table-wrap + .btn, .adm-empty + .btn { margin-top: 12px; }
   @media (max-width: 760px) { body.admin-page { padding-bottom: calc(100px + env(safe-area-inset-bottom)); } }
+  .adm-period { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
+  .adm-period select, .adm-period input { width: 100%; min-height: 46px; padding: 9px 12px; border: 1px solid var(--border); border-radius: 13px; background: var(--card); color: var(--espresso); font: inherit; }
+  .adm-period > select { flex: 1 1 100%; }
+  .adm-date { flex: 1 1 130px; min-width: 0; font-size: 12px; font-weight: 600; color: var(--espresso-soft); }
+  .adm-date[hidden] { display: none; }
+  .adm-table tbody tr.adm-total { font-weight: 750; background: var(--brand-soft); }
 </style>
 </head>
 <body class="admin-page is-guest">

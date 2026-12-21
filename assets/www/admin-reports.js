@@ -97,8 +97,22 @@
     } finally { addVendorButton.disabled = false; }
   });
   const rep = card('Reports', 'admView-reports');
-  const month = el('input', null, rep); month.type = 'month';
-  el('p', 'Leave the month empty for all time.', rep, 'sub');
+  const periodBox = el('div', null, rep, 'adm-period');
+  const periodSelect = el('select', null, periodBox); periodSelect.setAttribute('aria-label', 'Report period');
+  ['This month', 'Last month', 'This year', 'Last year', 'All time', 'Custom dates'].forEach((name) => el('option', name, periodSelect));
+  const dateInput = (label) => { const wrap = el('label', label, periodBox, 'adm-date'); const input = el('input', null, wrap); input.type = 'date'; wrap.hidden = true; return input; };
+  const fromInput = dateInput('From'), toInput = dateInput('To');
+  const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const span = (name) => {
+    const d = new Date(), y = d.getFullYear(), m = d.getMonth();
+    if (name === 'This month') return { from: iso(new Date(y, m, 1)), to: iso(new Date(y, m + 1, 0)) };
+    if (name === 'Last month') return { from: iso(new Date(y, m - 1, 1)), to: iso(new Date(y, m, 0)) };
+    if (name === 'This year') return { from: `${y}-01-01`, to: `${y}-12-31` };
+    if (name === 'Last year') return { from: `${y - 1}-01-01`, to: `${y - 1}-12-31` };
+    if (name === 'Custom dates') return { from: fromInput.value, to: toInput.value };
+    return { from: '', to: '' };
+  };
+  const within = (t, r) => (!r.from || t.txn_date >= r.from) && (!r.to || t.txn_date <= r.to);
   const out = el('div', 'Loading reports…', rep, 'adm-log');
   const closeCard = card('Month close', 'admView-reports');
   el('p', 'Closing a month records the company balance and locks transaction dates through that month. Resolve pending approvals and transfer confirmations first; closed periods cannot be reopened here.', closeCard, 'sub');
@@ -107,7 +121,6 @@
   const closeStatus = el('p', '', closeCard, 'adm-log');
   const closures = el('div', 'Loading month closes…', closeCard, 'adm-log');
   const now = new Date();
-  month.value = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
   let staff = [], txns = [], names = new Map(), companyTotals = { received: 0, expenses: 0, transferred: 0 };
   const topCategoriesCard = card('Top spending categories', 'admView-overview');
   el('p', 'Approved expenses in the selected report period.', topCategoriesCard, 'sub');
@@ -245,7 +258,7 @@
     card.classList.toggle('is-negative', balance < 0);
     card.classList.toggle('is-positive', balance >= 0);
 
-    const periodEntries = txns.filter((entry) => !entry.deleted_at && (!month.value || entry.txn_date.startsWith(month.value)));
+    const periodEntries = txns.filter((entry) => !entry.deleted_at && within(entry, span(periodSelect.value)));
     const categories = new Map();
     periodEntries.filter((entry) => entry.type === 'expense').forEach((entry) => {
       const category = entry.category || 'Other';
@@ -296,12 +309,6 @@
     for (let from = 0; ; from += 1000) {
       let query = sb.from('transactions').select('*').is('deleted_at', null)
         .order('user_id').order('uid').range(from, from + 999);
-      if (month.value) {
-        const [year, monthNumber] = month.value.split('-').map(Number);
-        const next = new Date(year, monthNumber, 1);
-        const nextMonth = `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, '0')}-01`;
-        query = query.gte('txn_date', `${month.value}-01`).lt('txn_date', nextMonth);
-      }
       const { data, error } = await query;
       if (error) throw error;
       rows.push(...data);
@@ -880,83 +887,100 @@
   function render() {
     renderOverview();
     out.textContent = '';
-    const list = txns.filter((t) => !t.deleted_at && (!month.value || t.txn_date.startsWith(month.value)));
-    if (!list.length) el('p', 'No entries for this period.', out, 'adm-log');
-    const sum = new Map();
-    names.forEach((n, id) => sum.set(id, { received: 0, expense: 0, transfer: 0 }));
-    list.forEach((t) => { if (sum.has(t.user_id)) sum.get(t.user_id)[t.type] += Number(t.amount); });
-    const t = table(out, ['Person', 'Received', 'Spent', month.value ? 'Net' : 'Balance']);
-    const total = { received: 0, expense: 0, transfer: 0 };
-    const cells = (name, s) => [name, money(s.received), money(s.expense), money(s.received - s.expense - s.transfer)];
-    const detail = el('div', null, out);
-    sum.forEach((s, id) => {
-      const reportRow = row(t, cells(names.get(id), s));
-      const balance = s.received - s.expense - s.transfer;
-      reportRow.lastElementChild.classList.add(balance < 0 ? 'balance-negative' : 'balance-positive');
-      reportRow.tabIndex = 0;
-      reportRow.setAttribute('role', 'button');
-      reportRow.setAttribute('aria-label', `View entries for ${names.get(id)}`);
-      reportRow.onclick = () => showStaff(detail, names.get(id), Object.assign(list.filter((x) => x.user_id === id), { uid: id }));
-      reportRow.onkeydown = (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); reportRow.click(); } };
-    });
-    list.forEach((entry) => {
-      if (entry.type === 'received' && entry.source === 'transfer') return;
-      if (Object.prototype.hasOwnProperty.call(total, entry.type)) total[entry.type] += Number(entry.amount);
-    });
-    const totalRow = row(t, cells('TOTAL', total));
-    totalRow.style.fontWeight = '700';
-    totalRow.lastElementChild.classList.add(total.received - total.expense - total.transfer < 0 ? 'balance-negative' : 'balance-positive');
-    el('p', 'Balances include money transferred to team members.', out, 'adm-log');
-    addReports(list);
+    addReports();
   }
 
-  // Report picker: the staff summary drawn above, plus the reports below. Every one downloads as CSV.
-  let chosen = 'Staff summary';
-  function addReports(list) {
-    const staffParts = [...out.children];
+  // Every report: heading row, rows, then a totals row. All download as CSV.
+  let chosen = 'Cash statement';
+  function addReports() {
+    const range = span(periodSelect.value);
+    const all = txns.filter((t) => !t.deleted_at).sort((a, b) => `${a.txn_date}${a.created_at || ''}`.localeCompare(`${b.txn_date}${b.created_at || ''}`));
+    const list = all.filter((t) => within(t, range));
     const who = (x) => names.get(x.user_id) || 'Staff';
-    const sorted = [...list].sort((a, b) => `${a.txn_date}${a.created_at || ''}`.localeCompare(`${b.txn_date}${b.created_at || ''}`));
-    const ledger = sorted.filter((x) => !(x.type === 'received' && x.source === 'transfer'));
-    const spent = sorted.filter((x) => x.type === 'expense');
     const what = (x) => `${x.txn_date} · ${who(x)} · ${x.vendor || x.category || x.employee_name || x.type}`;
-    const group = (items, key, values) => {
+    const company = (items) => items.filter((x) => !(x.type === 'received' && x.source === 'transfer'));
+    const inOf = (x) => (x.type === 'received' ? +x.amount : 0);
+    const outOf = (x) => (x.type === 'received' ? 0 : +x.amount);
+    const round = (n) => Math.round(n * 100) / 100;
+    const add = (items, value) => round(items.reduce((sum, x) => sum + value(x), 0));
+    const spent = list.filter((x) => x.type === 'expense');
+    const opening = range.from ? add(company(all.filter((x) => x.txn_date < range.from)), (x) => inOf(x) - outOf(x)) : 0;
+    const groups = (items, key) => {
       const map = new Map();
-      items.forEach((x) => { const k = key(x), v = values(x), sum = map.get(k); map.set(k, sum ? sum.map((n, i) => n + v[i]) : v); });
-      return [...map].map(([k, v]) => [k, ...v]);
+      items.forEach((x) => { const k = key(x); if (!map.has(k)) map.set(k, []); map.get(k).push(x); });
+      return [...map];
     };
+    // Sum every number column for the totals row.
+    const totals = (head, data) => ['TOTAL', ...head.slice(1).map((_, i) => round(data.reduce((sum, r) => sum + r[i + 1], 0)))];
+    const simple = (head, data) => [head, data, totals(head, data)];
+    const running = (items, key) => {
+      let balance = opening;
+      const data = groups(company(items), key).map(([name, g]) => {
+        const moneyIn = add(g, inOf), moneyOut = add(g, outOf);
+        balance = round(balance + moneyIn - moneyOut);
+        return [name, moneyIn, moneyOut, round(moneyIn - moneyOut), balance];
+      });
+      const moneyIn = add(company(items), inOf), moneyOut = add(company(items), outOf);
+      return [['Details', 'Money in (Dr)', 'Money out (Cr)', 'Difference', 'Balance'],
+        [['Opening balance', '', '', '', opening], ...data], ['TOTAL', moneyIn, moneyOut, round(moneyIn - moneyOut), balance]];
+    };
+    const compare = (nowName, beforeName) => {
+      const a = all.filter((x) => within(x, span(nowName))), b = all.filter((x) => within(x, span(beforeName)));
+      const line = (label, pick) => { const x = pick(a), y = pick(b); return [label, x, y, round(x - y), y ? `${((x - y) / Math.abs(y) * 100).toFixed(1)}%` : '—']; };
+      const cats = [...new Set([...a, ...b].filter((x) => x.type === 'expense').map((x) => x.category || 'Other'))];
+      return [['Measure', nowName, beforeName, 'Difference', 'Change'], [
+        line('Money in', (items) => add(company(items), inOf)),
+        line('Money out', (items) => add(company(items), outOf)),
+        line('Net (in less out)', (items) => add(company(items), (x) => inOf(x) - outOf(x))),
+        ...cats.map((c) => line(`Expense: ${c}`, (items) => add(items.filter((x) => x.type === 'expense' && (x.category || 'Other') === c), (x) => +x.amount)))
+      ], null];
+    };
+    let runningExpense = 0;
     const reports = {
-      'Staff summary': () => {
-        const staffRows = group(ledger, who, (x) => [x.type === 'received' ? +x.amount : 0, x.type === 'expense' ? +x.amount : 0, x.type === 'transfer' ? +x.amount : 0]);
-        return [['Person', 'Received', 'Spent', 'Transferred'], staffRows];
+      'Cash statement': () => running(list, what),
+      'Expenses': () => {
+        const head = ['Details', 'Net', 'VAT', 'Gross', 'Running total'];
+        const data = spent.map((x) => { runningExpense = round(runningExpense + +x.amount); return [`${what(x)}${x.invoice_number ? ` · Invoice ${x.invoice_number}` : ''}`, round(x.amount - (x.vat_amount || 0)), +(x.vat_amount || 0), +x.amount, runningExpense]; });
+        const foot = totals(head, data); foot[4] = runningExpense;
+        return [head, data, foot];
       },
-      'Cash statement': () => {
-        let running = 0;
-        return [['Details', 'In (Dr)', 'Out (Cr)', month.value ? 'Running net' : 'Balance'], ledger.map((x) => {
-          const moneyIn = x.type === 'received' ? +x.amount : 0, moneyOut = moneyIn ? 0 : +x.amount;
-          running = Math.round((running + moneyIn - moneyOut) * 100) / 100;
-          return [what(x), moneyIn, moneyOut, running];
-        })];
-      },
-      'By category': () => [['Category', 'AED'], group(spent, (x) => [x.category || 'Other', x.subcategory].filter(Boolean).join(' / '), (x) => [+x.amount]).sort((a, b) => b[1] - a[1])],
-      'Vendor and VAT': () => [['Vendor', 'Gross', 'VAT'], group(spent, (x) => [x.vendor || 'No vendor', x.vendor_trn && `TRN ${x.vendor_trn}`].filter(Boolean).join(' · '), (x) => [+x.amount, +(x.vat_amount || 0)]).sort((a, b) => b[1] - a[1])],
-      'Expense detail': () => [['Details', 'Net', 'VAT', 'Gross'], spent.map((x) => [`${what(x)}${x.invoice_number ? ` · Invoice ${x.invoice_number}` : ''}`, +(x.amount - (x.vat_amount || 0)).toFixed(2), +(x.vat_amount || 0), +x.amount])],
-      'Transfers': () => [['Details', 'AED'], sorted.filter((x) => x.type === 'transfer').map((x) => [`${x.txn_date} · ${who(x)} to ${x.employee_name || 'employee'}`, +x.amount])],
-      'Missing receipts': () => [['Details', 'AED'], spent.filter((x) => !(x.attachments || []).length).map((x) => [what(x), +x.amount])],
-      'Daily totals': () => [['Date', 'In', 'Out'], group(ledger, (x) => x.txn_date, (x) => (x.type === 'received' ? [+x.amount, 0] : [0, +x.amount]))]
+      'Month vs last month': () => compare('This month', 'Last month'),
+      'Year vs last year': () => compare('This year', 'Last year'),
+      'Monthly totals': () => running(list, (x) => x.txn_date.slice(0, 7)),
+      'Daily totals': () => running(list, (x) => x.txn_date),
+      'Staff summary': () => simple(['Person', 'Money in', 'Money out', 'Difference'],
+        groups(list, who).map(([name, g]) => [name, add(g, inOf), add(g, outOf), add(g, (x) => inOf(x) - outOf(x))])),
+      'By category': () => simple(['Category', 'AED'], groups(spent, (x) => [x.category || 'Other', x.subcategory].filter(Boolean).join(' / ')).map(([k, g]) => [k, add(g, (x) => +x.amount)])),
+      'Vendor and VAT': () => simple(['Vendor', 'Gross', 'VAT'], groups(spent, (x) => [x.vendor || 'No vendor', x.vendor_trn && `TRN ${x.vendor_trn}`].filter(Boolean).join(' · ')).map(([k, g]) => [k, add(g, (x) => +x.amount), add(g, (x) => +(x.vat_amount || 0))])),
+      'Transfers': () => simple(['Details', 'AED'], list.filter((x) => x.type === 'transfer').map((x) => [`${x.txn_date} · ${who(x)} to ${x.employee_name || 'employee'}`, +x.amount])),
+      'Missing receipts': () => simple(['Details', 'AED'], spent.filter((x) => !(x.attachments || []).length).map((x) => [what(x), +x.amount]))
     };
-    const picker = el('div', null, null, 'filter-row');
+    const picker = el('div', null, out, 'filter-row');
     const body = el('div', null, out);
-    out.prepend(picker);
     const show = () => {
       [...picker.children].forEach((b) => { b.classList.toggle('chip-active', b.textContent === chosen); b.setAttribute('aria-pressed', b.textContent === chosen); });
-      staffParts.forEach((part) => { part.hidden = chosen !== 'Staff summary'; });
       body.replaceChildren();
-      const [head, data] = reports[chosen]();
-      if (chosen !== 'Staff summary') {
-        if (!data.length) el('p', 'Nothing to show for this period.', body, 'adm-empty');
-        else {
-          const t = table(body, head);
-          data.forEach((r) => row(t, r.map((v) => (typeof v === 'number' ? money(v) : v))));
+      runningExpense = 0;
+      const [head, data, foot] = reports[chosen]();
+      const comparing = chosen.includes(' vs ');
+      el('p', comparing ? 'Uses its own dates, not the period above. The current period is still running.' : `${periodSelect.value}: ${range.from || 'start'} to ${range.to || 'today'}`, body, 'sub');
+      if (!data.length) el('p', 'Nothing to show for this period.', body, 'adm-empty');
+      else {
+        const t = table(body, head);
+        const show2 = (r) => r.map((v) => (typeof v === 'number' ? money(v) : v));
+        data.forEach((r) => row(t, show2(r)));
+        if (foot) row(t, show2(foot)).classList.add('adm-total');
+        // Tap a person to see their entries and receipts.
+        if (chosen === 'Staff summary') {
+          const detail = el('div', null, body);
+          groups(list, who).forEach(([name, g], i) => {
+            const tr = t.tBodies[0].rows[i];
+            tr.tabIndex = 0;
+            tr.setAttribute('role', 'button');
+            tr.setAttribute('aria-label', `View entries for ${name}`);
+            tr.onclick = () => showStaff(detail, name, Object.assign([...g], { uid: g[0].user_id }));
+            tr.onkeydown = (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); tr.click(); } };
+          });
         }
       }
       const button = el('button', `Download ${chosen} (CSV)`, body, 'btn btn-secondary btn-block');
@@ -965,8 +989,8 @@
       button.onclick = () => {
         const cell = (v) => { let text = String(v ?? ''); if (typeof v !== 'number' && /^[=+\-@]/.test(text)) text = `'${text}`; return `"${text.replace(/"/g, '""')}"`; };
         const link = el('a');
-        link.href = URL.createObjectURL(new Blob(['\ufeff' + [head, ...data].map((r) => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv' }));
-        link.download = `wofl-${chosen.toLowerCase().replace(/ /g, '-')}-${month.value || 'all'}.csv`;
+        link.href = URL.createObjectURL(new Blob(['\ufeff' + [head, ...data, ...(foot ? [foot] : [])].map((r) => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv' }));
+        link.download = `wofl-${chosen.toLowerCase().replace(/ /g, '-')}-${comparing ? 'comparison' : `${range.from || 'start'}-${range.to || 'today'}`}.csv`;
         link.click();
       };
     };
@@ -1050,7 +1074,8 @@
       vendorRequestList.textContent = `Could not load vendor requests: ${message}`;
     }
   }
-  month.onchange = load;
+  periodSelect.onchange = () => { fromInput.parentElement.hidden = toInput.parentElement.hidden = periodSelect.value !== 'Custom dates'; render(); };
+  fromInput.onchange = toInput.onchange = () => render();
   requestFilter.addEventListener('change', loadRequests);
   const start = () => { if (!main.classList.contains('hidden')) load(); };
   new MutationObserver(start).observe(main, { attributes: true, attributeFilter: ['class'] });
