@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>WOFL Petty Cash — Admin</title>
+<meta name="robots" content="noindex">
+<link rel="icon" href="./icons/favicon-32.png" sizes="32x32">
+<link rel="stylesheet" href="./style.css">
+<style>
+  body { padding: 0 0 48px; }
+  .adm { max-width: 780px; margin: 0 auto; padding: 18px 16px; }
+  .adm-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
+  .adm-top img { width: 120px; height: auto; }
+  .adm-card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 18px; margin-bottom: 16px; }
+  .adm-card h2 { font-size: 16px; font-weight: 700; margin-bottom: 4px; }
+  .adm-card p.sub { font-size: 13px; color: var(--espresso-soft); line-height: 1.5; margin-bottom: 14px; }
+  .meter { margin: 12px 0 16px; }
+  .meter-head { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 6px; }
+  .meter-track { height: 12px; border-radius: 7px; background: var(--border); overflow: hidden; }
+  .meter-fill { height: 100%; border-radius: 7px; background: var(--pine); }
+  .meter-fill.warn { background: var(--caramel); }
+  .meter-fill.bad { background: var(--clay); }
+  .meter-note { font-size: 12.5px; color: var(--espresso-soft); margin-top: 6px; line-height: 1.45; }
+  table.adm-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  .adm-table th { text-align: left; font-size: 12px; color: var(--espresso-soft); font-weight: 600; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+  .adm-table td { padding: 9px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+  .adm-table td.num, .adm-table th.num { text-align: right; white-space: nowrap; }
+  .adm-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+  .adm-actions .btn { flex: 1 1 220px; }
+  .adm-log { font-size: 12.5px; color: var(--espresso-soft); white-space: pre-line; margin-top: 12px; line-height: 1.5; }
+  .adm-step2 { margin-top: 14px; padding: 14px; border-radius: var(--radius-sm); background: var(--clay-bg); }
+  .adm-step2 label { display: flex; gap: 10px; align-items: flex-start; font-size: 13.5px; margin-bottom: 12px; line-height: 1.45; }
+  .adm-step2 input[type=checkbox] { margin-top: 3px; width: 18px; height: 18px; flex: none; }
+  .adm-msg { font-size: 13.5px; font-weight: 600; margin: 0 0 12px; }
+  .adm-msg.bad { color: var(--clay); }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div class="adm">
+  <div class="adm-top">
+    <img src="./assets/wofl-logo.png" alt="WOFL">
+    <div class="adm-actions" style="flex:0 0 auto">
+      <a class="linkbtn" href="./index.html">&larr; Back to the app</a>
+      <button class="linkbtn hidden" id="admSignOut">Sign out</button>
+    </div>
+  </div>
+
+  <!-- Sign in -->
+  <div class="adm-card hidden" id="admLogin">
+    <h2>Administrator sign-in</h2>
+    <p class="sub">Use the account you promoted to admin (see SETUP-CLOUD.md, step 5).</p>
+    <p id="admLoginMsg" class="adm-msg bad hidden"></p>
+    <form id="admLoginForm">
+      <div class="field"><label for="admEmail">Email</label><input id="admEmail" type="text" inputmode="email" autocomplete="username" autocapitalize="none" required></div>
+      <div class="field"><label for="admPassword">Password</label><input id="admPassword" type="password" autocomplete="current-password" required></div>
+      <button class="btn btn-primary btn-block" type="submit">Sign in</button>
+    </form>
+  </div>
+
+  <div id="admMain" class="hidden">
+    <!-- Meters -->
+    <div class="adm-card">
+      <h2>Free-tier usage</h2>
+      <p class="sub">Live numbers from your project. Receipt photos are the only thing that can fill the free plan.</p>
+      <div class="meter">
+        <div class="meter-head"><strong>Receipt storage</strong><span id="mStorageText">&hellip;</span></div>
+        <div class="meter-track"><div class="meter-fill" id="mStorageFill" style="width:0"></div></div>
+        <p class="meter-note" id="mStorageNote"></p>
+      </div>
+      <div class="meter">
+        <div class="meter-head"><strong>Database</strong><span id="mDbText">&hellip;</span></div>
+        <div class="meter-track"><div class="meter-fill" id="mDbFill" style="width:0"></div></div>
+        <p class="meter-note" id="mDbNote"></p>
+      </div>
+      <p class="meter-note" id="mCounts"></p>
+    </div>
+
+    <!-- Approvals -->
+    <div class="adm-card hidden" id="admApprovals">
+      <h2>Waiting for approval</h2>
+      <p class="sub">These people signed up without the right company code.</p>
+      <table class="adm-table"><tbody id="admApprovalRows"></tbody></table>
+    </div>
+
+    <!-- Archive -->
+    <div class="adm-card">
+      <h2>Free up space: archive old receipts</h2>
+      <p class="sub">Pick a month. The app downloads its receipts into one ZIP file for you to keep (computer, Google Drive, USB). Only after you confirm the ZIP is saved can you remove those photos from the cloud. The entries themselves (amounts, notes, categories) always stay.</p>
+      <table class="adm-table">
+        <thead><tr><th>Month</th><th class="num">Receipts</th><th class="num">Size</th><th></th></tr></thead>
+        <tbody id="admMonthRows"><tr><td colspan="4">Loading&hellip;</td></tr></tbody>
+      </table>
+      <div class="adm-log" id="admArchiveLog"></div>
+      <div class="adm-step2 hidden" id="admStep2">
+        <label><input type="checkbox" id="admSavedConfirm"><span id="admStep2Text"></span></label>
+        <button class="btn btn-danger btn-block" id="admDeleteBtn" disabled>Delete these receipts from the cloud</button>
+      </div>
+    </div>
+
+    <!-- Backups -->
+    <div class="adm-card">
+      <h2>Backups you keep</h2>
+      <p class="sub">The free Supabase plan has no automatic backups. Download these regularly (monthly is a good habit) and keep them somewhere safe.</p>
+      <div class="adm-actions">
+        <button class="btn btn-secondary" id="admCsvBtn">All entries &mdash; CSV for Excel</button>
+        <button class="btn btn-secondary" id="admJsonBtn">Full data &mdash; JSON</button>
+      </div>
+      <div class="adm-log" id="admBackupLog"></div>
+    </div>
+  </div>
+</div>
+
+<script src="./config.js?v=1"></script>
+<script src="./lib/supabase.min.js"></script>
+<script src="./admin.js?v=1"></script>
+<script src="./admin-reports.js?v=1"></script>
+</body>
+</html>
