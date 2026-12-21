@@ -116,27 +116,44 @@
     reqList.textContent = error ? `Could not load approval requests: ${error.message}` : data.length ? '' : 'Nothing waiting.';
     (data || []).forEach((c) => {
       const d = el('div', null, reqList, 'adm-step2');
-      el('strong', `${names.get(c.user_id) || c.user_id}: ${c.new_row.deleted_at ? 'DELETE' : 'EDIT'}`, d);
-      el('p', `Now: ${describe(c.old_row)}`, d);
-      if (!c.new_row.deleted_at) el('p', `Requested: ${describe(c.new_row)}`, d);
+      const requestType = !c.old_row ? 'NEW EXPENSE' : c.new_row.deleted_at ? 'DELETE' : 'EDIT';
+      el('strong', `${names.get(c.user_id) || c.user_id}: ${requestType}`, d);
+      if (c.old_row) el('p', `Current: ${describe(c.old_row)}`, d);
+      el('p', `Requested: ${describe(c.new_row)}`, d);
+      const reasonError = el('p', '', d, 'adm-msg bad hidden');
+      const reasonField = el('div', null, d, 'field');
+      const reasonLabel = el('label', 'Reason if rejecting', reasonField);
+      const reason = el('textarea', null, reasonField);
+      reason.id = `reject-reason-${c.id}`;
+      reasonLabel.htmlFor = reason.id;
+      reason.maxLength = 500;
+      reason.rows = 2;
+      reason.placeholder = 'Required when you reject this request';
       [['Approve', true, 'btn-primary'], ['Reject', false, 'btn-secondary']].forEach(([label, ok, cls]) => {
         el('button', label, d, `btn btn-small ${cls}`).onclick = async (event) => {
           const button = event.currentTarget;
+          if (!ok && !reason.value.trim()) {
+            reason.focus();
+            reasonError.textContent = 'Enter a reason before rejecting this request.';
+            reasonError.classList.remove('hidden');
+            return;
+          }
+          reasonError.classList.add('hidden');
           button.disabled = true;
-          const { error: e } = await sb.rpc('decide_change', { req: c.id, ok });
+          const { error: e } = await sb.rpc('decide_change', { req: c.id, ok, p_reason: reason.value.trim() || null });
           if (e) {
             button.disabled = false;
             reqList.setAttribute('role', 'alert');
             reqList.textContent = `Could not ${ok ? 'approve' : 'reject'} this change: ${e.message}`;
             return;
           }
-          if (ok) {
-            const keep = new Set((c.new_row.deleted_at ? [] : c.new_row.attachments).map((a) => a.id));
-            const gone = c.old_row.attachments.filter((a) => a.path && !keep.has(a.id)).map((a) => a.path);
-            if (gone.length) {
-              const { error: removeError } = await sb.storage.from('receipts').remove(gone);
-              if (removeError) reqList.textContent = `The change was approved, but some old receipt files could not be removed: ${removeError.message}`;
-            }
+          const retained = ok ? (c.new_row.attachments || []) : ((c.old_row && c.old_row.attachments) || []);
+          const replaced = ok ? ((c.old_row && c.old_row.attachments) || []) : (c.new_row.attachments || []);
+          const keep = new Set(retained.map((a) => a.id));
+          const gone = replaced.filter((a) => a.path && !keep.has(a.id)).map((a) => a.path);
+          if (gone.length) {
+            const { error: removeError } = await sb.storage.from('receipts').remove(gone);
+            if (removeError) reqList.textContent = `The request was decided, but some unused receipt files could not be removed: ${removeError.message}`;
           }
           await load();
         };

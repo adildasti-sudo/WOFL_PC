@@ -308,7 +308,7 @@ function subcategoriesForCategory(categoryName) {
 
 function reportCategories(list) {
   const categories = activeCategoryNames();
-  list.filter((transaction) => transaction.type === 'expense' && transaction.category)
+  balanceTransactions(list).filter((transaction) => transaction.type === 'expense' && transaction.category)
     .forEach((transaction) => {
       if (!categories.includes(transaction.category)) categories.push(transaction.category);
     });
@@ -317,7 +317,7 @@ function reportCategories(list) {
 
 function reportSubcategories(categoryName, list) {
   const subcategories = [...subcategoriesForCategory(categoryName)];
-  list.filter((transaction) => transaction.type === 'expense' && transaction.category === categoryName && transaction.subcategory)
+  balanceTransactions(list).filter((transaction) => transaction.type === 'expense' && transaction.category === categoryName && transaction.subcategory)
     .forEach((transaction) => {
       if (!subcategories.includes(transaction.subcategory)) subcategories.push(transaction.subcategory);
     });
@@ -583,9 +583,16 @@ function entryTitle(t) {
   return '';
 }
 
+function balanceTransactions(transactions) {
+  return transactions.flatMap((entry) => {
+    if (entry.approvalIsNew && ['pending', 'rejected'].includes(entry.approvalStatus)) return [];
+    return [entry.approvalStatus === 'pending' && entry.approvalSnapshot ? entry.approvalSnapshot : entry];
+  });
+}
+
 function computeTotals(transactions) {
   let received = 0, expenses = 0, transferred = 0;
-  transactions.forEach((t) => {
+  balanceTransactions(transactions).forEach((t) => {
     if (t.type === 'received') received += t.amount;
     else if (t.type === 'expense') expenses += t.amount;
     else if (t.type === 'transfer') transferred += t.amount;
@@ -594,11 +601,11 @@ function computeTotals(transactions) {
 }
 
 function sumByCategory(list, category) {
-  return list.filter((t) => t.type === 'expense' && t.category === category).reduce((s, t) => s + t.amount, 0);
+  return balanceTransactions(list).filter((t) => t.type === 'expense' && t.category === category).reduce((s, t) => s + t.amount, 0);
 }
 
 function sumBySubcategory(list, category, subcategory) {
-  return list.filter((t) => t.type === 'expense' && t.category === category && t.subcategory === subcategory).reduce((s, t) => s + t.amount, 0);
+  return balanceTransactions(list).filter((t) => t.type === 'expense' && t.category === category && t.subcategory === subcategory).reduce((s, t) => s + t.amount, 0);
 }
 
 function sortTransactionsDesc(list) {
@@ -1144,6 +1151,15 @@ function buildEntryCard(t, opts) {
   meta.textContent = metaText + (attachmentCount ? ` \u00b7 ${attachmentCount} bill${attachmentCount === 1 ? '' : 's'} attached` : '');
   if (!metaText) meta.classList.add('hidden');
   body.append(title, meta);
+  if (t.approvalStatus) {
+    const status = document.createElement('p');
+    status.className = `entry-approval-status entry-approval-${t.approvalStatus}`;
+    if (t.approvalStatus === 'pending') status.textContent = t.approvalAction === 'delete' ? 'Deletion waiting for approval'
+      : t.approvalIsNew ? 'Waiting for admin approval' : 'Change waiting for approval';
+    else if (t.approvalStatus === 'rejected') status.textContent = `Rejected${t.approvalReason ? `: ${t.approvalReason}` : ''}`;
+    else status.textContent = 'Approved';
+    body.appendChild(status);
+  }
 
   const amount = document.createElement('p');
   amount.className = 'entry-amount';
@@ -1753,6 +1769,12 @@ async function handleTxnSubmit(e) {
     const existing = state.transactions.find((t) => t.id === state.editingTxnId);
     record.createdAt = existing ? existing.createdAt : record.createdAt;
     record.uid = (existing && existing.uid) || Cloud.newUid();
+    if (Cloud.enabled && !Cloud.getStatus().isAdmin) {
+      record.approvalStatus = 'pending';
+      record.approvalIsNew = !!(existing && existing.approvalIsNew);
+      if (existing && existing.approvalSnapshot) record.approvalSnapshot = existing.approvalSnapshot;
+      else if (existing) record.approvalSnapshot = { ...existing };
+    }
     // Receipts the user removed from an already-uploaded entry must also leave the cloud.
     const removedPaths = ((existing && existing.attachments) || [])
       .filter((a) => a.path && !record.attachments.some((b) => b.id === a.id)).map((a) => a.path);
@@ -1763,6 +1785,10 @@ async function handleTxnSubmit(e) {
     showToast('Entry updated');
   } else {
     record.uid = Cloud.newUid();
+    if (type === 'expense' && Cloud.enabled && !Cloud.getStatus().isAdmin) {
+      record.approvalStatus = 'pending';
+      record.approvalIsNew = true;
+    }
     const newId = await dbPut('transactions', record);
     record.id = newId;
     state.transactions.push(record);

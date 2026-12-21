@@ -4,7 +4,7 @@ The app deployment and the database changes are separate. Merging the pull reque
 
 ## For your existing Supabase project
 
-Your current schema and approvals scripts are already installed, so apply only the new hardening migration:
+Your current schema and approvals scripts are already installed. Apply the migration before deploying the matching app changes, because it adds approval for new staff expenses and rejection reasons:
 
 1. **Save a backup first.** In the app, open **Admin → Settings** and download **Full data — JSON**. Receipt photos are separate: archive each needed month and save the ZIP somewhere safe. The JSON file does not contain those photos.
 2. Open [Supabase](https://supabase.com/dashboard), select the WOFL project, then open **SQL Editor**.
@@ -31,11 +31,30 @@ Your current schema and approvals scripts are already installed, so apply only t
 
    select count(*) as recorded_changes
    from public.transaction_audit;
+
+   select column_name, is_nullable
+   from information_schema.columns
+   where table_schema = 'public'
+     and table_name = 'change_requests'
+     and column_name in ('old_row', 'decided_by', 'decision_reason')
+   order by column_name;
+
+   select pg_get_function_identity_arguments(p.oid) as function_arguments
+   from pg_proc p
+   join pg_namespace n on n.oid = p.pronamespace
+   where n.nspname = 'public' and p.proname = 'decide_change';
+
+   select pg_get_triggerdef(t.oid) as trigger_definition
+   from pg_trigger t
+   join pg_class c on c.oid = t.tgrelid
+   join pg_namespace n on n.oid = c.relnamespace
+   where n.nspname = 'public' and c.relname = 'transactions'
+     and t.tgname = 'guard_transactions';
    ```
 
-   `manual_approval_only` should be `true` when the example invite code was still installed. The two policy queries should return no rows. The audit count can be zero until a transaction is created or changed.
+   `manual_approval_only` should be `true` when the example invite code was still installed. The two policy queries should return no rows. The audit count can be zero until a transaction is created or changed. `old_row` should say `YES` under `is_nullable`; the function arguments should include `p_reason text`; and the trigger definition should include both `INSERT` and `UPDATE`.
 6. Merge the pull request to `main`. GitHub Actions publishes the web app; check the **Actions** tab for the Pages deployment result.
-7. Test with a non-production account: sign in as an admin, approve a test account from **Admin → Approvals**, create and sync a receipt, then verify the receipt opens. Do not test by editing production financial records.
+7. Test with a non-production staff account and admin account. Create and sync a small expense as staff; it should show **Waiting for admin approval** and must not reduce the balance. As admin, reject it with a reason; the staff entry should show that reason. Submit another test expense and approve it; only then should it reduce the balance. Also create and sync a receipt, then verify the receipt opens. Do not test by editing production financial records.
 
 The migration leaves a custom invite code unchanged. If you had set the code to a different value and want manual approval for every new account, open **SQL Editor** and run:
 
@@ -69,8 +88,9 @@ Confirm the returned row shows `approved = true` and `is_admin = true`, then sig
 
 - Removes the published example sign-up code, if it is still the active code.
 - Stops clients from overwriting uploaded receipt files.
-- Requires approval for staff edits to transaction identity fields.
+- Requires admin approval for staff expenses and changes to existing transaction details.
+- Requires admins to enter a reason when rejecting a request; the decision and reason are saved.
 - Removes database policies that allowed hard deletion of transactions or employees.
 - Records transaction inserts, edits, and deletes in an admin-readable audit table.
 
-It does not create reimbursement, linked-transfer, month-close, or new-expense approval workflows. Those are separate app/database work and are not enabled by running this migration.
+This migration does not create reimbursement, linked-transfer, or month-close workflows. Those remain separate work.

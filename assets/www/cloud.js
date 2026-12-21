@@ -41,7 +41,6 @@
     migration: null
   };
   const listeners = [];
-  let heldNotice = ''; // show the approval pop-up once, not once per entry
   function emit() { listeners.forEach((fn) => { try { fn(status); } catch (_) { /* UI errors must not break sync */ } }); }
   function setStatus(patch) { Object.assign(status, patch); emit(); }
 
@@ -469,7 +468,9 @@
       if (item.deleted) {
         const { error } = await client().from('transactions').update({ deleted_at: new Date().toISOString(), attachments: [] }).eq('user_id', userId).eq('uid', item.uid);
         if (error) throw error;
-        await removeFiles(item.paths);
+        const { data: held, error: heldError } = await client().from('change_requests').select('id').eq('user_id', userId).eq('uid', item.uid).eq('status', 'pending');
+        if (heldError) throw heldError;
+        if (!held.length) await removeFiles(item.paths);
       }
       return;
     }
@@ -528,9 +529,18 @@
     // 3) the row itself
     const { error } = await client().from('transactions').upsert(txnRow(rec, userId), { onConflict: 'user_id,uid' });
     if (error) throw error;
-    const held = await client().from('change_requests').select('id').eq('user_id', userId).eq('uid', rec.uid).eq('status', 'pending');
-    if (held.data && held.data.length && !heldNotice) window.alert(heldNotice = 'Your change was sent to the admin for approval. The entry stays as it was until then.');
-    await removeFiles(item.paths);
+    const { data: held, error: heldError } = await client().from('change_requests').select('id').eq('user_id', userId).eq('uid', rec.uid).eq('status', 'pending');
+    if (heldError) throw heldError;
+    if (!held.length) {
+      if (rec.approvalStatus === 'pending') {
+        delete rec.approvalStatus;
+        delete rec.approvalIsNew;
+        delete rec.approvalSnapshot;
+        delete rec.approvalReason;
+        await host.dbPut('transactions', rec);
+      }
+      await removeFiles(item.paths);
+    }
   }
 
   async function processEmp(item, userId) {
@@ -591,6 +601,32 @@
   function stripEmpty(o) {
     Object.keys(o).forEach((k) => { if (o[k] === null || o[k] === undefined) delete o[k]; });
     return o;
+  }
+
+  function localTxnFromRow(row, local, empByUid) {
+    const localAtt = new Map(((local && local.attachments) || []).map((a) => [a.id, a]));
+    const attachments = (row.attachments || []).map((a) => {
+      const saved = localAtt.get(a.id);
+      return saved && saved.dataUrl && !saved.path ? saved : a;
+    });
+    return stripEmpty({
+      id: local && local.id, uid: row.uid, type: row.type, amount: Number(row.amount), date: row.txn_date, notes: row.notes,
+      category: row.category, subcategory: row.subcategory,
+      employeeId: row.employee_uid ? empByUid.get(row.employee_uid) : null, employeeUid: row.employee_uid, employeeName: row.employee_name,
+      source: row.source, sourceEmployeeId: row.source_employee_uid ? empByUid.get(row.source_employee_uid) : null,
+      sourceEmployeeUid: row.source_employee_uid, sourceEmployeeName: row.source_employee_name,
+      recordedBy: row.recorded_by, createdAt: row.created_at, deletedAt: row.deleted_at, attachments
+    });
+  }
+
+  function localMatchesRow(local, row, empByUid) {
+    if (!local || !row) return false;
+    const mapped = localTxnFromRow(row, local, empByUid);
+    const fields = ['uid', 'type', 'amount', 'date', 'notes', 'category', 'subcategory', 'employeeUid', 'employeeName',
+      'source', 'sourceEmployeeUid', 'sourceEmployeeName', 'recordedBy', 'deletedAt'];
+    if (!fields.every((field) => (local[field] || null) === (mapped[field] || null))) return false;
+    const ids = (items) => (items || []).map((item) => item.id).sort().join(',');
+    return ids(local.attachments) === ids(mapped.attachments);
   }
 
   // Staff phones follow the team and categories that the admin published.
@@ -671,26 +707,63 @@
         const local = await host.dbGetByUid('transactions', r.uid);
         if (!pending.has(`txn:${r.uid}`)) {
           if (r.deleted_at) { if (local) await host.dbDelete('transactions', local.id); }
-          else {
-            const localAtt = new Map(((local && local.attachments) || []).map((a) => [a.id, a]));
-            const attachments = (r.attachments || []).map((a) => {
-              const l = localAtt.get(a.id);
-              return l && l.dataUrl && !l.path ? l : a;
-            });
-            await host.dbPut('transactions', stripEmpty({
-              id: local && local.id, uid: r.uid, type: r.type, amount: Number(r.amount), date: r.txn_date, notes: r.notes,
-              category: r.category, subcategory: r.subcategory,
-              employeeId: r.employee_uid ? empByUid.get(r.employee_uid) : null, employeeUid: r.employee_uid, employeeName: r.employee_name,
-              source: r.source, sourceEmployeeId: r.source_employee_uid ? empByUid.get(r.source_employee_uid) : null,
-              sourceEmployeeUid: r.source_employee_uid, sourceEmployeeName: r.source_employee_name,
-              recordedBy: r.recorded_by, createdAt: r.created_at, attachments
-            }));
-          }
+          else await host.dbPut('transactions', localTxnFromRow(r, local, empByUid));
           touched = true;
         }
         cursors.transactions = r.updated_at;
       }
       if (data.length < PAGE_SIZE) break;
+    }
+
+    // Keep approval state on the local entry so staff can see decisions even
+    // when the transaction itself did not change (for example, a rejection).
+    const latestRequests = new Map();
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await client().from('change_requests')
+        .select('id,uid,status,decision_reason,old_row,new_row,created_at')
+        .eq('user_id', userId).order('id', { ascending: false }).range(from, from + 999);
+      if (error) throw error;
+      for (const request of data) {
+        if (!latestRequests.has(request.uid)) latestRequests.set(request.uid, request);
+      }
+      if (data.length < 1000) break;
+    }
+    for (const request of latestRequests.values()) {
+      if (pending.has(`txn:${request.uid}`)) continue;
+      const local = await host.dbGetByUid('transactions', request.uid);
+      if (request.status === 'approved' && request.new_row.deleted_at) {
+        if (local) await host.dbDelete('transactions', local.id);
+        continue;
+      }
+      const pendingDelete = request.status === 'pending' && request.new_row.deleted_at && request.old_row;
+      let source = pendingDelete || (request.status === 'rejected' && request.old_row) ? request.old_row : request.new_row;
+      let applySource = !local;
+      if (local && request.status === 'pending' && request.old_row && localMatchesRow(local, request.old_row, empByUid)) applySource = true;
+      if (local && request.status === 'approved' && request.old_row && localMatchesRow(local, request.old_row, empByUid)) applySource = true;
+      if (local && request.status === 'rejected' && request.new_row && localMatchesRow(local, request.new_row, empByUid) && request.old_row) {
+        source = request.old_row;
+        applySource = true;
+      }
+      if (!source) continue;
+      const record = applySource ? localTxnFromRow(source, local, empByUid) : { ...local };
+      record.approvalStatus = request.status;
+      record.approvalIsNew = !request.old_row;
+      if (pendingDelete) record.approvalAction = 'delete';
+      else delete record.approvalAction;
+      if (request.decision_reason) record.approvalReason = request.decision_reason;
+      else delete record.approvalReason;
+      if (request.status === 'pending' && request.old_row) {
+        record.approvalSnapshot = localTxnFromRow(request.old_row, local, empByUid);
+      } else delete record.approvalSnapshot;
+      if (local && local.id) record.id = local.id;
+      const metadataChanged = !local || local.approvalStatus !== record.approvalStatus ||
+        local.approvalIsNew !== record.approvalIsNew || local.approvalAction !== record.approvalAction ||
+        local.approvalReason !== record.approvalReason ||
+        (request.status === 'pending' && request.old_row && !localMatchesRow(local.approvalSnapshot, request.old_row, empByUid));
+      const contentChanged = applySource && !localMatchesRow(local, source, empByUid);
+      if (!metadataChanged && !contentChanged) continue;
+      await host.dbPut('transactions', record);
+      touched = true;
     }
 
     await putMeta(cursors);

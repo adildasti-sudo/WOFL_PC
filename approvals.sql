@@ -1,8 +1,12 @@
 -- Run once in Supabase SQL Editor. Staff edits/deletes wait for admin approval.
 create table if not exists public.change_requests(
  id bigint generated always as identity primary key,
- user_id uuid not null, uid uuid not null, old_row jsonb not null, new_row jsonb not null,
- status text not null default 'pending', created_at timestamptz not null default now(), decided_at timestamptz);
+ user_id uuid not null, uid uuid not null, old_row jsonb, new_row jsonb not null,
+ status text not null default 'pending', created_at timestamptz not null default now(),
+ decided_at timestamptz, decided_by uuid, decision_reason text);
+alter table public.change_requests alter column old_row drop not null;
+alter table public.change_requests add column if not exists decided_by uuid;
+alter table public.change_requests add column if not exists decision_reason text;
 create unique index if not exists cr_one on public.change_requests(user_id,uid) where status='pending';
 alter table public.change_requests enable row level security;
 drop policy if exists cr_read on public.change_requests;
@@ -11,6 +15,16 @@ create policy cr_read on public.change_requests for select to authenticated usin
 create or replace function public.guard_txn() returns trigger language plpgsql security definer set search_path=public as $$
 begin
  if auth.uid() is null or public.is_admin() then return new; end if;
+ if tg_op = 'INSERT' then
+  if new.type = 'expense' then
+   insert into public.change_requests(user_id,uid,old_row,new_row)
+   values(new.user_id,new.uid,null,to_jsonb(new))
+   on conflict(user_id,uid) where status='pending'
+   do update set new_row=excluded.new_row, created_at=now();
+   return null;
+  end if;
+  return new;
+ end if;
  if (new.type,new.amount,new.txn_date,new.notes,new.category,new.subcategory,new.employee_uid,new.employee_name,new.source,new.source_employee_uid,new.source_employee_name,new.recorded_by,new.deleted_at is null)
     is not distinct from
     (old.type,old.amount,old.txn_date,old.notes,old.category,old.subcategory,old.employee_uid,old.employee_name,old.source,old.source_employee_uid,old.source_employee_name,old.recorded_by,old.deleted_at is null)
@@ -22,25 +36,33 @@ begin
  return old; -- keep the approved version; the phone downloads it again
 end $$;
 drop trigger if exists guard_transactions on public.transactions;
-create trigger guard_transactions before update on public.transactions for each row execute function public.guard_txn();
+create trigger guard_transactions before insert or update on public.transactions for each row execute function public.guard_txn();
 
-create or replace function public.decide_change(req bigint, ok boolean) returns void language plpgsql security definer set search_path=public as $$
+drop function if exists public.decide_change(bigint,boolean);
+create or replace function public.decide_change(req bigint, ok boolean, p_reason text default null)
+returns void language plpgsql security definer set search_path=public as $$
 declare c change_requests; n transactions;
 begin
  if not public.is_admin() then raise exception 'admin only'; end if;
+ if not ok and nullif(btrim(p_reason),'') is null then raise exception 'rejection reason required'; end if;
  select * into c from change_requests where id=req and status='pending' for update;
  if not found then raise exception 'already decided'; end if;
  if ok then
   n:=jsonb_populate_record(null::transactions,c.new_row);
-  update transactions set type=n.type,amount=n.amount,txn_date=n.txn_date,notes=n.notes,category=n.category,subcategory=n.subcategory,
-   employee_uid=n.employee_uid,employee_name=n.employee_name,source=n.source,source_employee_uid=n.source_employee_uid,
-   source_employee_name=n.source_employee_name,attachments=n.attachments,deleted_at=n.deleted_at
-  where user_id=c.user_id and uid=c.uid;
+  if c.old_row is null then
+   insert into public.transactions select n.*;
+  else
+   update public.transactions set type=n.type,amount=n.amount,txn_date=n.txn_date,notes=n.notes,category=n.category,subcategory=n.subcategory,
+    employee_uid=n.employee_uid,employee_name=n.employee_name,source=n.source,source_employee_uid=n.source_employee_uid,
+    source_employee_name=n.source_employee_name,recorded_by=n.recorded_by,attachments=n.attachments,deleted_at=n.deleted_at
+   where user_id=c.user_id and uid=c.uid;
+  end if;
  end if;
- update change_requests set status=case when ok then 'approved' else 'rejected' end, decided_at=now() where id=req;
+ update public.change_requests set status=case when ok then 'approved' else 'rejected' end,
+  decided_at=now(),decided_by=auth.uid(),decision_reason=nullif(btrim(p_reason),'') where id=req;
 end $$;
-revoke all on function public.decide_change(bigint,boolean) from public,anon;
-grant execute on function public.decide_change(bigint,boolean) to authenticated;
+revoke all on function public.decide_change(bigint,boolean,text) from public,anon;
+grant execute on function public.decide_change(bigint,boolean,text) to authenticated;
 
 -- staff can't remove a receipt photo while an entry still uses it
 drop policy if exists receipts_delete on storage.objects;
