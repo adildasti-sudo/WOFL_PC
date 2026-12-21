@@ -1,0 +1,24 @@
+name: Build APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install -y aapt apksigner zipalign dalvik-exchange android-sdk-platform-23
+      - run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > wofl.keystore
+          printf '%s' "$KEYSTORE_PASSWORD" > keystore-password.txt
+          bash build.sh
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      - uses: actions/upload-artifact@v6
+        with:
+          name: WOFL-Petty-Cash-APK
+          path: WOFL-Petty-Cash.apk

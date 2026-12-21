@@ -1,0 +1,25 @@
+{
+  "name": "WOFL Petty Cash Tracking",
+  "short_name": "Petty Cash",
+  "description": "Offline petty cash tracker for WOFL Bakery & Restaurant — cash received, expenses, transfers, and running balance.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F7F2EC",
+  "theme_color": "#3B2A20",
+  "icons": [
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

@@ -1,0 +1,553 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<title>WOFL Petty Cash Tracking</title>
+<meta name="description" content="Offline petty cash tracker for WOFL Bakery &amp; Restaurant.">
+<meta name="theme-color" content="#3B2A20">
+<link rel="manifest" href="./manifest.json">
+<link rel="icon" href="./icons/favicon-32.png" sizes="32x32">
+<link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Petty Cash">
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+
+<!-- ============ FIRST-TIME SETUP ============ -->
+<section id="setupScreen" class="setup hidden">
+  <div class="setup-card">
+    <img src="./assets/wofl-logo.png" alt="WOFL" class="setup-mark setup-logo">
+    <h1 class="setup-title">WOFL Petty Cash Tracking</h1>
+    <p class="setup-sub">Set up your details once. They'll be recorded on every entry and printed on every export.</p>
+
+    <form id="setupForm">
+      <div class="field">
+        <label for="setupName">Your name</label>
+        <input id="setupName" name="fullName" type="text" autocomplete="name" required placeholder="e.g. Adil Farooq">
+      </div>
+      <div class="field">
+        <label for="setupDesignation">Designation</label>
+        <input id="setupDesignation" name="designation" type="text" autocomplete="organization-title" required placeholder="e.g. Finance Manager">
+      </div>
+      <div class="field">
+        <label for="setupBranch">Branch / outlet</label>
+        <input id="setupBranch" name="branch" type="text" required placeholder="e.g. Dubai Hills Mall" list="branchSuggestions">
+        <datalist id="branchSuggestions">
+          <option value="Dubai Hills Mall">
+          <option value="Mudon">
+          <option value="Expo City">
+          <option value="Central Kitchen">
+        </datalist>
+      </div>
+      <div class="field">
+        <label for="setupContact">Contact number <span class="optional">(optional)</span></label>
+        <input id="setupContact" name="contact" type="tel" autocomplete="tel" placeholder="e.g. 05X XXX XXXX">
+      </div>
+      <button type="submit" class="btn btn-primary btn-block">Start tracking</button>
+    </form>
+  </div>
+</section>
+
+<!-- ============ SIGN IN (cloud backup) ============ -->
+<section id="authScreen" class="setup hidden">
+  <div class="setup-card">
+    <img src="./assets/wofl-logo.png" alt="WOFL" class="setup-mark setup-logo">
+    <h1 class="setup-title" id="authTitle">Sign in</h1>
+    <p class="setup-sub">Sign in once so your entries and receipts are backed up and available on any phone. After this, the app works offline as before.</p>
+    <form id="authForm" novalidate>
+      <div class="field">
+        <label for="authEmail">Email</label>
+        <input id="authEmail" type="text" inputmode="email" autocomplete="username" autocapitalize="none" spellcheck="false" required placeholder="you@example.com">
+      </div>
+      <div class="field">
+        <label for="authPassword">Password</label>
+        <input id="authPassword" type="password" autocomplete="current-password" minlength="6" required>
+      </div>
+      <div class="field hidden" id="authCodeField">
+        <label for="authCode">Company sign-up code</label>
+        <input id="authCode" type="text" autocomplete="off" autocapitalize="none" placeholder="Ask your manager">
+        <p class="field-hint">Your manager gives you this code. It approves your account automatically.</p>
+      </div>
+      <p id="authMessage" class="auth-message hidden"></p>
+      <button type="submit" class="btn btn-primary btn-block" id="btnAuthSubmit">Sign in</button>
+      <div id="authSignupToggleWrap" class="auth-links">
+        <button type="button" class="linkbtn" id="btnAuthToggle">New here? Create an account</button>
+      </div>
+      <div class="auth-links">
+        <button type="button" class="linkbtn hidden" id="btnAuthOffline">Offline right now &mdash; continue without signing in</button>
+      </div>
+    </form>
+  </div>
+</section>
+
+<!-- ============ MAIN APP ============ -->
+<div id="mainApp" class="app hidden">
+
+  <header class="topbar">
+    <div class="topbar-brand">
+      <img src="./assets/wofl-logo.png" alt="WOFL" class="topbar-mark">
+      <span>WOFL Petty Cash</span>
+    </div>
+    <button id="btnProfile" class="iconbtn" aria-label="Profile and settings">
+      <span id="profileInitials">A</span>
+    </button>
+  </header>
+
+  <div id="syncBanner" class="sync-banner hidden" role="status">
+    <span id="syncBannerText"></span>
+    <button type="button" class="linkbtn hidden" id="btnBannerSignIn">Sign in</button>
+  </div>
+
+  <main id="viewport">
+
+    <!-- ---------- DASHBOARD ---------- -->
+    <section id="view-dashboard" class="view">
+      <div class="hero">
+        <div class="hero-texture" aria-hidden="true"></div>
+        <div class="hero-content">
+          <p class="hero-label">Cash in hand</p>
+          <p class="hero-amount" id="heroBalance">AED 0.00</p>
+          <p class="hero-meta" id="heroMeta">No entries yet</p>
+        </div>
+      </div>
+
+      <div class="stat-row">
+        <div class="stat-chip stat-received">
+          <p class="stat-label">Received</p>
+          <p class="stat-value" id="statReceived">AED 0.00</p>
+        </div>
+        <div class="stat-chip stat-expense">
+          <p class="stat-label">Expenses</p>
+          <p class="stat-value" id="statExpenses">AED 0.00</p>
+        </div>
+        <div class="stat-chip stat-transfer">
+          <p class="stat-label">Transferred</p>
+          <p class="stat-value" id="statTransferred">AED 0.00</p>
+        </div>
+      </div>
+
+      <div class="section-head">
+        <h2>Recent activity</h2>
+        <button class="linkbtn" data-nav="history">View all</button>
+      </div>
+      <div id="recentList" class="entry-list"></div>
+      <div id="dashboardEmpty" class="empty-state hidden">
+        <p>Nothing recorded yet.</p>
+        <p class="empty-sub">Tap the + button to log cash received, an expense, or a transfer.</p>
+      </div>
+    </section>
+
+    <!-- ---------- HISTORY ---------- -->
+    <section id="view-history" class="view hidden">
+      <h2 class="view-title">All entries</h2>
+
+      <div class="filter-row" id="typeFilters">
+        <button class="chip chip-active" data-type="all">All</button>
+        <button class="chip" data-type="received">Received</button>
+        <button class="chip" data-type="expense">Expense</button>
+        <button class="chip" data-type="transfer">Transfer</button>
+      </div>
+
+      <div class="filter-row filter-row-dates">
+        <div class="field field-inline">
+          <label for="historyFrom">From</label>
+          <input type="date" id="historyFrom">
+        </div>
+        <div class="field field-inline">
+          <label for="historyTo">To</label>
+          <input type="date" id="historyTo">
+        </div>
+        <button class="linkbtn" id="btnClearHistoryFilter">Clear</button>
+      </div>
+
+      <div id="historyList" class="entry-list"></div>
+      <div id="historyEmpty" class="empty-state hidden">
+        <p>No entries match this filter.</p>
+      </div>
+    </section>
+
+    <!-- ---------- EMPLOYEES ---------- -->
+    <section id="view-employees" class="view hidden">
+      <div class="section-head">
+        <h2 class="view-title">Team</h2>
+        <button class="btn btn-small btn-primary" id="btnAddEmployee">+ Add</button>
+      </div>
+      <p class="view-sub">Employees you can transfer petty cash to.</p>
+
+      <div id="employeeList" class="employee-list"></div>
+      <div id="employeesEmpty" class="empty-state hidden">
+        <p>No employees added yet.</p>
+        <p class="empty-sub">Add an employee to start transferring petty cash to them.</p>
+      </div>
+    </section>
+
+    <!-- ---------- REPORTS ---------- -->
+    <section id="view-reports" class="view hidden">
+      <h2 class="view-title">Reports</h2>
+
+      <div class="filter-row" id="reportRangeChips">
+        <button class="chip chip-active" data-range="all">All time</button>
+        <button class="chip" data-range="month">This month</button>
+        <button class="chip" data-range="lastmonth">Last month</button>
+        <button class="chip" data-range="custom">Custom</button>
+      </div>
+
+      <div class="filter-row filter-row-dates hidden" id="reportCustomDates">
+        <div class="field field-inline">
+          <label for="reportFrom">From</label>
+          <input type="date" id="reportFrom">
+        </div>
+        <div class="field field-inline">
+          <label for="reportTo">To</label>
+          <input type="date" id="reportTo">
+        </div>
+      </div>
+
+      <div class="report-preview">
+        <div class="report-preview-row">
+          <span>Cash received</span>
+          <strong id="rpReceived">AED 0.00</strong>
+        </div>
+        <div class="report-preview-row">
+          <span>Total expenses</span>
+          <strong id="rpExpenses">AED 0.00</strong>
+        </div>
+        <div class="report-preview-row">
+          <span>Transferred out</span>
+          <strong id="rpTransferred">AED 0.00</strong>
+        </div>
+        <div class="report-preview-row report-preview-total">
+          <span>Net balance</span>
+          <strong id="rpBalance">AED 0.00</strong>
+        </div>
+        <p class="report-preview-count" id="rpCount">0 entries in this period</p>
+      </div>
+
+      <div class="export-actions">
+        <button class="btn btn-primary btn-block" id="btnExportExcel">Export as Excel</button>
+        <button class="btn btn-secondary btn-block" id="btnExportPdf">Export as PDF</button>
+        <button class="btn btn-secondary btn-block" id="btnExportImage">Export as JPEG</button>
+      </div>
+      <p class="export-note">Every export is WOFL-branded. Image receipts are shown in the Excel and report exports; uploaded PDFs are included as attachments in the PDF report.</p>
+    </section>
+
+    <!-- ---------- PROFILE ---------- -->
+    <section id="view-profile" class="view hidden">
+      <h2 class="view-title">Your details</h2>
+      <form id="profileForm">
+        <div class="field">
+          <label for="profileName">Your name</label>
+          <input id="profileName" name="fullName" type="text" required>
+        </div>
+        <div class="field">
+          <label for="profileDesignation">Designation</label>
+          <input id="profileDesignation" name="designation" type="text" required>
+        </div>
+        <div class="field">
+          <label for="profileBranch">Branch / outlet</label>
+          <input id="profileBranch" name="branch" type="text" required list="branchSuggestions">
+        </div>
+        <div class="field">
+          <label for="profileContact">Contact number <span class="optional">(optional)</span></label>
+          <input id="profileContact" name="contact" type="tel">
+        </div>
+        <button type="submit" class="btn btn-primary btn-block">Save details</button>
+      </form>
+
+      <div class="category-zone">
+        <div class="section-head">
+          <div>
+            <h3>Expense categories</h3>
+            <p>Add, rename, or remove the categories and subcategories used for new expense entries.</p>
+          </div>
+          <button type="button" class="btn btn-secondary btn-small" id="btnAddCategory">Add category</button>
+        </div>
+        <div id="categoryList" class="category-list"></div>
+      </div>
+
+      <div class="cloud-zone hidden" id="cloudZone">
+        <h3>Cloud backup</h3>
+        <p class="cloud-line"><span id="cloudDot" class="cloud-dot"></span><strong id="cloudStatusLine">Ready</strong></p>
+        <p class="cloud-detail" id="cloudStatusDetail"></p>
+        <p class="cloud-help">Entries save on this phone first and upload when there is signal. Receipt photos are shrunk, uploaded, and then removed from this phone to keep it light &mdash; they open from the cloud when you tap an entry.</p>
+        <button type="button" class="btn btn-secondary btn-block" id="btnSyncNow">Sync now</button>
+        <button type="button" class="btn btn-secondary btn-block hidden" id="btnSignInCloud">Sign in</button>
+        <button type="button" class="btn btn-secondary btn-block hidden" id="btnAdminLink">Admin dashboard</button>
+        <button type="button" class="btn btn-ghost btn-block" id="btnSignOut">Sign out</button>
+      </div>
+
+      <div class="backup-zone">
+        <h3>Backup &amp; restore</h3>
+        <p>Download a complete copy of your saved details, team, entries, and every original bill or receipt. Restore it on this or another device whenever needed.</p>
+        <button type="button" class="btn btn-secondary btn-block" id="btnBackupData">Download complete backup</button>
+        <button type="button" class="btn btn-secondary btn-block" id="btnRestoreData">Restore from backup</button>
+        <input id="restoreBackupFile" type="file" accept="application/json,.json" hidden>
+        <p class="backup-note">Restoring replaces all data currently saved on this device.</p>
+      </div>
+
+      <div class="danger-zone">
+        <h3>Reset app</h3>
+        <p>Permanently deletes every entry, employee, and your saved details from this device. This cannot be undone.</p>
+        <button class="btn btn-danger btn-block" id="btnResetAll">Erase all data</button>
+      </div>
+
+      <p class="app-version">WOFL Petty Cash Tracking · stored only on this device</p>
+    </section>
+
+  </main>
+
+  <nav class="bottomnav">
+    <button class="navitem navitem-active" data-nav="dashboard" aria-label="Home">
+      <svg viewBox="0 0 24 24" width="22" height="22"><path d="M4 11.5 12 4l8 7.5V20a1 1 0 0 1-1 1h-4.5v-6h-5v6H5a1 1 0 0 1-1-1Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+      <span>Home</span>
+    </button>
+    <button class="navitem" data-nav="history" aria-label="History">
+      <svg viewBox="0 0 24 24" width="22" height="22"><path d="M4 12a8 8 0 1 0 2.6-5.9M4 4v4h4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 8v4.5l3 2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span>History</span>
+    </button>
+    <button class="navitem" data-nav="employees" aria-label="Team">
+      <svg viewBox="0 0 24 24" width="22" height="22"><circle cx="9" cy="8" r="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3.5 19c0-3 2.5-5 5.5-5s5.5 2 5.5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="17" cy="8.5" r="2.3" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M15.5 13.3c2.4.2 4 1.9 4.2 4.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+      <span>Team</span>
+    </button>
+    <button class="navitem" data-nav="reports" aria-label="Reports">
+      <svg viewBox="0 0 24 24" width="22" height="22"><path d="M6 3.5h9L19 8v12.5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M8.5 12.5h7M8.5 16h4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      <span>Reports</span>
+    </button>
+  </nav>
+
+  <button id="fabAdd" class="fab" aria-label="Add entry">
+    <svg viewBox="0 0 24 24" width="26" height="26"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+  </button>
+</div>
+
+<!-- ============ TRANSACTION MODAL ============ -->
+<div id="modalOverlay" class="overlay hidden"></div>
+
+<div id="modalTransaction" class="sheet hidden" role="dialog" aria-modal="true" aria-labelledby="txnModalTitle">
+  <div class="sheet-handle"></div>
+  <div class="sheet-head">
+    <h3 id="txnModalTitle">Add entry</h3>
+    <button class="iconbtn" id="btnCloseTxnModal" aria-label="Close">
+      <svg viewBox="0 0 24 24" width="20" height="20"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+    </button>
+  </div>
+
+  <form id="txnForm">
+    <input type="hidden" id="txnId">
+
+    <div class="segmented" id="txnTypeSegment">
+      <button type="button" class="segment segment-active" data-type="received">Cash received</button>
+      <button type="button" class="segment" data-type="expense">Expense</button>
+      <button type="button" class="segment" data-type="transfer">Transfer</button>
+    </div>
+
+    <div class="field">
+      <label for="txnAmount">Amount (AED)</label>
+      <input id="txnAmount" type="number" inputmode="decimal" step="0.01" min="0.01" required placeholder="0.00">
+    </div>
+
+    <div class="field hidden" id="txnSourceField">
+      <label for="txnSource">Received from</label>
+      <select id="txnSource">
+        <option value="bank">WOFL Bank Account</option>
+        <option value="employee">WOFL Employee</option>
+      </select>
+    </div>
+
+    <div class="field hidden" id="txnSourceEmployeeField">
+      <label for="txnSourceEmployee">Which employee</label>
+      <select id="txnSourceEmployee">
+        <option value="">Select employee&hellip;</option>
+      </select>
+      <p class="field-hint" id="noEmployeeHintSource">No employees yet — <button type="button" class="linkbtn" data-add-employee-inline="1">add one</button></p>
+    </div>
+
+    <div class="field hidden" id="txnCategoryField">
+      <label for="txnCategory">Category</label>
+      <select id="txnCategory"></select>
+    </div>
+
+    <div class="field hidden" id="txnSubcategoryField">
+      <label for="txnSubcategory">Subcategory</label>
+      <select id="txnSubcategory"></select>
+    </div>
+
+    <div class="field hidden" id="txnEmployeeField">
+      <label for="txnEmployee">Transfer to</label>
+      <select id="txnEmployee">
+        <option value="">Select employee&hellip;</option>
+      </select>
+      <p class="field-hint" id="noEmployeeHint">No employees yet — <button type="button" class="linkbtn" data-add-employee-inline="1">add one</button></p>
+    </div>
+
+    <div class="field">
+      <label for="txnDate">Date</label>
+      <input id="txnDate" type="date" required>
+    </div>
+
+    <div class="field">
+      <label for="txnNotes">Notes</label>
+      <textarea id="txnNotes" rows="2" placeholder="What was this for? (required)" required></textarea>
+    </div>
+
+    <div class="field">
+      <label for="txnReceipt">Bills and receipts <span class="optional">(optional)</span></label>
+      <input id="txnReceipt" type="file" accept="image/*,application/pdf,.jpg,.jpeg,.png,.pdf" capture="environment" multiple>
+      <p class="field-hint">Use your camera or choose JPEG, PNG, or PDF bills. Photos are optimized for secure offline storage on this device.</p>
+      <div id="txnReceiptPreview" class="receipt-preview-list" aria-live="polite"></div>
+    </div>
+
+    <div class="sheet-actions">
+      <button type="button" class="btn btn-danger hidden" id="btnDeleteTxn">Delete</button>
+      <button type="submit" class="btn btn-primary btn-block" id="btnSaveTxn">Save entry</button>
+    </div>
+  </form>
+</div>
+
+<!-- ============ EMPLOYEE MODAL ============ -->
+<div id="modalEmployee" class="sheet hidden" role="dialog" aria-modal="true" aria-labelledby="empModalTitle">
+  <div class="sheet-handle"></div>
+  <div class="sheet-head">
+    <h3 id="empModalTitle">Add employee</h3>
+    <button class="iconbtn" id="btnCloseEmpModal" aria-label="Close">
+      <svg viewBox="0 0 24 24" width="20" height="20"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+    </button>
+  </div>
+  <form id="empForm">
+    <input type="hidden" id="empId">
+    <div class="field">
+      <label for="empName">Name</label>
+      <input id="empName" type="text" required placeholder="e.g. Muhammad Rafiq">
+    </div>
+    <div class="field">
+      <label for="empRole">Role <span class="optional">(optional)</span></label>
+      <input id="empRole" type="text" placeholder="e.g. Driver, Kitchen Staff">
+    </div>
+    <div class="sheet-actions">
+      <button type="button" class="btn btn-danger hidden" id="btnDeleteEmp">Delete</button>
+      <button type="submit" class="btn btn-primary btn-block">Save employee</button>
+    </div>
+  </form>
+</div>
+
+<!-- ============ CATEGORY MODAL ============ -->
+<div id="modalCategory" class="sheet hidden" role="dialog" aria-modal="true" aria-labelledby="categoryModalTitle">
+  <div class="sheet-handle"></div>
+  <div class="sheet-head">
+    <h3 id="categoryModalTitle">Add category</h3>
+    <button class="iconbtn" id="btnCloseCategoryModal" aria-label="Close">
+      <svg viewBox="0 0 24 24" width="20" height="20"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+    </button>
+  </div>
+  <form id="categoryForm">
+    <div class="field" id="categoryNameField">
+      <label for="categoryName">Category name</label>
+      <input id="categoryName" type="text" required maxlength="60" placeholder="e.g. Marketing">
+    </div>
+    <div class="field hidden" id="categoryParentField">
+      <label for="categoryParent">Category</label>
+      <select id="categoryParent"></select>
+    </div>
+    <div class="field" id="subcategoryNameField">
+      <label for="subcategoryName">First subcategory</label>
+      <input id="subcategoryName" type="text" required maxlength="80" placeholder="e.g. Social media ads">
+    </div>
+    <div class="sheet-actions">
+      <button type="button" class="btn btn-danger hidden" id="btnDeleteCategoryItem">Delete</button>
+      <button type="submit" class="btn btn-primary btn-block">Save</button>
+    </div>
+  </form>
+</div>
+
+<!-- ============ CONFIRM MODAL ============ -->
+<div id="modalConfirm" class="sheet sheet-small hidden" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+  <div class="sheet-handle"></div>
+  <h3 id="confirmTitle">Are you sure?</h3>
+  <p id="confirmMessage">This cannot be undone.</p>
+  <div class="sheet-actions sheet-actions-row">
+    <button class="btn btn-ghost" id="btnConfirmCancel">Cancel</button>
+    <button class="btn btn-danger" id="btnConfirmOk">Confirm</button>
+  </div>
+</div>
+
+<!-- Toast -->
+<div id="toast" class="toast hidden"></div>
+
+<!-- ============ HIDDEN REPORT TEMPLATE (captured for JPEG export) ============ -->
+<div id="reportTemplate" class="report-template">
+  <div class="rt-header">
+    <img src="./assets/wofl-logo.png" alt="WOFL" class="rt-logo">
+    <div>
+      <p class="rt-app">WOFL Petty Cash Tracking</p>
+      <p class="rt-period" id="rtPeriod">All time</p>
+    </div>
+  </div>
+
+  <div class="rt-prepared">
+    <div><span>Prepared by</span><strong id="rtName">—</strong></div>
+    <div><span>Designation</span><strong id="rtDesignation">—</strong></div>
+    <div><span>Branch</span><strong id="rtBranch">—</strong></div>
+    <div><span>Generated</span><strong id="rtGenerated">—</strong></div>
+  </div>
+
+  <div class="rt-summary">
+    <div class="rt-summary-cell">
+      <p>Cash received</p>
+      <strong id="rtReceived">AED 0.00</strong>
+    </div>
+    <div class="rt-summary-cell">
+      <p>Total expenses</p>
+      <strong id="rtExpenses">AED 0.00</strong>
+    </div>
+    <div class="rt-summary-cell">
+      <p>Transferred out</p>
+      <strong id="rtTransferred">AED 0.00</strong>
+    </div>
+    <div class="rt-summary-cell rt-summary-balance">
+      <p>Net balance</p>
+      <strong id="rtBalance">AED 0.00</strong>
+    </div>
+  </div>
+
+  <div class="rt-breakdown">
+    <p class="rt-breakdown-title">Expense breakdown</p>
+    <div id="rtCategoryBreakdown"></div>
+  </div>
+
+  <p class="rt-footer" id="rtCount">0 entries</p>
+
+  <div class="rt-receipts hidden" id="rtReceipts">
+    <p class="rt-breakdown-title">Attached bills and receipts</p>
+    <div id="rtReceiptList"></div>
+  </div>
+</div>
+
+<!-- ============ CLOUD PROGRESS OVERLAY ============ -->
+<div id="cloudOverlay" class="cloud-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="cloudOverlayTitle">
+  <div class="cloud-overlay-card">
+    <img src="./assets/wofl-logo.png" alt="" class="cloud-overlay-logo">
+    <h2 id="cloudOverlayTitle">Backing up…</h2>
+    <p id="cloudOverlayText" class="cloud-overlay-text"></p>
+    <div id="cloudOverlayProgress" class="cloud-progress hidden"><div id="cloudOverlayBar" class="cloud-progress-bar"></div></div>
+    <p id="cloudOverlayNote" class="cloud-overlay-note hidden">Keep this screen open until it finishes. If the signal drops, it picks up where it stopped.</p>
+    <div id="cloudOverlayActions" class="cloud-overlay-actions hidden">
+      <button type="button" class="btn btn-secondary btn-block hidden" id="btnBackupFirst">Save a full-quality backup file first</button>
+      <button type="button" class="btn btn-primary btn-block hidden" id="btnStartBackup">Start backup</button>
+      <button type="button" class="btn btn-primary btn-block hidden" id="btnOverlayDone">Done</button>
+    </div>
+  </div>
+</div>
+
+<script src="./lib/xlsx.full.min.js"></script>
+<script src="./lib/html2canvas.min.js"></script>
+<script src="./lib/pdf.classic.min.js"></script>
+<script src="./lib/wofl-logo-data.js"></script>
+<script src="./config.js?v=1"></script>
+<script src="./lib/supabase.min.js"></script>
+<script src="./cloud.js?v=1"></script>
+<script src="./app.js?v=17"></script>
+</body>
+</html>

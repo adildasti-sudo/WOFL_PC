@@ -1,0 +1,337 @@
+/* WOFL Petty Cash — admin dashboard: usage meters, approvals, receipt archive, backups.
+   Everything here is enforced by the database: a non-admin login sees nothing. */
+(function () {
+  'use strict';
+
+  const cfg = window.WOFL_CLOUD || {};
+  const GB = 1024 * 1024 * 1024;
+  const STORAGE_LIMIT = 1 * GB;     // Supabase Free: 1 GB file storage
+  const DB_LIMIT = 500 * 1024 * 1024; // Supabase Free: 500 MB database
+  const BUCKET = 'receipts';
+  const $ = (id) => document.getElementById(id);
+
+  if (!cfg.url || !cfg.anonKey) {
+    $('admLogin').classList.remove('hidden');
+    $('admLoginMsg').textContent = 'config.js has no Supabase URL / key yet.';
+    $('admLoginMsg').classList.remove('hidden');
+    return;
+  }
+
+  const sb = window.supabase.createClient(cfg.url, cfg.anonKey, {
+    auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'wofl-petty-cash-auth' }
+  });
+
+  const fmtMB = (b) => `${(b / 1048576).toFixed(b < 10485760 ? 1 : 0)} MB`;
+  const safe = (s) => String(s || 'unknown').replace(/[\\/:*?"<>|\r\n]+/g, '-').trim().slice(0, 60) || 'unknown';
+  const monthKey = (d) => String(d).slice(0, 7);
+
+  // ------------------------------------------------------------------ auth
+  async function boot() {
+    const { data } = await sb.auth.getSession();
+    if (!data.session) return showLogin();
+    await enter();
+  }
+
+  function showLogin(msg) {
+    $('admMain').classList.add('hidden');
+    $('admSignOut').classList.add('hidden');
+    $('admLogin').classList.remove('hidden');
+    $('admLoginMsg').textContent = msg || '';
+    $('admLoginMsg').classList.toggle('hidden', !msg);
+  }
+
+  async function enter() {
+    const { data: userData } = await sb.auth.getUser();
+    const uid = userData && userData.user && userData.user.id;
+    const { data: me, error } = await sb.from('profiles').select('is_admin,approved').eq('user_id', uid).maybeSingle();
+    if (error || !me || !me.is_admin || !me.approved) {
+      return showLogin('This account is not an administrator. Sign in with the admin account.');
+    }
+    $('admLogin').classList.add('hidden');
+    $('admMain').classList.remove('hidden');
+    $('admSignOut').classList.remove('hidden');
+    await refreshAll();
+  }
+
+  $('admLoginForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const id = $('admEmail').value.trim();
+    const email = cfg.loginDomain && !id.includes('@') ? `${id.toLowerCase()}@${cfg.loginDomain}` : id;
+    const { error } = await sb.auth.signInWithPassword({ email, password: $('admPassword').value });
+    if (error) return showLogin(/invalid/i.test(error.message) ? 'Wrong email or password.' : error.message);
+    await enter();
+  });
+  $('admSignOut').addEventListener('click', async () => { await sb.auth.signOut(); showLogin(); });
+
+  // ------------------------------------------------------------------ meters
+  async function refreshAll() {
+    await Promise.all([loadStats(), loadMonths(), loadApprovals()]);
+  }
+
+  function setMeter(prefix, used, limit, note) {
+    const pct = Math.min(100, (used / limit) * 100);
+    $(`${prefix}Text`).textContent = `${fmtMB(used)} of ${fmtMB(limit)} (${pct.toFixed(0)}%)`;
+    const fill = $(`${prefix}Fill`);
+    fill.style.width = `${Math.max(pct, used ? 1 : 0)}%`;
+    fill.className = `meter-fill${pct >= 90 ? ' bad' : pct >= 70 ? ' warn' : ''}`;
+    $(`${prefix}Note`).textContent = note || '';
+  }
+
+  let monthlyBytes = [];
+  async function loadStats() {
+    const { data, error } = await sb.rpc('admin_stats');
+    if (error) { $('mCounts').textContent = `Could not load usage: ${error.message}`; return; }
+    const avg = monthlyBytes.length ? monthlyBytes.reduce((a, b) => a + b, 0) / monthlyBytes.length : 0;
+    const left = STORAGE_LIMIT - data.storage_bytes;
+    let note = `${data.storage_files} receipt files stored.`;
+    if (avg > 0) note += ` Recent months add about ${fmtMB(avg)} a month, so the free 1 GB lasts roughly ${Math.max(0, Math.floor(left / avg))} more month(s) before you need to archive.`;
+    if (data.storage_bytes / STORAGE_LIMIT >= 0.8) note += ' Archive older months below now.';
+    setMeter('mStorage', data.storage_bytes, STORAGE_LIMIT, note);
+    setMeter('mDb', data.db_bytes, DB_LIMIT, 'Includes Supabase\u2019s own system tables. Entries are tiny; this grows very slowly.');
+    $('mCounts').textContent = `${data.entries} entries \u00b7 ${data.users} approved users`;
+  }
+
+  async function loadApprovals() {
+    const { data } = await sb.from('profiles').select('user_id,email,created_at').eq('approved', false).order('created_at');
+    const rows = $('admApprovalRows');
+    rows.innerHTML = '';
+    $('admApprovals').classList.toggle('hidden', !(data && data.length));
+    (data || []).forEach((p) => {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td'); td.textContent = p.email || p.user_id;
+      const tdBtn = document.createElement('td'); tdBtn.className = 'num';
+      const b = document.createElement('button'); b.className = 'btn btn-small btn-primary'; b.textContent = 'Approve';
+      b.onclick = async () => { b.disabled = true; await sb.from('profiles').update({ approved: true }).eq('user_id', p.user_id); loadApprovals(); loadStats(); };
+      tdBtn.appendChild(b); tr.append(td, tdBtn); rows.appendChild(tr);
+    });
+  }
+
+  // ------------------------------------------------------------------ archive
+  let monthRows = [];
+  async function loadMonths() {
+    const { data, error } = await sb.from('receipt_usage').select('month,files,bytes');
+    const body = $('admMonthRows');
+    body.innerHTML = '';
+    if (error) { body.innerHTML = `<tr><td colspan="4">${error.message}</td></tr>`; return; }
+    const byMonth = new Map();
+    (data || []).forEach((r) => {
+      const k = monthKey(r.month);
+      const cur = byMonth.get(k) || { month: k, files: 0, bytes: 0 };
+      cur.files += Number(r.files); cur.bytes += Number(r.bytes);
+      byMonth.set(k, cur);
+    });
+    monthRows = Array.from(byMonth.values()).sort((a, b) => b.month.localeCompare(a.month));
+    monthlyBytes = monthRows.slice(0, 3).map((m) => m.bytes);
+    if (!monthRows.length) { body.innerHTML = '<tr><td colspan="4">No receipts in the cloud.</td></tr>'; return; }
+    monthRows.forEach((m) => {
+      const tr = document.createElement('tr');
+      const c1 = document.createElement('td'); c1.textContent = m.month;
+      const c2 = document.createElement('td'); c2.className = 'num'; c2.textContent = m.files;
+      const c3 = document.createElement('td'); c3.className = 'num'; c3.textContent = fmtMB(m.bytes);
+      const c4 = document.createElement('td'); c4.className = 'num';
+      const b = document.createElement('button'); b.className = 'btn btn-small btn-secondary'; b.textContent = 'Archive\u2026';
+      b.onclick = () => archiveMonth(m.month, b);
+      c4.appendChild(b); tr.append(c1, c2, c3, c4); body.appendChild(tr);
+    });
+    loadStats();
+  }
+
+  async function fetchAll(table, select, filter) {
+    const out = [];
+    for (let from = 0; ; from += 1000) {
+      let q = sb.from(table).select(select).order('user_id', { ascending: true }).order('uid', { ascending: true }).range(from, from + 999);
+      if (filter) q = filter(q);
+      const { data, error } = await q;
+      if (error) throw error;
+      out.push(...data);
+      if (data.length < 1000) break;
+    }
+    return out;
+  }
+
+  const extFor = (mime) => (mime === 'image/webp' ? 'webp' : mime === 'application/pdf' ? 'pdf' : 'jpg');
+  const log = (id, text) => { $(id).textContent = text; };
+
+  let pendingArchive = null;
+
+  async function archiveMonth(month, button) {
+    $('admStep2').classList.add('hidden');
+    pendingArchive = null;
+    document.querySelectorAll('#admMonthRows button').forEach((b) => { b.disabled = true; });
+    try {
+      const [y, m] = month.split('-').map(Number);
+      const start = `${month}-01`;
+      const end = new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 10);
+      log('admArchiveLog', `Collecting ${month}\u2026`);
+      const txns = await fetchAll('transactions', 'user_id,uid,txn_date,type,amount,notes,recorded_by,attachments', (q) => q.gte('txn_date', start).lt('txn_date', end).is('deleted_at', null));
+      const settings = await sb.from('user_settings').select('user_id,profile');
+      const profiles = await sb.from('profiles').select('user_id,email');
+      const nameOf = new Map();
+      (profiles.data || []).forEach((p) => nameOf.set(p.user_id, p.email));
+      (settings.data || []).forEach((s) => { if (s.profile && s.profile.fullName) nameOf.set(s.user_id, `${s.profile.fullName}`); });
+
+      const items = [];
+      txns.forEach((t) => (t.attachments || []).forEach((a) => {
+        if (a.path && !a.archived) items.push({ t, a, who: safe(nameOf.get(t.user_id)) });
+      }));
+      if (!items.length) { log('admArchiveLog', 'Nothing to archive for that month.'); return; }
+
+      const entries = [];
+      const csv = ['"File","Date","Type","Amount","Notes","Recorded by","Staff account"'];
+      let done = 0; let failed = 0; let totalBytes = 0;
+      const queue = items.slice();
+      async function worker() {
+        while (queue.length) {
+          const it = queue.shift();
+          const { data, error } = await sb.storage.from(BUCKET).download(it.a.path);
+          if (error || !data) { failed += 1; } else {
+            const buf = new Uint8Array(await data.arrayBuffer());
+            const name = `${month}/${it.who}/${it.t.txn_date}_${it.t.type}_${Number(it.t.amount).toFixed(2)}_${String(it.a.id).slice(0, 8)}.${extFor(it.a.mime)}`;
+            entries.push({ name, data: buf });
+            totalBytes += buf.length;
+            const q = (v) => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`;
+            csv.push([q(name), q(it.t.txn_date), q(it.t.type), q(it.t.amount), q(it.t.notes), q(it.t.recorded_by), q(it.who)].join(','));
+          }
+          done += 1;
+          log('admArchiveLog', `Downloading receipts\u2026 ${done} of ${items.length}`);
+        }
+      }
+      await Promise.all([worker(), worker(), worker(), worker()]);
+      if (failed) { log('admArchiveLog', `${failed} receipt(s) could not be downloaded, so nothing was changed. Check your connection and try again.`); return; }
+
+      entries.push({ name: `${month}/index.csv`, data: new TextEncoder().encode('\ufeff' + csv.join('\r\n')) });
+      const blob = buildZip(entries);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a'); a.href = url; a.download = `WOFL-receipts-${month}.zip`;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+
+      pendingArchive = { month, items, totalBytes };
+      log('admArchiveLog', `Downloaded WOFL-receipts-${month}.zip (${items.length} receipts, ${fmtMB(totalBytes)}). Open it once to check it, and copy it somewhere safe.`);
+      $('admStep2Text').textContent = `I opened WOFL-receipts-${month}.zip and saved a copy somewhere safe (computer plus Drive or USB). I understand the ${items.length} receipt photos will be removed from the cloud and cannot be recovered from here.`;
+      $('admSavedConfirm').checked = false;
+      $('admDeleteBtn').disabled = true;
+      $('admStep2').classList.remove('hidden');
+    } catch (err) {
+      log('admArchiveLog', `Could not archive: ${err.message || err}`);
+    } finally {
+      document.querySelectorAll('#admMonthRows button').forEach((b) => { b.disabled = false; });
+    }
+  }
+
+  $('admSavedConfirm').addEventListener('change', (e) => { $('admDeleteBtn').disabled = !e.target.checked; });
+
+  $('admDeleteBtn').addEventListener('click', async () => {
+    if (!pendingArchive) return;
+    const { month, items } = pendingArchive;
+    $('admDeleteBtn').disabled = true;
+    try {
+      // 1) remove the files
+      const paths = items.map((i) => i.a.path);
+      for (let i = 0; i < paths.length; i += 100) {
+        const { error } = await sb.storage.from(BUCKET).remove(paths.slice(i, i + 100));
+        if (error) throw error;
+        log('admArchiveLog', `Removing files\u2026 ${Math.min(i + 100, paths.length)} of ${paths.length}`);
+      }
+      // 2) mark the receipts as archived on their entries (phones will show "Archived")
+      const byTxn = new Map();
+      items.forEach((i) => byTxn.set(`${i.t.user_id}|${i.t.uid}`, i.t));
+      const archivedIds = new Set(items.map((i) => i.a.id));
+      for (const t of byTxn.values()) {
+        const attachments = (t.attachments || []).map((a) => (archivedIds.has(a.id) ? { ...a, archived: true } : a));
+        const { error } = await sb.from('transactions').update({ attachments }).eq('user_id', t.user_id).eq('uid', t.uid);
+        if (error) throw error;
+      }
+      log('admArchiveLog', `Done. ${items.length} receipts from ${month} were removed from the cloud (${fmtMB(pendingArchive.totalBytes)} freed).`);
+      $('admStep2').classList.add('hidden');
+      pendingArchive = null;
+      await refreshAll();
+    } catch (err) {
+      log('admArchiveLog', `Stopped: ${err.message || err}. Some files may already be removed \u2014 your ZIP has all of them.`);
+    }
+  });
+
+  // ------------------------------------------------------------------ backups
+  function download(name, type, content) {
+    const blob = content instanceof Blob ? content : new Blob([content], { type });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a'); a.href = url; a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+
+  async function loadEverything() {
+    const [txns, emps, profiles, settings] = await Promise.all([
+      fetchAll('transactions', '*'),
+      fetchAll('employees', '*'),
+      sb.from('profiles').select('*').then((r) => r.data || []),
+      sb.from('user_settings').select('*').then((r) => r.data || [])
+    ]);
+    return { txns, emps, profiles, settings };
+  }
+
+  $('admCsvBtn').addEventListener('click', async () => {
+    log('admBackupLog', 'Collecting entries\u2026');
+    try {
+      const { txns, profiles, settings } = await loadEverything();
+      const nameOf = new Map();
+      profiles.forEach((p) => nameOf.set(p.user_id, p.email));
+      settings.forEach((s) => { if (s.profile && s.profile.fullName) nameOf.set(s.user_id, s.profile.fullName); });
+      const q = (v) => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`;
+      const head = ['Staff', 'Branch', 'Date', 'Type', 'Category', 'Subcategory', 'Employee / source', 'Amount (AED)', 'Notes', 'Recorded by', 'Receipts', 'Archived receipts', 'Created', 'Deleted'];
+      const branch = new Map(); settings.forEach((s) => branch.set(s.user_id, s.profile && s.profile.branch));
+      const rows = txns.map((t) => [
+        nameOf.get(t.user_id), branch.get(t.user_id), t.txn_date, t.type, t.category, t.subcategory,
+        t.type === 'transfer' ? t.employee_name : (t.type === 'received' ? (t.source === 'employee' ? `Employee: ${t.source_employee_name}` : 'Bank') : ''),
+        t.type === 'received' ? t.amount : -t.amount, t.notes, t.recorded_by,
+        (t.attachments || []).length, (t.attachments || []).filter((a) => a.archived).length, t.created_at, t.deleted_at || ''
+      ].map(q).join(','));
+      download(`WOFL-all-entries-${new Date().toISOString().slice(0, 10)}.csv`, 'text/csv', '\ufeff' + [head.map(q).join(','), ...rows].join('\r\n'));
+      log('admBackupLog', `Downloaded ${txns.length} entries (including deleted ones, marked in the last column).`);
+    } catch (err) { log('admBackupLog', `Failed: ${err.message || err}`); }
+  });
+
+  $('admJsonBtn').addEventListener('click', async () => {
+    log('admBackupLog', 'Collecting all data\u2026');
+    try {
+      const all = await loadEverything();
+      download(`WOFL-full-data-${new Date().toISOString().slice(0, 10)}.json`, 'application/json', JSON.stringify({ exportedAt: new Date().toISOString(), profiles: all.profiles, user_settings: all.settings, employees: all.emps, transactions: all.txns }));
+      log('admBackupLog', `Downloaded ${all.txns.length} entries, ${all.emps.length} employees, ${all.profiles.length} accounts. Receipt photos are not included \u2014 they are in the monthly ZIPs.`);
+    } catch (err) { log('admBackupLog', `Failed: ${err.message || err}`); }
+  });
+
+  // ------------------------------------------------------------------ minimal ZIP writer (store-only; photos are already compressed)
+  const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n += 1) { let c = n; for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+  function crc32(bytes) { let c = 0xFFFFFFFF; for (let i = 0; i < bytes.length; i += 1) c = CRC[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+
+  function buildZip(files) {
+    const enc = new TextEncoder();
+    const parts = []; const central = []; let offset = 0;
+    const d = new Date();
+    const dosTime = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
+    const dosDate = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+    files.forEach((f) => {
+      const name = enc.encode(f.name); const crc = crc32(f.data);
+      const lh = new DataView(new ArrayBuffer(30));
+      lh.setUint32(0, 0x04034B50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true); lh.setUint16(8, 0, true);
+      lh.setUint16(10, dosTime, true); lh.setUint16(12, dosDate, true); lh.setUint32(14, crc, true);
+      lh.setUint32(18, f.data.length, true); lh.setUint32(22, f.data.length, true); lh.setUint16(26, name.length, true); lh.setUint16(28, 0, true);
+      parts.push(new Uint8Array(lh.buffer), name, f.data);
+      const ch = new DataView(new ArrayBuffer(46));
+      ch.setUint32(0, 0x02014B50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint16(8, 0x0800, true); ch.setUint16(10, 0, true);
+      ch.setUint16(12, dosTime, true); ch.setUint16(14, dosDate, true); ch.setUint32(16, crc, true);
+      ch.setUint32(20, f.data.length, true); ch.setUint32(24, f.data.length, true); ch.setUint16(28, name.length, true);
+      ch.setUint32(42, offset, true);
+      central.push(new Uint8Array(ch.buffer), name);
+      offset += 30 + name.length + f.data.length;
+    });
+    const centralSize = central.reduce((n, p) => n + p.length, 0);
+    const end = new DataView(new ArrayBuffer(22));
+    end.setUint32(0, 0x06054B50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
+    end.setUint32(12, centralSize, true); end.setUint32(16, offset, true);
+    return new Blob([...parts, ...central, new Uint8Array(end.buffer)], { type: 'application/zip' });
+  }
+
+  window.WoflAdmin = { _test: { buildZip, crc32 } };
+  boot().catch((e) => showLogin(e.message || String(e)));
+}());

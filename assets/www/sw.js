@@ -1,0 +1,91 @@
+// WOFL Petty Cash Tracking — service worker
+// Cache-first strategy: once installed, the app never needs the network again.
+// Bump CACHE_NAME whenever any shell file changes so clients pick up the update.
+const CACHE_NAME = 'wofl-petty-cash-v20';
+
+const SHELL_FILES = [
+  './index.html',
+  './style.css',
+  './app.js',
+  './app.js?v=17',
+  './admin.html',
+  './admin.js',
+  './manifest.json',
+  './lib/xlsx.full.min.js',
+  './lib/html2canvas.min.js',
+  './lib/wofl-logo-data.js',
+  './lib/supabase.min.js',
+  './config.js?v=1',
+  './cloud.js?v=1',
+  './lib/pdf.classic.min.js',
+  './lib/pdf.classic.worker.min.js',
+  './lib/pdf.min.mjs',
+  './lib/pdf.worker.min.mjs',
+  './assets/wofl-logo.png',
+  './icons/icon-192.png',
+  './icons/icon-512.png',
+  './icons/apple-touch-icon.png',
+  './icons/favicon-32.png'
+];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches.open(CACHE_NAME)
+      .then((cache) => cache.addAll(SHELL_FILES))
+      .then(() => self.skipWaiting())
+  );
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys().then((names) =>
+      Promise.all(
+        names
+          .filter((name) => name !== CACHE_NAME)
+          .map((name) => caches.delete(name))
+      )
+    ).then(() => self.clients.claim())
+  );
+});
+
+// Cache-first: serve the shell from cache; only touch the network if a file
+// is somehow missing from the cache, and cache whatever comes back.
+self.addEventListener('fetch', (event) => {
+  if (event.request.method !== 'GET') return;
+  // Cloud traffic (Supabase API, auth, storage) must always go straight to the network.
+  if (new URL(event.request.url).origin !== self.location.origin) return;
+
+  // config.js holds the project URL/key: always prefer the freshest copy, fall back to cache offline.
+  if (new URL(event.request.url).pathname.endsWith('/config.js')) {
+    event.respondWith(
+      fetch(event.request)
+        .then((response) => {
+          if (response && response.status === 200) { const copy = response.clone(); caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy)); }
+          return response;
+        })
+        .catch(() => caches.match(event.request))
+    );
+    return;
+  }
+
+  event.respondWith(
+    caches.match(event.request).then((cached) => {
+      if (cached) return cached;
+
+      return fetch(event.request)
+        .then((response) => {
+          if (response && response.status === 200 && response.type === 'basic') {
+            const copy = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+          }
+          return response;
+        })
+        .catch(() => {
+          // Offline and not cached — for navigations, fall back to the app shell.
+          if (event.request.mode === 'navigate') {
+            return caches.match('./index.html');
+          }
+        });
+    })
+  );
+});

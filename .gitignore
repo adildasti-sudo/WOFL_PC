@@ -1,0 +1,6 @@
+wofl.keystore
+keystore-password.txt
+*.apk
+*.idsig
+classes.dex
+obj/
