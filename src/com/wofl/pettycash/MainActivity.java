@@ -49,13 +49,12 @@ public class MainActivity extends Activity {
  static byte[] get(String u)throws IOException{java.net.HttpURLConnection c=(java.net.HttpURLConnection)new java.net.URL(u).openConnection();c.setConnectTimeout(15000);c.setReadTimeout(60000);c.setUseCaches(false);return read(c.getInputStream());}
  protected void onResume(){super.onResume();if(System.currentTimeMillis()-checked<3600000)return;checked=System.currentTimeMillis();
   new Thread(new Runnable(){public void run(){try{
-   java.util.regex.Matcher m=java.util.regex.Pattern.compile("url:\\s*['\"](https://[^'\"]+?)/?['\"]").matcher(new String(read(getAssets().open("www/config.js")),"UTF-8"));if(!m.find())return;
-   String base=m.group(1)+"/storage/v1/object/public/app-updates/";
-   int latest=Integer.parseInt(new String(get(base+"version.txt?t="+System.currentTimeMillis()),"UTF-8").trim());
+   String base="https://github.com/adildasti-sudo/WOFL_PC/releases/";
+   int latest=Integer.parseInt(new String(get(base+"latest/download/version.txt"),"UTF-8").trim());
    File next=new File(getFilesDir(),"ota_next"),tmp=new File(getFilesDir(),"ota_tmp");
    if(latest<=current||latest<=OtaBundle.version(next))return;
    byte[] cert=getPackageManager().getPackageInfo(getPackageName(),android.content.pm.PackageManager.GET_SIGNATURES).signatures[0].toByteArray();
-   OtaBundle.unpack(get(base+"update.bin?v="+latest),cert,tmp);
+   OtaBundle.unpack(get(base+"download/v"+latest+"/update.bin"),cert,tmp);
    if(OtaBundle.version(tmp)<=current)return;OtaBundle.delete(next);if(!tmp.renameTo(next))return;
    runOnUiThread(new Runnable(){public void run(){if(isFinishing())return;new AlertDialog.Builder(MainActivity.this).setMessage("An update is ready. Restart now? Unsaved typing will be lost.").setNegativeButton("Later",null)
     .setPositiveButton("Restart",new DialogInterface.OnClickListener(){public void onClick(DialogInterface d,int i){recreate();}}).show();}});
