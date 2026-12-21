@@ -221,7 +221,20 @@
   };
   const describe = (t) => `${t.txn_date} · ${t.type} · ${money(t.amount)} · ${[t.category, t.subcategory, t.employee_name, t.vendor, t.invoice_number, t.vendor_trn && `TRN ${t.vendor_trn}`, t.vat_amount != null && `VAT ${money(t.vat_amount)}`, t.notes].filter(Boolean).join(' / ')} · ${(t.attachments || []).length} receipt(s)`;
 
+  // Waiting-for-you count on the Approvals tab
+  async function renderBadge() {
+    const counts = await Promise.all([['change_requests', 'status', 'pending'], ['vendor_requests', 'status', 'pending'],
+      ['reimbursement_claims', 'status', 'submitted'], ['profiles', 'approval_status', 'pending']]
+      .map(async ([name, column, value]) => (await sb.from(name).select('*', { count: 'exact', head: true }).eq(column, value)).count || 0));
+    const total = counts.reduce((a, b) => a + b, 0);
+    document.querySelectorAll('[data-adm-view="approvals"] span:first-of-type').forEach((label) => {
+      label.parentElement.querySelector('.adm-badge')?.remove();
+      if (total) label.after(el('b', String(total), null, 'adm-badge'));
+    });
+  }
+
   function renderOverview() {
+    renderBadge();
     const balance = companyTotals.received - companyTotals.expenses - companyTotals.transferred;
     const card = document.getElementById('admOverviewBalance');
     document.getElementById('admBalanceValue').textContent = `AED ${money(balance)}`;
@@ -899,6 +912,22 @@
     list.filter((x) => x.type === 'expense').forEach((x) => cats.set(x.category || 'Other', (cats.get(x.category || 'Other') || 0) + Number(x.amount)));
     const ct = table(out, ['Category', 'AED']);
     [...cats].sort((a, b) => b[1] - a[1]).forEach(([k, v]) => row(ct, [k, money(v)]));
+
+    el('h2', 'VAT by vendor', out);
+    const spent = list.filter((x) => x.type === 'expense');
+    const vat = new Map();
+    spent.forEach((x) => { if (Number(x.vat_amount)) vat.set(x.vendor || 'No vendor', (vat.get(x.vendor || 'No vendor') || 0) + Number(x.vat_amount)); });
+    const vt = table(out, ['Vendor', 'VAT (AED)']);
+    [...vat].sort((a, b) => b[1] - a[1]).forEach(([k, v]) => row(vt, [k, money(v)]));
+    el('button', 'Download accounting CSV', out, 'btn btn-secondary btn-block').onclick = () => {
+      const cell = (v) => { let s = String(v ?? ''); if (typeof v !== 'number' && /^[=+\-@]/.test(s)) s = `'${s}`; return `"${s.replace(/"/g, '""')}"`; };
+      const rows = [['Date', 'Person', 'Vendor', 'TRN', 'Invoice', 'Category', 'Net', 'VAT', 'Gross'],
+        ...spent.map((x) => [x.txn_date, names.get(x.user_id), x.vendor, x.vendor_trn, x.invoice_number, x.category, +(x.amount - (x.vat_amount || 0)).toFixed(2), Number(x.vat_amount || 0), Number(x.amount)])];
+      const link = el('a');
+      link.href = URL.createObjectURL(new Blob(['\ufeff' + rows.map((r) => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv' }));
+      link.download = `wofl-expenses-${month.value || 'all'}.csv`;
+      link.click();
+    };
   }
 
   function showStaff(parent, name, list) {

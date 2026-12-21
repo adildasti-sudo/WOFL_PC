@@ -1737,6 +1737,7 @@ function renderHistory() {
   if (f.type !== 'all') list = list.filter((t) => t.type === f.type);
   if (f.from) list = list.filter((t) => t.date >= f.from);
   if (f.to) list = list.filter((t) => t.date <= f.to);
+  if (window.historyMatch) list = list.filter(window.historyMatch);
 
   const container = document.getElementById('historyList');
   const empty = document.getElementById('historyEmpty');

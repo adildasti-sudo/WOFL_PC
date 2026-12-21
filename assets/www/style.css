@@ -1085,3 +1085,20 @@ button:disabled { cursor: not-allowed; opacity: 0.58; }
 
 /* Logo is the Home button */
 button.topbar-brand { appearance: none; border: 0; background: none; padding: 0; min-height: 44px; color: inherit; font-family: inherit; font-weight: 700; cursor: pointer; }
+
+/* ---------------------------------- Notices, cash count, PIN lock ---------------------------------- */
+.notices { display: grid; gap: 8px; margin-bottom: 14px; }
+.notices:empty { display: none; }
+.notice { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 14px; min-height: 48px; border-radius: 16px; background: var(--slate-bg); font-size: 13.5px; font-weight: 600; }
+.notice-warn { background: var(--clay-bg); color: var(--clay); }
+.cash-count { margin-bottom: 0; }
+.count-log .report-preview-row, #view-reports .report-preview-row { gap: 12px; }
+.report-preview > .btn { margin: 8px 0 10px; }
+.low-cash { margin-top: 16px; }
+.pin-lock { width: min(340px, calc(100vw - 32px)); padding: 22px; border: 1px solid var(--border); border-radius: 24px; background: var(--card); color: var(--espresso); }
+.pin-lock::backdrop { background: var(--cream); }
+.pin-lock .btn { margin-top: 10px; }
+.adm-badge { display: inline-block; min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--brand); color: #fff; font-size: 11px; line-height: 18px; text-align: center; }
+.appearance-zone .field + .btn, .appearance-zone .field + .field { margin-top: 12px; }
+.cash-count form .btn { margin-top: 12px; }
+#view-reports .report-preview-row strong { white-space: nowrap; }
