@@ -5,22 +5,18 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>WOFL Petty Cash — Admin</title>
 <meta name="robots" content="noindex">
-<meta name="theme-color" content="#faf9f5">
+<meta name="theme-color" content="#FFF6F0">
 <link rel="icon" href="./icons/favicon-32.png" sizes="32x32">
 <link rel="stylesheet" href="./style.css">
 <style>
-  :root { --adm-red: #b94338; --adm-font: Inter, var(--font); }
-  body.admin-page { --cream: #faf9f5; --card: #fff; --espresso: #3b2a20; --espresso-soft: #6b5847; --border: rgba(59, 42, 32, .14); --pine: #4b6b4f; --clay: #b5502f; --clay-bg: #f6e5de; color-scheme: light; min-height: 100vh; padding: 0 0 calc(82px + env(safe-area-inset-bottom)); background: var(--cream); color: var(--espresso); font-family: var(--adm-font); }
-  html[data-theme="dark"] body.admin-page { --cream: #1b1512; --card: #29211b; --espresso: #f2eae0; --espresso-soft: #c3b3a2; --border: rgba(242, 234, 224, .14); --pine: #7ca684; --clay: #d9835f; --clay-bg: rgba(217, 131, 95, .16); color-scheme: dark; }
-  @media (prefers-color-scheme: dark) {
-    html:not([data-theme="light"]) body.admin-page { --cream: #1b1512; --card: #29211b; --espresso: #f2eae0; --espresso-soft: #c3b3a2; --border: rgba(242, 234, 224, .14); --pine: #7ca684; --clay: #d9835f; --clay-bg: rgba(217, 131, 95, .16); color-scheme: dark; }
-  }
+  :root { --adm-red: var(--brand); --adm-font: var(--font); }
+  body.admin-page { min-height: 100vh; padding: 0 0 calc(82px + env(safe-area-inset-bottom)); background: var(--cream); color: var(--espresso); font-family: var(--adm-font); }
   .adm-shell { display: grid; grid-template-columns: 220px minmax(0, 1fr); min-height: 100vh; max-width: 1440px; margin: 0 auto; }
   .adm-sidebar { position: sticky; top: 0; height: 100vh; padding: 28px 16px; border-right: 1px solid var(--border); background: var(--card); }
   .adm-brand { display: block; width: 130px; height: auto; margin: 0 0 36px 8px; }
   .adm-nav { display: flex; gap: 6px; }
   .adm-nav button { appearance: none; display: flex; align-items: center; gap: 12px; width: 100%; min-height: 48px; padding: 0 13px; border: 0; border-radius: 12px; background: transparent; color: var(--espresso-soft); font: 600 14px var(--adm-font); text-align: left; cursor: pointer; }
-  .adm-nav button[aria-current="page"] { background: rgba(185, 67, 56, .1); color: var(--adm-red); }
+  .adm-nav button[aria-current="page"] { background: var(--brand-soft); color: var(--brand-strong); }
   .adm-nav svg { width: 20px; height: 20px; flex: none; }
   .adm-content { min-width: 0; padding: 26px clamp(16px, 4vw, 48px) 40px; }
   .adm-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; max-width: 980px; margin: 0 auto 28px; }
@@ -31,22 +27,27 @@
   .adm-view[hidden] { display: none; }
   .adm-view-title { grid-column: 1 / -1; margin: 0 0 2px; font-size: 15px; color: var(--espresso-soft); font-weight: 500; }
   .adm-view > .adm-card { min-width: 0; margin: 0; }
-  .adm-balance-card { grid-column: 1 / -1; padding: 24px; border-radius: 20px; background: var(--espresso); color: var(--cream); }
-  .adm-balance-label { margin-bottom: 5px; color: rgba(255,255,255,.72); font-size: 13px; font-weight: 600; }
+  .adm-balance-card { grid-column: 1 / -1; padding: 28px; border-radius: 26px; background: var(--hero-bg); color: var(--hero-fg); box-shadow: 0 16px 34px rgba(41, 28, 34, .18); }
+  .adm-balance-label { margin-bottom: 7px; color: var(--hero-muted); font-size: 13px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
   .adm-balance-value { display: block; font-size: clamp(32px, 6vw, 46px); line-height: 1.1; letter-spacing: -.05em; font-weight: 750; font-variant-numeric: tabular-nums; }
-  .adm-balance-meta { margin-top: 8px; color: rgba(255,255,255,.72); font-size: 12.5px; }
+  .adm-balance-meta { margin-top: 8px; color: var(--hero-muted); font-size: 13px; }
   .adm-balance-breakdown { display: flex; flex-wrap: wrap; gap: 8px 22px; margin-top: 20px; }
   .adm-balance-breakdown div { display: grid; gap: 3px; }
-  .adm-balance-breakdown span { color: rgba(255,255,255,.65); font-size: 11px; }
+  .adm-balance-breakdown span { color: var(--hero-muted); font-size: 11px; }
   .adm-balance-breakdown strong { font-size: 14px; font-variant-numeric: tabular-nums; }
-  .adm-balance-card.is-negative .adm-balance-value { color: #ffb1a3; }
-  .adm-balance-card.is-positive .adm-balance-value { color: #d3efce; }
-  .adm-card { padding: clamp(16px, 2.5vw, 24px); border-radius: 18px; box-shadow: 0 2px 12px rgba(59, 42, 32, .04); }
-  .adm-card h2 { margin-bottom: 6px; font-size: 17px; letter-spacing: -.02em; }
+  .adm-balance-card.is-negative .adm-balance-value { color: #FF9B9B; }
+  .adm-balance-card.is-positive .adm-balance-value { color: #7FE1B8; }
+  .adm-card { min-width: 0; padding: clamp(18px, 2.5vw, 26px); border: 1px solid var(--border); border-radius: 22px; background: var(--card); box-shadow: var(--shadow-card); }
+  .adm-card h2 { margin-bottom: 7px; font-size: 19px; letter-spacing: -.025em; }
   .adm-card p.sub { margin-bottom: 16px; color: var(--espresso-soft); font-size: 13px; line-height: 1.55; }
-  .adm-card .btn-primary { background: var(--adm-red); color: #fff; }
-  .adm-card .btn-danger { background: rgba(185, 67, 56, .12); color: var(--adm-red); }
-  .adm-card .linkbtn { color: var(--adm-red); }
+  .adm-card .btn-primary { background: var(--brand); color: #fff; }
+  .adm-card .btn-danger { background: var(--brand-soft); color: var(--brand-strong); }
+  .adm-card .linkbtn { color: var(--brand-strong); }
+  .adm-card select, .adm-card > input[type="month"], .adm-card > input[type="date"] {
+    width: 100%; min-height: 46px; padding: 10px 12px; border: 1px solid var(--border);
+    border-radius: 13px; background: var(--card); color: var(--espresso); font: inherit;
+  }
+  #admView-approvals .adm-card > select { max-width: 320px; }
   #admLogin { max-width: 460px; margin: 12vh auto 0; }
   #admLogin .adm-msg { padding: 12px; border-radius: 10px; background: var(--clay-bg); color: var(--clay); }
   .meter { margin: 18px 0; }
@@ -124,6 +125,84 @@
     body.admin-page { padding-bottom: 0; }
     .adm-sidebar .adm-nav { flex-direction: column; }
   }
+  .adm-pending-alert { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 16px; border-color: rgba(230, 69, 80, .24); background: var(--brand-soft); }
+  .adm-pending-alert[hidden] { display: none; }
+  .adm-pending-alert h2 { margin-bottom: 4px; color: var(--brand-strong); }
+  .adm-pending-alert p { color: var(--espresso-soft); font-size: 13px; }
+  .adm-overview-list { display: grid; gap: 10px; }
+  .adm-spend-row { display: grid; gap: 7px; padding: 11px 0; border-bottom: 1px solid var(--border); }
+  .adm-spend-row:last-child { border-bottom: 0; }
+  .adm-spend-head { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; }
+  .adm-spend-head span { color: var(--espresso-soft); }
+  .adm-spend-head strong, .adm-activity-amount { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .adm-spend-track { height: 7px; overflow: hidden; border-radius: 999px; background: var(--brand-soft); }
+  .adm-spend-fill { height: 100%; border-radius: inherit; background: var(--brand); }
+  .adm-activity-item { display: grid; grid-template-columns: 38px minmax(0, 1fr) auto; align-items: center; gap: 11px; padding: 12px 0; border-bottom: 1px solid var(--border); }
+  .adm-activity-item:last-child { border-bottom: 0; }
+  .adm-activity-icon { display: grid; width: 38px; height: 38px; place-items: center; border-radius: 13px; background: var(--brand-soft); color: var(--brand-strong); font-size: 17px; font-weight: 800; }
+  .adm-activity-copy { min-width: 0; }
+  .adm-activity-copy strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+  .adm-activity-copy span { display: block; margin-top: 3px; color: var(--espresso-soft); font-size: 11.5px; }
+  .adm-activity-amount { font-size: 12.5px; font-weight: 750; }
+  .adm-activity-amount.is-expense { color: var(--clay); }
+  .adm-activity-amount.is-received { color: var(--pine); }
+  .adm-activity-amount.is-transfer { color: var(--slate); }
+  .adm-empty { padding: 16px 0; color: var(--espresso-soft); font-size: 13px; }
+  .adm-empty.is-error { color: var(--danger); }
+  .adm-table { table-layout: fixed; }
+  .adm-table th { padding: 10px 8px; background: var(--cream); }
+  .adm-table td { overflow-wrap: anywhere; }
+  .adm-table td.num, .adm-table th.num { font-variant-numeric: tabular-nums; }
+  .adm-step2 { margin: 10px 0 0; padding: 15px; border: 1px solid var(--border); border-radius: 17px; background: var(--cream); }
+  .adm-step2 p { margin-top: 7px; color: var(--espresso-soft); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+  .adm-step2 .btn { margin: 6px 6px 0 0; }
+  .adm-log.bad, .adm-msg.bad { color: var(--danger); }
+  .adm-nav button { border-radius: 15px; }
+  .adm-nav button[aria-current="page"] { font-weight: 750; }
+  .adm-content { padding-top: 30px; }
+  .adm-top h1 { font-size: clamp(28px, 4vw, 38px); letter-spacing: -.045em; }
+  .adm-top-actions { gap: 10px; }
+  .adm-table tbody tr[role="button"]:hover { background: var(--brand-soft); }
+  .adm-table tbody tr[role="button"]:focus-visible, .adm-nav button:focus-visible { outline-color: var(--brand); }
+  .adm-table .balance-positive { color: var(--pine); }
+  .adm-table .balance-negative { color: var(--clay); }
+  @media (max-width: 760px) {
+    body.admin-page { padding-bottom: calc(78px + env(safe-area-inset-bottom)); }
+    .adm-content { padding: 18px 14px 28px; }
+    .adm-top { margin-bottom: 18px; }
+    .adm-top h1 { font-size: 28px; }
+    .adm-top-actions { gap: 6px; }
+    .adm-top .linkbtn { font-size: 12px; }
+    .adm-view { gap: 12px; }
+    .adm-balance-card { padding: 23px 20px; border-radius: 23px; }
+    .adm-balance-value { font-size: clamp(34px, 10vw, 44px); }
+    .adm-balance-breakdown { justify-content: space-between; gap: 12px; }
+    .adm-card { padding: 18px; border-radius: 20px; }
+    .adm-pending-alert { align-items: flex-start; flex-direction: column; }
+    .adm-pending-alert .btn { width: 100%; }
+    .adm-bottom-nav { border-top: 1px solid var(--border); box-shadow: 0 -8px 24px rgba(41, 28, 34, .08); }
+    .adm-bottom-nav button { min-height: 56px; border-radius: 12px; font-size: 10.5px; }
+    .adm-bottom-nav button[aria-current="page"] { background: var(--brand-soft); color: var(--brand-strong); }
+    .adm-table-wrap { overflow: visible; }
+    .adm-table, .adm-table tbody { display: block; width: 100%; }
+    .adm-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+    .adm-table tbody { display: grid; gap: 9px; }
+    .adm-table tbody tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 8px 12px; border: 1px solid var(--border); border-radius: 15px; background: var(--card); }
+    .adm-table tbody td { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; padding: 8px 2px; border: 0; text-align: right; font-size: 12px; }
+    .adm-table tbody td:first-child { grid-column: 1 / -1; justify-content: flex-start; border-bottom: 1px solid var(--border); font-weight: 750; font-size: 13px; }
+    .adm-table tbody td:not(:first-child)::before { content: attr(data-label); color: var(--espresso-soft); font-size: 10.5px; font-weight: 600; text-align: left; }
+    .adm-table tbody td.num { text-align: right; }
+    .adm-table tbody tr[role="button"] { cursor: pointer; }
+    #admApprovalRows input { flex: 1 1 100%; width: 100%; max-width: none; margin: 0 0 5px; }
+    #admApprovalRows td:last-child { display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 6px; }
+    #admApprovalRows td:last-child::before { display: none; }
+    #admApprovalRows td:last-child .btn { flex: 1 1 90px; margin: 0; }
+    .adm-confirm { padding: 18px; }
+    .adm-confirm form { grid-template-columns: 1fr 1fr; }
+    .adm-confirm form p { grid-column: 1 / -1; }
+    .adm-confirm form p + button { grid-column: 1; }
+    .adm-confirm form button { min-height: 46px; }
+  }
 </style>
 </head>
 <body class="admin-page is-guest">
@@ -181,6 +260,13 @@
             <div><span>Expenses</span><strong id="admBalanceExpenses">AED 0.00</strong></div>
             <div><span>Transferred</span><strong id="admBalanceTransferred">AED 0.00</strong></div>
           </div>
+        </div>
+        <div class="adm-card adm-pending-alert" id="admPendingAlert" role="status" hidden>
+          <div>
+            <h2 id="admPendingCount">Pending approvals</h2>
+            <p>New staff accounts are waiting for your decision.</p>
+          </div>
+          <button type="button" class="btn btn-primary" data-adm-view="approvals">Review approvals</button>
         </div>
         <div class="adm-card" id="admUsageCard">
           <h2>Usage</h2>
@@ -264,8 +350,8 @@
 </dialog>
 <script src="./config.js?v=1"></script>
 <script src="./lib/supabase.min.js"></script>
-<script src="./admin.js?v=4"></script>
-<script src="./admin-reports.js?v=4"></script>
+<script src="./admin.js?v=5"></script>
+<script src="./admin-reports.js?v=5"></script>
 <script>
   try {
     const appearance = localStorage.getItem('wofl-appearance');
