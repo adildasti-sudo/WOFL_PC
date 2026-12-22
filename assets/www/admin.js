@@ -20,6 +20,7 @@
   const sb = window.supabase.createClient(cfg.url, cfg.anonKey, {
     auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'wofl-petty-cash-auth' }
   });
+  window.woflClient = sb;
 
   const fmtMB = (b) => `${(b / 1048576).toFixed(b < 10485760 ? 1 : 0)} MB`;
   const safe = (s) => String(s || 'unknown').replace(/[\\/:*?"<>|\r\n]+/g, '-').trim().slice(0, 60) || 'unknown';
