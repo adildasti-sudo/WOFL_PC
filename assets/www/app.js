@@ -2514,6 +2514,18 @@ async function handleTxnSubmit(e) {
   }
 
   if (record.employeeId) { const emp = state.employees.find((x) => x.id === record.employeeId); if (emp) record.employeeUid = emp.uid; }
+  if (type === 'transfer' && record.employeeId) {
+    const emp = state.employees.find((x) => x.id === record.employeeId);
+    const before = state.editingTxnId && state.transactions.find((t) => t.id === state.editingTxnId);
+    // An existing transfer keeps the ID it was sent with, unless it is being resent after a decline.
+    if (before && before.employeeId === record.employeeId && before.employeeUid && before.transferStatus !== 'rejected') record.employeeUid = before.employeeUid;
+    else if (emp && Cloud.enabled) {
+      record.employeeUid = emp.companyUid || emp.uid;
+      const warn = () => setTimeout(() => showToast(`${emp.name} has no linked app account, so they will not be asked to confirm this transfer.`), 2500);
+      if (emp.company && !emp.registered) warn();
+      else Cloud.hasAccountLink(record.employeeUid).then((linked) => { if (linked === false) warn(); }).catch(() => {});
+    }
+  }
   if (record.sourceEmployeeId) { const emp = state.employees.find((x) => x.id === record.sourceEmployeeId); if (emp) record.sourceEmployeeUid = emp.uid; }
 
   if (state.editingTxnId) {
@@ -2605,7 +2617,7 @@ async function handleEmpSubmit(e) {
 
   if (state.editingEmpId) {
     const existing = state.employees.find((x) => x.id === state.editingEmpId);
-    const record = { id: state.editingEmpId, uid: (existing && existing.uid) || Cloud.newUid(), name, role, createdAt: existing ? existing.createdAt : new Date().toISOString() };
+    const record = { ...existing, id: state.editingEmpId, uid: (existing && existing.uid) || Cloud.newUid(), name, role, createdAt: existing ? existing.createdAt : new Date().toISOString() };
     await dbPut('employees', record);
     const idx = state.employees.findIndex((e) => e.id === state.editingEmpId);
     state.employees[idx] = record;

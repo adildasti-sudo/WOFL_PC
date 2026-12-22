@@ -484,6 +484,11 @@
   const queueClaimDelete = (claim) => putOutbox('claim', claim.uid, {
     deleted: true, paths: (claim.attachments || []).filter((a) => a.path).map((a) => a.path)
   });
+  async function hasAccountLink(employeeUid) {
+    if (!status.isAdmin || navigator.onLine === false) return null;
+    const { data, error } = await client().from('employee_account_links').select('employee_uid').eq('employee_uid', employeeUid);
+    return error ? null : data.length > 0;
+  }
   const queueEmp = (e) => putOutbox('emp', e.uid, { undelete: true });
   const queueEmpDelete = (e) => putOutbox('emp', e.uid, { deleted: true });
   const queueSettings = () => putOutbox('settings', 'self', { undelete: true });
@@ -787,7 +792,7 @@
     if (!data) return false;
     const seen = await getMeta('company');
     const registeredSig = (data.team || []).filter((m) => m.registered).map((m) => m.uid).sort().join(',');
-    const companyAt = `${data.updated_at}|${registeredSig}`;
+    const companyAt = `${data.updated_at}|${registeredSig}|ids2`; // suffix forces one refresh
     if (seen && seen.at === companyAt) {
       const savedPolicies = await host.dbGet('settings', 'companyPolicies');
       const policies = {
@@ -808,7 +813,7 @@
       const old = local.find((e) => same(e, m));
       await host.dbPut('employees', stripEmpty({
         createdAt: new Date().toISOString(), ...old, uid: old ? old.uid : m.uid, name: m.name,
-        role: m.role || '', floatLimit: Number.isFinite(Number(m.float_limit)) ? Number(m.float_limit) : null, company: true, registered: !!m.registered
+        role: m.role || '', floatLimit: Number.isFinite(Number(m.float_limit)) ? Number(m.float_limit) : null, company: true, companyUid: m.uid, registered: !!m.registered
       }));
     }
     const used = await host.dbGetAll('transactions');
@@ -904,7 +909,8 @@
         const local = await host.dbGetByUid('employees', r.uid);
         if (!pending.has(`emp:${r.uid}`)) {
           if (r.deleted_at) { if (local) await host.dbDelete('employees', local.id); }
-          else { await host.dbPut('employees', stripEmpty({ id: local && local.id, uid: r.uid, name: r.name, role: r.role || '', createdAt: r.created_at })); }
+          else { await host.dbPut('employees', stripEmpty({ id: local && local.id, uid: r.uid, name: r.name, role: r.role || '', createdAt: r.created_at,
+            company: local && local.company, companyUid: local && local.companyUid, registered: local && local.registered })); }
           touched = true;
         }
         cursors.employees = r.updated_at;
@@ -913,7 +919,8 @@
     }
 
     // transactions
-    const empByUid = new Map((await host.dbGetAll('employees')).map((e) => [e.uid, e.id]));
+    const people = await host.dbGetAll('employees');
+    const empByUid = new Map([...people.filter((e) => e.companyUid).map((e) => [e.companyUid, e.id]), ...people.map((e) => [e.uid, e.id])]);
     for (;;) {
       let q = client().from('transactions').select('*').eq('user_id', userId).order('updated_at', { ascending: true }).limit(PAGE_SIZE);
       if (cursors.transactions) q = q.gte('updated_at', cursors.transactions);
@@ -1281,7 +1288,7 @@
 
   window.Cloud = {
     enabled, cfg,
-    attach, start, syncNow: (o) => syncNow(o),
+    attach, start, hasAccountLink, syncNow: (o) => syncNow(o),
     onStatus: (fn) => { listeners.push(fn); },
     getStatus: () => status,
     storedSession, client, signIn, signUp, resetPassword, processRecoveryRedirect, updatePassword, signOut, adoptPhone,
