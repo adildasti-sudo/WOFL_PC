@@ -174,3 +174,15 @@ begin
     new_row = case when p_action = 'approve' then to_jsonb(n) else new_row end
   where id = p_request_id;
 end $$;
+
+-- UOM conversion: 1 unit = factor x base unit. No base_id means it is a base unit.
+alter table public.uoms add column if not exists base_id uuid references public.uoms(id);
+alter table public.uoms add column if not exists factor numeric(18,6) not null default 1 check(factor>0);
+create or replace function public.uom_base_check() returns trigger language plpgsql set search_path=public as $$ begin
+ if new.base_id is null then new.factor := 1; return new; end if;
+ if new.status='rejected' then return new; end if;
+ if new.base_id=new.id or not exists(select 1 from uoms where id=new.base_id and status='approved' and base_id is null) then raise exception 'Choose an approved base unit'; end if;
+ if exists(select 1 from uoms where base_id=new.id and status<>'rejected') then raise exception 'Other units convert to this one, so it must stay a base unit'; end if;
+ return new; end $$;
+drop trigger if exists uom_base_check on public.uoms;
+create trigger uom_base_check before insert or update on public.uoms for each row execute function public.uom_base_check();
