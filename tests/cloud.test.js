@@ -300,3 +300,149 @@ test('a failed upload with no existing object keeps the upload error', async () 
     id: 'receipt-id', mime: 'application/pdf', dataUrl: 'data:application/pdf;base64,QQ=='
   }), (error) => error === uploadError);
 });
+
+// ---------------------------------------------------------------------------
+// Audit fixes: withdrawing unapproved entries, dismissed requests, totals, reset link
+// ---------------------------------------------------------------------------
+
+// A chainable stand-in for the Supabase query builder: every filter returns the builder,
+// awaiting it yields the rows registered for that table.
+function fakeSupabase(tables = {}, rpcResults = {}) {
+  const log = { rpc: [], removed: [], updates: [] };
+  const builder = (table) => {
+    const b = {
+      select: () => b, eq: () => b, is: () => b, order: () => b, limit: () => b, gte: () => b, range: () => b,
+      update: (values) => { log.updates.push({ table, values }); return b; },
+      maybeSingle: async () => ({ data: null, error: null }),
+      then: (resolve, reject) => Promise.resolve({ data: tables[table] || [], error: null }).then(resolve, reject)
+    };
+    return b;
+  };
+  const client = {
+    auth: { onAuthStateChange() {} },
+    from: builder,
+    rpc: async (name, args) => { log.rpc.push({ name, args }); return { data: rpcResults[name] ?? null, error: null }; },
+    storage: { from: () => ({ remove: async (paths) => { log.removed.push(...paths); return { error: null }; } }) }
+  };
+  return { client, log };
+}
+
+function cloudWith(client, extraConfig = {}, extraWindow = {}) {
+  const window = {
+    WOFL_CLOUD: { url: 'https://example.invalid', anonKey: 'test-key', ...extraConfig },
+    supabase: { createClient: () => client },
+    ...extraWindow
+  };
+  vm.runInNewContext(cloudSource, { window, Blob, Uint8Array, atob, URL });
+  return window.Cloud;
+}
+
+function memoryHost(seed = {}) {
+  const stores = { outbox: new Map(), meta: new Map(), transactions: new Map(), ...seed };
+  const put = [];
+  return {
+    stores, put,
+    dbGet: async (store, key) => (stores[store] && stores[store].get(key)) || undefined,
+    dbGetAll: async (store) => [...((stores[store] && stores[store].values()) || [])],
+    dbGetByUid: async (store, uid) => [...((stores[store] && stores[store].values()) || [])].find((r) => r.uid === uid) || null,
+    dbPut: async (store, record) => { put.push({ store, record }); (stores[store] ||= new Map()).set(record.key || record.id || record.uid, record); },
+    dbDelete: async () => {}
+  };
+}
+
+test('deleting an entry that was never approved closes its approval request', async () => {
+  const { client, log } = fakeSupabase();
+  const cloud = cloudWith(client);
+  const host = memoryHost();
+  cloud.attach(host);
+  await cloud._test.processTxn({ uid: 'u1', deleted: true, withdraw: true, paths: ['owner/u1/a.webp'] }, 'owner');
+  const names = log.rpc.map((call) => call.name);
+  assert.deepEqual(names, ['withdraw_change_request', 'cancel_cash_transfer']);
+  assert.equal(log.rpc[0].args.p_uid, 'u1');
+  assert.deepEqual(log.removed, ['owner/u1/a.webp']);
+});
+
+test('deleting an approved entry does not withdraw anything', async () => {
+  const { client, log } = fakeSupabase();
+  const cloud = cloudWith(client);
+  cloud.attach(memoryHost());
+  await cloud._test.processTxn({ uid: 'u1', deleted: true, withdraw: false, paths: [] }, 'owner');
+  assert.deepEqual(log.rpc.map((call) => call.name), ['cancel_cash_transfer']);
+});
+
+test('only never-approved entries are marked for withdrawal when deleted', async () => {
+  const { client } = fakeSupabase();
+  const cloud = cloudWith(client);
+  const host = memoryHost();
+  cloud.attach(host);
+  const queue = async (entry) => {
+    await cloud.queueTxnDelete({ attachments: [], ...entry });
+    return host.stores.outbox.get(`txn:${entry.uid}`);
+  };
+  assert.equal((await queue({ uid: 'new-pending', approvalIsNew: true, approvalStatus: 'pending' })).withdraw, true);
+  assert.equal((await queue({ uid: 'new-sent-back', approvalIsNew: true, approvalStatus: 'needs_changes' })).withdraw, true);
+  assert.equal((await queue({ uid: 'new-rejected', approvalIsNew: true, approvalStatus: 'rejected' })).withdraw, true);
+  assert.equal((await queue({ uid: 'approved', approvalIsNew: true, approvalStatus: 'approved' })).withdraw, false);
+  assert.equal((await queue({ uid: 'edit-pending', approvalIsNew: false, approvalStatus: 'pending' })).withdraw, false);
+  assert.equal((await queue({ uid: 'plain' })).withdraw, false);
+});
+
+test('a dismissed approval request does not bring a deleted entry back', async () => {
+  const request = (extra) => ({
+    id: 1, uid: 'u1', status: 'pending', decision_reason: null, old_row: null, created_at: '2026-01-01T00:00:00Z',
+    new_row: { uid: 'u1', type: 'expense', amount: 5, txn_date: '2026-01-01', notes: 'lunch', attachments: [] },
+    ...extra
+  });
+  for (const [label, dismissed, expectRestored] of [['dismissed', '2026-01-02T00:00:00Z', false], ['live', null, true]]) {
+    const { client } = fakeSupabase({ change_requests: [request({ dismissed_at: dismissed })] });
+    const cloud = cloudWith(client);
+    const host = memoryHost();
+    cloud.attach(host);
+    await cloud._test.pullAll('owner');
+    const restored = host.put.filter((p) => p.store === 'transactions');
+    assert.equal(restored.length > 0, expectRestored, `${label} request`);
+    if (expectRestored) assert.equal(restored[0].record.approvalStatus, 'pending');
+  }
+});
+
+test('company totals come from the server so internal transfers are netted once', async () => {
+  const { client, log } = fakeSupabase({}, { admin_ledger_totals: { received: 1000, expenses: 200, transferred: 0 } });
+  const cloud = cloudWith(client);
+  cloud.attach(memoryHost());
+  const totals = await cloud.companyTotals();
+  assert.deepEqual(log.rpc.map((call) => call.name), ['admin_ledger_totals']);
+  assert.deepEqual({ ...totals }, { received: 1000, expense: 200, transfer: 0 });
+});
+
+async function resetLink(window) {
+  let request;
+  const client = { auth: { onAuthStateChange() {}, resetPasswordForEmail: async (email, options) => { request = { email, options }; return { error: null }; } } };
+  const cloud = cloudWith(client, window.config, window.extra);
+  await cloud.resetPassword('staff@example.test');
+  return request;
+}
+
+test('password reset from the Android app links to the public web address', async () => {
+  const request = await resetLink({
+    config: { webAppUrl: 'https://wofl.example/app/' },
+    extra: { location: { origin: 'https://appassets.wofl.local', pathname: '/index.html', hostname: 'appassets.wofl.local' }, Android: {} }
+  });
+  const link = new URL(request.options.redirectTo);
+  assert.equal(link.origin + link.pathname, 'https://wofl.example/app/');
+  assert.equal(link.searchParams.get('password_recovery'), '1');
+});
+
+test('password reset from the Android app refuses to send a link that cannot open', async () => {
+  await assert.rejects(resetLink({
+    config: {},
+    extra: { location: { origin: 'https://appassets.wofl.local', pathname: '/index.html', hostname: 'appassets.wofl.local' }, Android: {} }
+  }), /webAppUrl/);
+});
+
+test('password reset in a normal browser still uses the page address', async () => {
+  const request = await resetLink({
+    config: { webAppUrl: 'https://wofl.example/app/' },
+    extra: { location: { origin: 'https://site.example', pathname: '/wofl/index.html', hostname: 'site.example' } }
+  });
+  assert.equal(request.options.redirectTo, 'https://site.example/wofl/index.html?password_recovery=1');
+});

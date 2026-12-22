@@ -8,7 +8,17 @@ permissions:
 concurrency:
   group: release
 jobs:
+  # Phones install what this workflow publishes, so the same tests as the web app gate it.
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test tests/*.test.js
   build:
+    needs: test
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
