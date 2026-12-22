@@ -130,6 +130,12 @@
   const recentEntriesCard = card('Latest entries', 'admView-overview');
   el('p', 'Most recent approved activity in the selected report period.', recentEntriesCard, 'sub');
   const recentEntriesList = el('div', null, recentEntriesCard, 'adm-overview-list');
+  const viewAllRecent = el('button', 'View all entries', recentEntriesCard, 'linkbtn adm-viewall');
+  viewAllRecent.type = 'button';
+  viewAllRecent.onclick = () => openDrill(listView('All entries', currentEntries()));
+  const viewAllCategories = el('button', 'View all categories', topCategoriesCard, 'linkbtn adm-viewall');
+  viewAllCategories.type = 'button';
+  viewAllCategories.onclick = () => openDrill(categoriesView());
 
   async function loadTeamLinks(profiles) {
     try {
@@ -248,6 +254,144 @@
     });
   }
 
+  // ---- Drill-down: touch a category or an entry on Home to see what is behind it.
+  const drill = el('dialog', null, document.body, 'adm-drill');
+  drill.setAttribute('aria-labelledby', 'admDrillTitle');
+  const trail = [];
+  let skipPop = false;
+  const currentEntries = () => txns.filter((x) => !x.deleted_at && within(x, span(periodSelect.value)));
+  const sortNewest = (items) => [...items].sort((a, b) => b.txn_date.localeCompare(a.txn_date) || String(b.created_at || '').localeCompare(String(a.created_at || '')));
+  const sum = (items) => items.reduce((total, x) => total + Number(x.amount), 0);
+  const label = (x) => x.vendor || x.category || (x.type === 'received' ? 'Cash received' : x.employee_name ? `Transfer to ${x.employee_name}` : 'Cash transfer');
+  const periodText = () => (periodSelect.value === 'All time' ? 'All time' : `${periodSelect.value} (${span(periodSelect.value).from || 'start'} to ${span(periodSelect.value).to || 'today'})`);
+
+  function paintDrill() {
+    const view = trail[trail.length - 1];
+    drill.replaceChildren();
+    const bar = el('div', null, drill, 'adm-drill-bar');
+    if (trail.length > 1) {
+      const back = el('button', '‹ Back', bar, 'linkbtn');
+      back.type = 'button';
+      back.onclick = () => { trail.pop(); paintDrill(); };
+    }
+    el('h2', view.title, bar).id = 'admDrillTitle';
+    const close = el('button', 'Close', bar, 'linkbtn');
+    close.type = 'button';
+    close.onclick = () => drill.close();
+    if (view.sub) el('p', view.sub, drill, 'sub');
+    view.render(el('div', null, drill));
+    drill.scrollTop = 0;
+  }
+  function openDrill(view) {
+    trail.push(view);
+    paintDrill();
+    if (!drill.open) { drill.showModal(); history.pushState({ admDrill: 1 }, ''); }
+  }
+  drill.addEventListener('close', () => {
+    trail.length = 0;
+    if (history.state && history.state.admDrill) { skipPop = true; history.back(); }
+  });
+  drill.addEventListener('click', (event) => { if (event.target === drill) drill.close(); });
+  addEventListener('popstate', () => {
+    if (skipPop) { skipPop = false; return; }
+    if (!drill.open) return;
+    if (trail.length > 1) { trail.pop(); paintDrill(); history.pushState({ admDrill: 1 }, ''); } else drill.close();
+  });
+
+  function tile(parent, name, value) {
+    const box = el('div', null, parent, 'adm-drill-tile');
+    el('span', name, box);
+    el('strong', value, box);
+  }
+  function bar(parent, name, amount, share, onclick) {
+    const row = el('button', null, parent, 'adm-spend-row adm-tap');
+    row.type = 'button';
+    row.onclick = onclick;
+    const head = el('div', null, row, 'adm-spend-head');
+    el('span', name, head);
+    el('strong', `AED ${money(amount)}`, head);
+    el('div', null, el('div', null, row, 'adm-spend-track'), 'adm-spend-fill').style.width = `${Math.max(4, share * 100)}%`;
+  }
+  function entryRows(parent, items) {
+    if (!items.length) { el('p', 'Nothing to show for this period.', parent, 'adm-empty'); return; }
+    sortNewest(items).slice(0, 200).forEach((entry) => {
+      const item = el('button', null, parent, 'adm-activity-item adm-tap');
+      item.type = 'button';
+      item.onclick = () => openDrill(entryView(entry));
+      el('span', entry.type === 'expense' ? '−' : entry.type === 'received' ? '+' : '↗', item, 'adm-activity-icon').setAttribute('aria-hidden', 'true');
+      const copy = el('div', null, item, 'adm-activity-copy');
+      el('strong', label(entry), copy);
+      el('span', [names.get(entry.user_id) || 'Staff', entry.txn_date, entry.subcategory].filter(Boolean).join(' · '), copy);
+      el('strong', `AED ${money(entry.amount)}`, item, `adm-activity-amount is-${entry.type || 'expense'}`);
+    });
+    if (items.length > 200) el('p', `Showing the newest 200 of ${items.length}. Download the list for all of them.`, parent, 'sub');
+  }
+  function downloads(parent, title, items) {
+    woflExportButtons(parent, () => {
+      const rows = sortNewest(items).map((x) => [x.txn_date, names.get(x.user_id) || 'Staff', label(x), x.invoice_number || '', x.type, +(x.amount - (x.vat_amount || 0)).toFixed(2), +(x.vat_amount || 0), +x.amount]);
+      const total = (i) => Math.round(rows.reduce((t, r) => t + r[i], 0) * 100) / 100;
+      return { title, name: `wofl-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`, head: ['Date', 'Person', 'Details', 'Invoice', 'Type', 'Net', 'VAT', 'Gross'], rows, total: ['TOTAL', '', '', '', '', total(5), total(6), total(7)] };
+    }, !items.length);
+  }
+  function listView(title, items) {
+    return { title, sub: periodText(), render(body) {
+      tile(el('div', null, body, 'adm-drill-tiles'), 'Total', `AED ${money(sum(items))}`);
+      entryRows(body, items);
+      downloads(body, title, items);
+    } };
+  }
+  function categoryView(category, subcategory) {
+    const all = currentEntries().filter((x) => x.type === 'expense');
+    const items = all.filter((x) => (x.category || 'Other') === category && (subcategory === undefined || (x.subcategory || 'General') === subcategory));
+    return { title: subcategory === undefined ? category : `${category} · ${subcategory}`, sub: periodText(), render(body) {
+      const tiles = el('div', null, body, 'adm-drill-tiles');
+      tile(tiles, 'Total', `AED ${money(sum(items))}`);
+      tile(tiles, 'Entries', String(items.length));
+      tile(tiles, 'Share of expenses', `${sum(all) ? (sum(items) / sum(all) * 100).toFixed(1) : '0.0'}%`);
+      const subs = new Map();
+      if (subcategory === undefined) items.forEach((x) => subs.set(x.subcategory || 'General', (subs.get(x.subcategory || 'General') || 0) + Number(x.amount)));
+      if (subs.size > 1) {
+        el('h3', 'By subcategory', body);
+        [...subs].sort((a, b) => b[1] - a[1]).forEach(([name, amount]) => bar(body, name, amount, amount / sum(items), () => openDrill(categoryView(category, name))));
+        el('h3', 'Entries', body);
+      }
+      entryRows(body, items);
+      downloads(body, `${category}${subcategory === undefined ? '' : ` ${subcategory}`} expenses`, items);
+    } };
+  }
+  function categoriesView() {
+    const items = currentEntries().filter((x) => x.type === 'expense');
+    return { title: 'Spending by category', sub: periodText(), render(body) {
+      const totals = new Map();
+      items.forEach((x) => totals.set(x.category || 'Other', (totals.get(x.category || 'Other') || 0) + Number(x.amount)));
+      if (!totals.size) el('p', 'No approved expenses in this period yet.', body, 'adm-empty');
+      [...totals].sort((a, b) => b[1] - a[1]).forEach(([name, amount]) => bar(body, name, amount, amount / sum(items), () => openDrill(categoryView(name))));
+    } };
+  }
+  function entryView(x) {
+    return { title: label(x), sub: `${x.type || 'expense'} · ${x.txn_date}`, render(body) {
+      const rows = [['Amount', `AED ${money(x.amount)}`], ['Type', x.type], ['Date', x.txn_date], ['Person', names.get(x.user_id) || 'Staff'],
+        ['Category', x.category], ['Subcategory', x.subcategory], ['Vendor', x.vendor], ['Vendor TRN', x.vendor_trn], ['Invoice number', x.invoice_number],
+        ['VAT', x.vat_amount != null && x.vat_amount !== '' ? `AED ${money(x.vat_amount)}` : ''], ['Employee', x.employee_name], ['Received from', x.source_employee_name || x.source],
+        ['Notes', x.notes], ['Recorded by', x.recorded_by], ['Saved', x.created_at && x.created_at.slice(0, 16).replace('T', ' ')]].filter(([, v]) => v);
+      const list = el('dl', null, body, 'adm-drill-facts');
+      rows.forEach(([name, value]) => { el('dt', name, list); el('dd', String(value), list); });
+      const files = x.attachments || [];
+      el('h3', 'Receipts', body);
+      if (!files.length) el('p', 'No receipt attached.', body, 'adm-empty');
+      files.forEach((file, i) => {
+        if (!file.path || file.archived) { el('p', `Receipt ${i + 1} has been archived.`, body, 'sub'); return; }
+        const button = el('button', `View receipt ${i + 1}`, body, 'btn btn-secondary btn-block');
+        button.type = 'button';
+        button.onclick = async () => {
+          const { data, error } = await sb.storage.from('receipts').createSignedUrl(file.path, 300);
+          if (error) { button.textContent = `Could not open receipt: ${error.message}`; return; }
+          location.href = data.signedUrl;
+        };
+      });
+    } };
+  }
+
   function renderOverview() {
     renderBadge();
     const balance = companyTotals.received - companyTotals.expenses - companyTotals.transferred;
@@ -273,7 +417,10 @@
     } else {
       const highest = topCategories[0][1];
       topCategories.forEach(([category, amount]) => {
-        const item = el('div', null, topCategoriesList, 'adm-spend-row');
+        const item = el('button', null, topCategoriesList, 'adm-spend-row adm-tap');
+        item.type = 'button';
+        item.setAttribute('aria-label', `${category}, AED ${money(amount)}. Show entries`);
+        item.onclick = () => openDrill(categoryView(category));
         const head = el('div', null, item, 'adm-spend-head');
         el('span', category, head);
         el('strong', `AED ${money(amount)}`, head);
@@ -284,6 +431,8 @@
       });
     }
 
+    viewAllCategories.hidden = !topCategories.length;
+    viewAllRecent.hidden = !periodEntries.length;
     recentEntriesList.replaceChildren();
     const recentEntries = periodEntries
       .sort((a, b) => b.txn_date.localeCompare(a.txn_date)
@@ -294,7 +443,9 @@
     } else {
       recentEntries.forEach((entry) => {
         const type = entry.type || 'expense';
-        const item = el('article', null, recentEntriesList, 'adm-activity-item');
+        const item = el('button', null, recentEntriesList, 'adm-activity-item adm-tap');
+        item.type = 'button';
+        item.onclick = () => openDrill(entryView(entry));
         const icon = el('span', type === 'expense' ? '−' : type === 'received' ? '+' : '↗', item, 'adm-activity-icon');
         icon.setAttribute('aria-hidden', 'true');
         const copy = el('div', null, item, 'adm-activity-copy');

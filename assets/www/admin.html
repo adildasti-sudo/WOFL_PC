@@ -237,6 +237,25 @@
   .adm-date { flex: 1 1 130px; min-width: 0; font-size: 12px; font-weight: 600; color: var(--espresso-soft); }
   .adm-date[hidden] { display: none; }
   .adm-table tbody tr.adm-total { font-weight: 750; background: var(--brand-soft); }
+  /* Touchable Home items and the drill-down panel */
+  .adm-tap { appearance: none; width: 100%; margin: 0; border: 0; border-bottom: 1px solid var(--border); border-radius: 14px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  .adm-tap:last-child { border-bottom: 0; }
+  .adm-tap:hover, .adm-tap:focus-visible { background: var(--brand-soft); outline: none; }
+  .adm-tap:active { transform: scale(.99); }
+  .adm-viewall { margin-top: 8px; min-height: 44px; }
+  .adm-drill { width: min(600px, calc(100vw - 24px)); max-height: calc(100dvh - 40px); padding: 0 18px 18px; border: 1px solid var(--border); border-radius: 24px; background: var(--card); color: var(--espresso); overflow: auto; overscroll-behavior: contain; }
+  .adm-drill::backdrop { background: rgba(41, 28, 34, .45); }
+  .adm-drill-bar { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 10px; padding: 14px 0 10px; background: var(--card); }
+  .adm-drill-bar h2 { flex: 1; min-width: 0; margin: 0; font-size: 18px; overflow-wrap: anywhere; }
+  .adm-drill h3 { margin: 18px 0 6px; font-size: 14px; }
+  .adm-drill-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin: 6px 0 10px; }
+  .adm-drill-tile { padding: 10px 12px; border-radius: 14px; background: var(--brand-soft); }
+  .adm-drill-tile span { display: block; font-size: 11.5px; color: var(--espresso-soft); }
+  .adm-drill-tile strong { display: block; margin-top: 3px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .adm-drill-facts { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); gap: 0 12px; margin: 8px 0 0; }
+  .adm-drill-facts dt, .adm-drill-facts dd { margin: 0; padding: 9px 0; border-bottom: 1px solid var(--border); font-size: 13.5px; overflow-wrap: anywhere; }
+  .adm-drill-facts dt { color: var(--espresso-soft); }
+  .adm-drill .adm-activity-copy strong { white-space: normal; }
 </style>
 </head>
 <body class="admin-page is-guest">
