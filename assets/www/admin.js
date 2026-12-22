@@ -244,7 +244,7 @@
       if (!items.length) { log('admArchiveLog', 'Nothing to archive for that month.'); return; }
 
       const entries = [];
-      const csv = ['"File","Date","Type","Amount","Notes","Recorded by","Staff account"'];
+      const index = [['File', 'Date', 'Type', 'Amount', 'Notes', 'Recorded by', 'Staff account']];
       let done = 0; let failed = 0; let totalBytes = 0;
       const queue = items.slice();
       async function worker() {
@@ -256,8 +256,7 @@
             const name = `${month}/${it.who}/${it.date}_${it.type}_${Number(it.amount).toFixed(2)}_${String(it.a.id).slice(0, 8)}.${extFor(it.a.mime)}`;
             entries.push({ name, data: buf });
             totalBytes += buf.length;
-            const q = (v) => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`;
-            csv.push([q(name), q(it.date), q(it.type), q(it.amount), q(it.notes), q(it.recordedBy), q(it.who)].join(','));
+            index.push([name, it.date, it.type, Number(it.amount), it.notes || '', it.recordedBy || '', it.who || '']);
           }
           done += 1;
           log('admArchiveLog', `Downloading receipts\u2026 ${done} of ${items.length}`);
@@ -266,7 +265,9 @@
       await Promise.all([worker(), worker(), worker(), worker()]);
       if (failed) { log('admArchiveLog', `${failed} receipt(s) could not be downloaded, so nothing was changed. Check your connection and try again.`); return; }
 
-      entries.push({ name: `${month}/index.csv`, data: new TextEncoder().encode('\ufeff' + csv.join('\r\n')) });
+      const book = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(index), 'Receipts');
+      entries.push({ name: `${month}/index.xlsx`, data: new Uint8Array(XLSX.write(book, { bookType: 'xlsx', type: 'array' })) });
       const blob = buildZip(entries);
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a'); a.href = url; a.download = `WOFL-receipts-${month}.zip`;
@@ -351,25 +352,29 @@
     return { txns, emps, profiles, settings, claims };
   }
 
-  $('admCsvBtn').addEventListener('click', async () => {
+  // All entries: Excel has every column; PDF and JPEG show the main ones.
+  woflExportButtons($('admEntriesExport'), async () => {
     log('admBackupLog', 'Collecting entries\u2026');
-    try {
-      const { txns, profiles, settings } = await loadEverything();
-      const nameOf = new Map();
-      profiles.forEach((p) => nameOf.set(p.user_id, p.email));
-      settings.forEach((s) => { if (s.profile && s.profile.fullName) nameOf.set(s.user_id, s.profile.fullName); });
-      const q = (v) => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`;
-      const head = ['Staff', 'Branch', 'Date', 'Type', 'Category', 'Subcategory', 'Employee / source', 'Amount (AED)', 'Notes', 'Vendor', 'Invoice number', 'VAT amount (AED)', 'Vendor TRN', 'Recorded by', 'Receipts', 'Archived receipts', 'Created', 'Deleted'];
-      const branch = new Map(); settings.forEach((s) => branch.set(s.user_id, s.profile && s.profile.branch));
-      const rows = txns.map((t) => [
+    const { txns, profiles, settings } = await loadEverything();
+    const nameOf = new Map();
+    profiles.forEach((p) => nameOf.set(p.user_id, p.email));
+    settings.forEach((s) => { if (s.profile && s.profile.fullName) nameOf.set(s.user_id, s.profile.fullName); });
+    const head = ['Staff', 'Branch', 'Date', 'Type', 'Category', 'Subcategory', 'Employee / source', 'Amount (AED)', 'Notes', 'Vendor', 'Invoice number', 'VAT amount (AED)', 'Vendor TRN', 'Recorded by', 'Receipts', 'Archived receipts', 'Created', 'Deleted'];
+    const branch = new Map(); settings.forEach((s) => branch.set(s.user_id, s.profile && s.profile.branch));
+    const rows = txns.map((t) => [
         nameOf.get(t.user_id), branch.get(t.user_id), t.txn_date, t.type, t.category, t.subcategory,
         t.type === 'transfer' ? t.employee_name : (t.type === 'received' ? (t.source === 'employee' ? `Employee: ${t.source_employee_name}` : 'Bank') : ''),
-        t.type === 'received' ? t.amount : -t.amount, t.notes, t.vendor, t.invoice_number, t.vat_amount, t.vendor_trn, t.recorded_by,
+        Number(t.type === 'received' ? t.amount : -t.amount), t.notes, t.vendor, t.invoice_number, t.vat_amount, t.vendor_trn, t.recorded_by,
         (t.attachments || []).length, (t.attachments || []).filter((a) => a.archived).length, t.created_at, t.deleted_at || ''
-      ].map(q).join(','));
-      download(`WOFL-all-entries-${new Date().toISOString().slice(0, 10)}.csv`, 'text/csv', '\ufeff' + [head.map(q).join(','), ...rows].join('\r\n'));
-      log('admBackupLog', `Downloaded ${txns.length} entries (including deleted ones, marked in the last column).`);
-    } catch (err) { log('admBackupLog', `Failed: ${err.message || err}`); }
+    ]);
+    log('admBackupLog', `${txns.length} entries (deleted ones are marked in the last column).`);
+    return {
+      title: 'All entries', name: `WOFL-all-entries-${new Date().toISOString().slice(0, 10)}`, head, rows,
+      print: {
+        head: ['Date', 'Staff', 'Type', 'Category', 'Vendor', 'Amount (AED)', 'Notes', 'Deleted'],
+        rows: txns.map((t) => [t.txn_date, nameOf.get(t.user_id) || '', t.type, t.category || '', t.vendor || '', Number(t.type === 'received' ? t.amount : -t.amount), t.notes || '', t.deleted_at ? 'Yes' : ''])
+      }
+    };
   });
 
   $('admJsonBtn').addEventListener('click', async () => {

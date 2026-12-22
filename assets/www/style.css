@@ -1102,3 +1102,7 @@ button.topbar-brand { appearance: none; border: 0; background: none; padding: 0;
 .appearance-zone .field + .btn, .appearance-zone .field + .field { margin-top: 12px; }
 .cash-count form .btn { margin-top: 12px; }
 #view-reports .report-preview-row strong { white-space: nowrap; }
+
+/* ---------------------------------- Export buttons ---------------------------------- */
+.export-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 12px 0 10px; }
+.export-row .btn { width: 100%; padding-inline: 6px; }

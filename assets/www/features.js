@@ -76,8 +76,8 @@
     e.target.reset(); renderCounts(); showToast('Cash count saved');
   });
 
-  // ---- VAT by vendor and accounting CSV (follows the period chosen on Reports)
-  const vat = make('<section class="report-preview"><div></div><button type="button" class="btn btn-secondary btn-block">Download accounting CSV</button></section>');
+  // ---- VAT by vendor and its downloads (follows the period chosen on Reports)
+  const vat = make('<section class="report-preview"><div></div></section>');
   $('view-reports').querySelector('.export-actions').before(vat);
   const expenses = () => balanceTransactions(filterByRange(state.transactions, getReportRange())).filter((t) => t.type === 'expense');
   const renderVat = () => {
@@ -86,18 +86,11 @@
     const rows = [...by].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
     vat.firstChild.replaceChildren(line('VAT by vendor', formatMoney(rows.reduce((s, [, v]) => s + v, 0))), ...rows.map(([n, v]) => line(n, formatMoney(v))));
   };
-  window.woflCsv = (name, rows) => {
-    const cell = (v) => { let s = String(v ?? ''); if (typeof v !== 'number' && /^[=+\-@]/.test(s)) s = `'${s}`; return `"${s.replace(/"/g, '""')}"`; };
-    const a = node('a', ''); a.download = name;
-    a.href = URL.createObjectURL(new Blob(['\ufeff' + rows.map((r) => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv' }));
-    a.click();
-  };
-  vat.querySelector('button').onclick = () => {
-    const s = woflLedger();
-    woflCsv('wofl-cash-statement.csv', [['Date', 'Details', 'Vendor', 'TRN', 'Invoice', 'Category', 'In (Dr)', 'Out (Cr)', 'Balance', 'VAT', 'Notes'],
-      ['', 'Opening balance', '', '', '', '', '', '', s.opening],
-      ...s.rows.map(({ t, moneyIn, moneyOut, balance }) => [t.date, entryTitle(t), t.vendor, t.vendorTrn, t.invoiceNumber, t.category, moneyIn || '', moneyOut || '', balance, t.vatAmount ?? '', t.notes])]);
-  };
+  woflExportButtons(vat, () => ({
+    title: `VAT and expenses · ${rangeLabel(getReportRange())}`, name: 'wofl-vat-expenses',
+    head: ['Date', 'Vendor', 'TRN', 'Invoice', 'Category', 'Net', 'VAT', 'Gross'],
+    rows: expenses().map((t) => [t.date, t.vendor || '', t.vendorTrn || '', t.invoiceNumber || '', t.category || '', +(t.amount - Number(t.vatAmount || 0)).toFixed(2), Number(t.vatAmount || 0), Number(t.amount)])
+  }));
 
   // ---- PIN and low-cash settings on the profile screen
   const prefs = make(`<section class="appearance-zone"><h3>App lock and alerts</h3><p></p>

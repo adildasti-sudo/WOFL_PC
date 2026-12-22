@@ -931,7 +931,7 @@
     addReports();
   }
 
-  // Every report: heading row, rows, then a totals row. All download as CSV.
+  // Every report: heading row, rows, then a totals row. All download as Excel, PDF or JPEG.
   let chosen = 'Cash statement';
   function addReports() {
     const range = span(periodSelect.value);
@@ -1025,16 +1025,12 @@
           });
         }
       }
-      const button = el('button', `Download ${chosen} (CSV)`, body, 'btn btn-secondary btn-block');
-      button.type = 'button';
-      button.disabled = !data.length;
-      button.onclick = () => {
-        const cell = (v) => { let text = String(v ?? ''); if (typeof v !== 'number' && /^[=+\-@]/.test(text)) text = `'${text}`; return `"${text.replace(/"/g, '""')}"`; };
-        const link = el('a');
-        link.href = URL.createObjectURL(new Blob(['\ufeff' + [head, ...data, ...(foot ? [foot] : [])].map((r) => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv' }));
-        link.download = `wofl-${chosen.toLowerCase().replace(/ /g, '-')}-${comparing ? 'comparison' : `${range.from || 'start'}-${range.to || 'today'}`}.csv`;
-        link.click();
-      };
+      el('p', `Download ${chosen}`, body, 'sub');
+      woflExportButtons(body, () => ({
+        title: `${chosen}${comparing ? '' : ` · ${periodSelect.value}`}`,
+        name: `wofl-${chosen.toLowerCase().replace(/ /g, '-')}-${comparing ? 'comparison' : `${range.from || 'start'}-${range.to || 'today'}`}`,
+        head, rows: data, total: foot
+      }), !data.length);
     };
     Object.keys(reports).forEach((name) => {
       const chip = el('button', name, picker, 'chip');
