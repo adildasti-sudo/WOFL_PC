@@ -359,7 +359,7 @@
           <h2>Backups</h2>
           <p class="sub">Download copies regularly and store them somewhere safe. Receipt photos are saved separately in monthly ZIP files.</p>
           <div class="adm-actions">
-            <button class="btn btn-secondary" id="admCsvBtn" type="button">Entries — CSV</button>
+            <div id="admEntriesExport" style="flex: 1 1 100%"><p class="sub">All entries</p></div>
             <button class="btn btn-secondary" id="admJsonBtn" type="button">Full data — JSON</button>
           </div>
           <div class="adm-log" id="admBackupLog" role="status"></div>
@@ -384,6 +384,8 @@
   </form>
 </dialog>
 <script src="./lock.js"></script>
+<script src="./lib/xlsx.full.min.js"></script>
+<script src="./export.js"></script>
 <script src="./config.js?v=2"></script>
 <script src="./lib/supabase.min.js"></script>
 <script src="./admin.js?v=5"></script>
