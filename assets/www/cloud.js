@@ -262,6 +262,7 @@
     await host.dbPut('outbox', {
       key, kind, uid, ts: Date.now() + Math.random(),
       deleted: !!((extra && extra.deleted) || (prev && prev.deleted && !(extra && extra.undelete))),
+      withdraw: !!((extra && extra.withdraw) || (prev && prev.withdraw && !(extra && extra.undelete))),
       paths, attempts: 0, error: ''
     });
     await refreshPending();
@@ -319,10 +320,20 @@
     return { needsConfirmation: false };
   }
 
+  // The emailed link opens in a browser. Inside the Android app the page address
+  // (appassets.wofl.local) only exists in the app, so the public web address is used.
+  function recoveryBaseUrl() {
+    const inApp = !!window.Android || (window.location && window.location.hostname === 'appassets.wofl.local');
+    if (!inApp) return `${window.location.origin}${window.location.pathname}`;
+    const web = String(cfg.webAppUrl || '').trim();
+    if (!web) throw new Error('Password reset from the app needs webAppUrl to be set in config.js.');
+    return web;
+  }
+
   async function resetPassword(idText) {
     const email = loginId(idText);
     if (!email || !email.includes('@')) throw new Error('Enter the email address for your account first.');
-    const redirectTo = new URL(`${window.location.origin}${window.location.pathname}`);
+    const redirectTo = new URL(recoveryBaseUrl());
     redirectTo.searchParams.set('password_recovery', '1');
     const { error } = await client().auth.resetPasswordForEmail(email, {
       redirectTo: redirectTo.toString()
@@ -463,7 +474,12 @@
   // Queue API used by app.js
   // -------------------------------------------------------------------------
   const queueTxn = (t, opts) => putOutbox('txn', t.uid, { paths: opts && opts.removedPaths, undelete: true });
-  const queueTxnDelete = (t) => putOutbox('txn', t.uid, { deleted: true, paths: (t.attachments || []).filter((a) => a.path).map((a) => a.path) });
+  // An entry the administrator never approved has nothing to delete on the server; its
+  // approval request must be closed instead, or the entry comes back on the next sync.
+  const neverApproved = (t) => !!(t.approvalIsNew && ['pending', 'needs_changes', 'rejected'].includes(t.approvalStatus));
+  const queueTxnDelete = (t) => putOutbox('txn', t.uid, {
+    deleted: true, withdraw: neverApproved(t), paths: (t.attachments || []).filter((a) => a.path).map((a) => a.path)
+  });
   const queueClaim = (claim) => putOutbox('claim', claim.uid, { undelete: true });
   const queueClaimDelete = (claim) => putOutbox('claim', claim.uid, {
     deleted: true, paths: (claim.attachments || []).filter((a) => a.path).map((a) => a.path)
@@ -545,6 +561,10 @@
     let rec = await host.dbGetByUid('transactions', item.uid);
     if (!rec) {
       if (item.deleted) {
+        if (item.withdraw) {
+          const { error: withdrawError } = await client().rpc('withdraw_change_request', { p_uid: item.uid });
+          if (withdrawError) throw withdrawError;
+        }
         const { error: cancelError } = await client().rpc('cancel_cash_transfer', { p_sender_uid: item.uid });
         if (cancelError) throw cancelError;
         const { error } = await client().from('transactions').update({ deleted_at: new Date().toISOString(), attachments: [] }).eq('user_id', userId).eq('uid', item.uid);
@@ -845,18 +865,16 @@
     return data;
   }
 
+  // The database nets out transfers between app accounts, so the totals agree with
+  // the month-close balance and the admin screens.
   async function companyTotals() {
-    const sum = { received: 0, expense: 0, transfer: 0 };
-    for (let from = 0; ; from += 1000) {
-      const { data, error } = await client().from('transactions').select('type,amount,source').is('deleted_at', null)
-        .order('user_id').order('uid').range(from, from + 999);
-      if (error) throw error;
-      data.forEach((t) => {
-        if (t.type === 'received' && t.source === 'transfer') return;
-        sum[t.type] += Number(t.amount);
-      });
-      if (data.length < 1000) return sum;
-    }
+    const { data, error } = await client().rpc('admin_ledger_totals');
+    if (error) throw error;
+    return {
+      received: Number(data && data.received || 0),
+      expense: Number(data && data.expenses || 0),
+      transfer: Number(data && data.transferred || 0)
+    };
   }
 
   async function pullAll(userId) {
@@ -918,7 +936,7 @@
     const latestRequests = new Map();
     for (let from = 0; ; from += 1000) {
       const { data, error } = await client().from('change_requests')
-        .select('id,uid,status,decision_reason,old_row,new_row,created_at')
+        .select('id,uid,status,decision_reason,old_row,new_row,created_at,dismissed_at')
         .eq('user_id', userId).order('id', { ascending: false }).range(from, from + 999);
       if (error) throw error;
       for (const request of data) {
@@ -928,6 +946,7 @@
     }
     for (const request of latestRequests.values()) {
       if (pending.has(`txn:${request.uid}`)) continue;
+      if (request.dismissed_at) continue; // deleted or withdrawn by its owner
       const local = await host.dbGetByUid('transactions', request.uid);
       if (request.status === 'approved' && request.new_row.deleted_at) {
         if (local) await host.dbDelete('transactions', local.id);
@@ -1270,6 +1289,6 @@
     queueTxn, queueTxnDelete, queueClaim, queueClaimDelete, queueEmp, queueEmpDelete, queueSettings, afterRestore, pendingCount, pendingDetails, retryPending, legacyInfo, dismissMigration,
     imageUrl, hydrate, exportDataUrl, companyTotals, incomingTransfers, decideCashTransfer,
     requestVendor,
-    _test: { compressImageBlob, dataUrlToBlob, blobToDataUrl, txnRow, localTxnFromRow, supportsWebp, uploadAttachment, processClaim, requestVendor, pullVendorRequests }
+    _test: { processTxn, pullAll, putOutbox, compressImageBlob, dataUrlToBlob, blobToDataUrl, txnRow, localTxnFromRow, supportsWebp, uploadAttachment, processClaim, requestVendor, pullVendorRequests }
   };
 }());

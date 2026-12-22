@@ -122,6 +122,8 @@
   const closures = el('div', 'Loading month closes…', closeCard, 'adm-log');
   const now = new Date();
   let staff = [], txns = [], names = new Map(), companyTotals = { received: 0, expenses: 0, transferred: 0 };
+  // Transfers the recipient confirmed stay inside the company: the receiving account holds that cash.
+  let internalTransfers = new Set();
   const topCategoriesCard = card('Top spending categories', 'admView-overview');
   el('p', 'Approved expenses in the selected report period.', topCategoriesCard, 'sub');
   const topCategoriesList = el('div', null, topCategoriesCard, 'adm-overview-list');
@@ -301,6 +303,17 @@
         el('span', detail, copy);
         el('strong', `AED ${money(entry.amount)}`, item, `adm-activity-amount is-${type}`);
       });
+    }
+  }
+
+  async function loadInternalTransfers() {
+    const keys = new Set();
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await sb.from('cash_transfer_requests').select('sender_user_id,sender_uid')
+        .eq('status', 'confirmed').order('id').range(from, from + 999);
+      if (error) throw error;
+      data.forEach((r) => keys.add(`${r.sender_user_id}|${r.sender_uid}`));
+      if (data.length < 1000) return keys;
     }
   }
 
@@ -516,6 +529,34 @@
       if (c.old_row) el('p', `Current: ${describe(c.old_row)}`, d);
       el('p', `Requested: ${describe(c.new_row)}`, d);
       if (c.decided_at) el('p', `Decided ${new Date(c.decided_at).toLocaleString()}${c.decision_reason ? ` · ${c.decision_reason}` : ''}`, d, 'sub');
+      if (c.status === 'needs_changes') {
+        el('p', 'Waiting for the staff member to correct and resubmit. If it is no longer needed, close it so it stops blocking month close.', d, 'sub');
+        const closeError = el('p', '', d, 'adm-msg bad hidden');
+        const closeReason = el('input', null, d);
+        closeReason.type = 'text'; closeReason.maxLength = 500; closeReason.placeholder = 'Reason for closing';
+        closeReason.setAttribute('aria-label', 'Reason for closing this sent-back request');
+        el('button', 'Close request', d, 'btn btn-small btn-secondary').onclick = async (event) => {
+          if (!closeReason.value.trim()) {
+            closeError.textContent = 'Enter a reason before closing this request.';
+            closeError.classList.remove('hidden');
+            closeReason.focus();
+            return;
+          }
+          const button = event.currentTarget;
+          button.disabled = true;
+          const { error: closeFailure } = await sb.rpc('decide_change_request', {
+            p_request_id: c.id, p_action: 'reject', p_reason: closeReason.value.trim(), p_new_row: null
+          });
+          if (closeFailure) {
+            button.disabled = false;
+            closeError.textContent = `Could not close this request: ${closeFailure.message}`;
+            closeError.classList.remove('hidden');
+            return;
+          }
+          await load();
+        };
+        return;
+      }
       if (c.status !== 'pending') return;
       const proposed = { ...c.new_row };
       if (c.new_row.type === 'expense' && !c.new_row.deleted_at) {
@@ -898,7 +939,8 @@
     const list = all.filter((t) => within(t, range));
     const who = (x) => names.get(x.user_id) || 'Staff';
     const what = (x) => `${x.txn_date} · ${who(x)} · ${x.vendor || x.category || x.employee_name || x.type}`;
-    const company = (items) => items.filter((x) => !(x.type === 'received' && x.source === 'transfer'));
+    const company = (items) => items.filter((x) => !(x.type === 'received' && x.source === 'transfer')
+      && !(x.type === 'transfer' && internalTransfers.has(`${x.user_id}|${x.uid}`)));
     const inOf = (x) => (x.type === 'received' ? +x.amount : 0);
     const outOf = (x) => (x.type === 'received' ? 0 : +x.amount);
     const round = (n) => Math.round(n * 100) / 100;
@@ -1036,8 +1078,9 @@
 
   async function load() {
     try {
-      const [t, profiles, settings, company, totalsResult, vendorResult, vendorRequestsResult] = await Promise.all([
+      const [t, internal, profiles, settings, company, totalsResult, vendorResult, vendorRequestsResult] = await Promise.all([
         reportTransactions(),
+        loadInternalTransfers(),
         sb.from('profiles').select('user_id,email,approved,is_admin,last_synced_at,approval_status,approval_reason'),
         sb.from('user_settings').select('user_id,profile'),
         sb.from('company').select('team,categories,policies').eq('id', 1).maybeSingle(),
@@ -1047,6 +1090,7 @@
       ]);
       if (profiles.error || settings.error || company.error || totalsResult.error || vendorResult.error || vendorRequestsResult.error) throw (profiles.error || settings.error || company.error || totalsResult.error || vendorResult.error || vendorRequestsResult.error);
       txns = t;
+      internalTransfers = internal;
       companyTotals = {
         received: Number(totalsResult.data.received || 0),
         expenses: Number(totalsResult.data.expenses || 0),

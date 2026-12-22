@@ -239,7 +239,7 @@ For the staging project that already has the earlier migrations:
    - Test month-close last, using a staging month you are willing to leave closed. Confirm it remains blocked while a request is pending or sent back; after all requests are resolved, close the test month and confirm the closed-month state and balance/report totals. Do not close a production month as part of testing.
 8. Only after the staging checks pass, arrange a production backup, then run `audit_workflow.sql` and `audit_vendor_requests.sql` manually in production SQL Editor, in that order, before deploying the matching app. Do not run the migrations against a live project as a test.
 
-For a brand-new Supabase project, run `supabase/audit_workflow.sql` after `supabase/audit_followup.sql` as the sixth migration, then run `supabase/audit_vendor_requests.sql` as the seventh. When setting up the first administrator, also set its approval status:
+For a brand-new Supabase project, run `supabase/audit_workflow.sql` after `supabase/audit_followup.sql` as the sixth migration, then `supabase/audit_vendor_requests.sql` as the seventh, `supabase/team_registered.sql` as the eighth (without it the staff **Team** tab stays empty) and `supabase/audit_fixes.sql` as the ninth. A project that was set up before `team_registered.sql` existed needs it once, after `audit_followup.sql`. When setting up the first administrator, also set its approval status:
 
 ```sql
 update public.profiles
@@ -276,6 +276,52 @@ For the staging project that already has `audit_workflow.sql`:
 6. As staff, sync/refresh after an admin decision. For approval, confirm the vendor becomes available, the saved expense details and receipts can be resumed, and the expense submits with the approved vendor/TRN. For rejection, correct the proposal or choose an existing vendor and confirm the local expense draft remains available. Reload the app before resuming to confirm the draft persists on that device.
 7. Keep this migration and the matching app version together for any later production release. Never test by applying SQL or using real financial records in production.
 
+## Audit fixes migration
+
+`supabase/audit_fixes.sql` fixes problems found in a code audit of the approval, transfer, reimbursement and month-close rules. It depends on every migration above (including `team_registered.sql`) and must be installed **together with** the matching app version: the new app calls `withdraw_change_request`, and the old app would not know about the changes below. It is safe to run more than once. It replaces database functions and policies and adds one column (`change_requests.dismissed_at`). The only existing rows it changes are approval requests: sent-back ones that were already resubmitted become `superseded`, and rejections stored as `reject` become `rejected`. No amounts, dates, balances, receipts or closed months are changed.
+
+What it fixes:
+
+- A staff edit of an already-approved expense was filed as a second "new expense" and failed on approval with a duplicate-key error. It is now filed as an edit.
+- A resubmitted sent-back request no longer blocks month close, and an administrator can close a sent-back request that was abandoned (**Admin → Approvals**, filter **Sent back**).
+- Rejections are stored as `rejected`. Since `audit_workflow.sql`, they were stored as `reject`, so staff never saw them and the entry kept counting toward their balance.
+- Recording a reimbursement payment no longer fails on the vendor rule. Only an administrator recording the payment of an approved claim is exempt; staff cannot use this to skip the vendor rule.
+- Marking receipts as archived works on closed months and on entries from before vendors existed. Everything else on a closed-month entry stays locked.
+- A transfer that the recipient confirmed is no longer subtracted from the company balance (the receiving account still holds that cash). This changes `admin_ledger_totals()`, the month-close balance, the admin home totals and the company reports. Transfers to people without an app account, and transfers not yet confirmed, behave as before.
+- Deleting an entry on the phone that the administrator never approved now closes its approval request, so it no longer comes back on the next sync and cannot be approved afterwards.
+- Changing a transfer after the recipient confirmed it is refused instead of being silently ignored. The app no longer opens confirmed transfers for editing.
+- Staff cannot delete the receipt files of their own reimbursement claims, and cannot point an approved receipt at a different file without approval.
+
+**Closed months are not recalculated.** If you already closed a month while a confirmed transfer between two app accounts existed, that month's stored closing balance still includes the old double count. Check your closed months under **Admin → Month close** against a cash count before relying on them.
+
+Staging steps (same approach as the earlier migrations):
+
+1. Make a fresh JSON backup. In the **staging** project's SQL Editor, paste `supabase/audit_fixes.sql` and run it. If it errors, stop and keep the full error text.
+2. Check it was installed:
+
+   ```sql
+   select column_name from information_schema.columns
+   where table_schema = 'public' and table_name = 'change_requests' and column_name = 'dismissed_at';
+
+   select p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+   where n.nspname = 'public' and p.proname in ('queue_change_request', 'withdraw_change_request')
+   order by p.proname;
+
+   select status, count(*) from public.change_requests group by status order by status;
+   ```
+
+   The first query returns one row, the second two rows, and the third must not list a `reject` status.
+3. Run the matching app against staging (see the local preview steps above) and test with disposable accounts:
+   - Staff edits the amount of an approved expense. The admin sees it as an **EDIT** with the current and requested values; approving updates the entry.
+   - Staff sends back and resubmits an expense; after approval, month close is no longer blocked. Send back another one and close it from the admin **Sent back** filter.
+   - Reject a staff expense. The staff phone shows **Rejected** with the reason after syncing, and the amount no longer counts toward their balance.
+   - Staff deletes an entry that is still waiting for approval, then syncs: it stays deleted and disappears from the admin queue.
+   - Transfer cash between two linked accounts and confirm it. The company balance does not change; spending by the recipient reduces it once.
+   - Pay an approved reimbursement claim, and archive a closed month's receipts from **Admin**.
+4. Run it in production only after those checks, with a production backup, and release the matching app version at the same time.
+
+Password reset from the Android app: the emailed link opens in a browser, so the app uses `webAppUrl` from `config.js` (the public address of the web app, currently `https://adildasti-sudo.github.io/WOFL_PC/`). Make sure it opens your web app, and that the same address (with `**` at the end) is listed under **Authentication → URL Configuration → Redirect URLs**. The Android build now runs the automated tests first, and the web workflow also applies every migration to a temporary Postgres and runs `tests/db` before it deploys. You can run those database tests yourself with `bash tests/db/run.sh` when a local Postgres is available.
+
 ## Backup, restore, MFA, and operational prerequisites
 
 - Supabase backup schedules, point-in-time recovery, retention, and storage restore options depend on the project's current plan and region. Check **Project → Database → Backups** and the current plan limits in the Supabase dashboard; do not assume the free tier provides scheduled backups or point-in-time recovery. This repository does not create a scheduled backup job or send company data to a third-party service.
@@ -302,6 +348,8 @@ Run these files in **SQL Editor**, one at a time and in this order:
 5. `supabase/audit_followup.sql`
 6. `supabase/audit_workflow.sql`
 7. `supabase/audit_vendor_requests.sql`
+8. `supabase/team_registered.sql`
+9. `supabase/audit_fixes.sql`
 
 Then create your first account through the app. In Supabase SQL Editor, replace the example email below with the email you used and run:
 

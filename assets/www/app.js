@@ -2368,6 +2368,12 @@ async function refreshVendorDirectory() {
 }
 
 function openTransactionModal(id) {
+  // The recipient has confirmed this transfer, so the server will not accept a change to it.
+  const opened = id ? state.transactions.find((x) => x.id === id) : null;
+  if (Cloud.enabled && opened && opened.type === 'transfer' && opened.transferStatus === 'confirmed') {
+    showToast('The recipient already confirmed this transfer. Ask an administrator to correct it.');
+    return;
+  }
   state.editingTxnId = id || null;
   document.getElementById('txnForm').reset();
   document.getElementById('btnToggleVendorRequest').classList.toggle('hidden', !!id);
