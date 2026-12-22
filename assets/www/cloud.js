@@ -1112,7 +1112,7 @@
     } catch (e) {
       await refreshPending().catch(() => {});
       if (isNetworkErr(e)) setStatus({ phase: 'offline', message: 'No connection — will retry automatically.' });
-      else if (isPermissionErr(e)) setStatus({ phase: 'approval', message: 'Waiting for the administrator to approve your account.' });
+      else if (isPermissionErr(e)) setStatus({ phase: 'error', message: `The server refused to sync: ${errText(e)}` });
       else if (isAuthErr(e)) setStatus({ phase: 'signed-out', message: 'Please sign in again.' });
       else setStatus({ phase: 'error', message: errText(e) });
     } finally {

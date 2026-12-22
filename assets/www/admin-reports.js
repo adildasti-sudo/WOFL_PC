@@ -496,10 +496,11 @@
       if (p.user_id === me) return;
       const act = (label, change) => {
         el('button', label, d, 'btn btn-small btn-secondary').onclick = async (event) => {
-          if (!await window.confirmAdminAction(`${label}: ${p.email}?`)) return;
           const button = event.currentTarget;
+          if (!await window.confirmAdminAction(`${label}: ${p.email}?`)) return;
           button.disabled = true;
-          const { error } = await sb.from('profiles').update(change).eq('user_id', p.user_id);
+          const { data: updated, error: updateError } = await sb.from('profiles').update(change).eq('user_id', p.user_id).select('user_id');
+          const error = updateError || (!updated || !updated.length ? { message: 'the database did not allow this change' } : null);
           if (error) {
             button.disabled = false;
             userStatus.textContent = `Could not update ${p.email}: ${error.message}`;
