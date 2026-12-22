@@ -2427,6 +2427,7 @@ function openTransactionModal(id) {
 
   renderVendorRequestHistory();
   renderPendingAttachments();
+  WoflItems.open(id ? state.transactions.find((x) => x.id === id) : null);
   showSheet('modalTransaction');
 }
 
@@ -2483,6 +2484,8 @@ async function handleTxnSubmit(e) {
       showToast('VAT amount must be zero or more');
       return;
     }
+    record.lineItems = WoflItems.collect(record);
+    if (!record.lineItems) return;
     const duplicate = state.transactions.find((item) => item.id !== state.editingTxnId && item.type === 'expense'
       && item.date === date && item.category === record.category && Number(item.amount) === amount
       && item.vendorId === record.vendorId && item.invoiceNumber === record.invoiceNumber);

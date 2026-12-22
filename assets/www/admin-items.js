@@ -1,0 +1,28 @@
+/* Admin: approve UOMs and items; export item lines. */
+(function(){
+const sb=window.woflClient, main=document.getElementById('admView-approvals'); if(!sb||!main)return;
+const box=document.createElement('section'); box.className='adm-card'; box.style.gridColumn='1 / -1'; main.append(box);
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+async function load(){ const [u,i]=await Promise.all(['uoms','items'].map(t=>sb.from(t).select('*')));
+ if(u.error||i.error){box.textContent='Items unavailable: run supabase/items.sql';return;}
+ const uom=id=>(u.data.find(x=>x.id===id)||{}).name;
+ const btn=(t,id)=>`<button class="btn btn-primary btn-small" data-t="${t}" data-id="${id}" data-s="approved">Approve</button> <button class="btn btn-secondary btn-small" data-t="${t}" data-id="${id}" data-s="rejected">Reject</button>`;
+ const num=(f,v)=>`<div class="field field-inline"><input data-f="${f}" aria-label="${f.replace('_',' ')}" type="number" step="any" value="${v}"></div>`;
+ const rows=u.data.filter(x=>x.status==='pending').map(x=>`<tr><td>UOM</td><td>${esc(x.name)}</td><td></td><td></td><td></td><td><div class="item-decide">${btn('uoms',x.id)}</div></td></tr>`)
+ .concat(i.data.filter(x=>x.status==='pending').map(x=>`<tr><td>Item</td><td>${esc(x.name)}</td><td>${esc(uom(x.uom_id))}</td><td>${num('pack_size',x.pack_size)}</td><td>${num('price',x.price)}</td><td><div class="item-decide">${btn('items',x.id)}</div></td></tr>`));
+ const table=(heads,body)=>`<div class="adm-table-wrap"><table class="adm-table"><thead><tr>${heads.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table></div>`;
+ const q=await sb.from('change_requests').select('new_row').eq('status','pending');
+ const pend=(q.data||[]).map(r=>r.new_row).filter(r=>r&&r.line_items).flatMap(r=>r.line_items.map(l=>`<tr>${[r.txn_date,r.vendor,l.name,l.packSize+' '+l.uom,l.qty,l.price,l.total].map(v=>`<td>${esc(v)}</td>`).join('')}</tr>`));
+ box.innerHTML='<h2>Item approvals</h2><p class="sub">New items and UOMs requested by staff.</p>'+(rows.length?table(['Type','Name','UOM','Packing','Price','Decision'],rows.join('')):'<p class="sub">Nothing waiting.</p>')+(pend.length?'<h2>Items on entries awaiting approval</h2>'+table(['Date','Vendor','Item','Packing','Qty','Price','Total'],pend.join('')):'')+'<div class="item-actions"><button class="btn btn-secondary btn-small" data-x>Download item lines (Excel)</button><button class="btn btn-secondary btn-small" data-r>Refresh</button></div>'; }
+async function xl(){ const out=[]; for(let from=0;;from+=1000){ const {data,error}=await sb.from('transactions').select('txn_date,vendor,invoice_number,category,subcategory,recorded_by,line_items').is('deleted_at',null).order('txn_date').order('uid').range(from,from+999);
+  if(error)return alert(error.message);
+  data.forEach(t=>(t.line_items||[]).forEach(l=>out.push({Date:t.txn_date,Vendor:t.vendor,Invoice:t.invoice_number,Category:t.category,Subcategory:t.subcategory,Item:l.name,UOM:l.uom,Packing:l.packSize,Qty:l.qty,'Price excl. VAT':l.price,Total:l.total,'Recorded by':t.recorded_by})));
+  if(data.length<1000)break; }
+ const wb=XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(out),'Item Lines'); XLSX.writeFile(wb,'item-lines.xlsx'); }
+box.addEventListener('click',async e=>{ const b=e.target.closest('button'); if(!b)return;
+ if('x' in b.dataset)return xl();
+ if(b.dataset.t){ const patch={status:b.dataset.s}; b.parentElement.querySelectorAll('[data-f]').forEach(f=>patch[f.dataset.f]=+f.value);
+  const {error}=await sb.from(b.dataset.t).update(patch).eq('id',b.dataset.id); if(error)alert(error.message); }
+ load(); });
+sb.auth.onAuthStateChange(()=>setTimeout(load,0));
+})();

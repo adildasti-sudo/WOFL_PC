@@ -19,6 +19,7 @@
   const cfg = window.WOFL_CLOUD || {};
   const enabled = !!(cfg.url && cfg.anonKey && window.supabase && window.supabase.createClient);
 
+  window.woflClient = () => (enabled ? client() : null);
   const BUCKET = 'receipts';
   const TARGET_BYTES = Math.round((cfg.receiptTargetKB || 140) * 1024);
   const MAX_SIDE = cfg.receiptMaxSide || 2000;
@@ -532,6 +533,7 @@
       vendor_id: t.vendorId || null, vendor: t.vendor || null, invoice_number: t.invoiceNumber || null,
       vat_amount: t.vatAmount === null || t.vatAmount === undefined ? null : Number(t.vatAmount),
       vendor_trn: t.vendorTrn || null,
+      line_items: t.lineItems || [],
       recorded_by: t.recordedBy || null, created_at: t.createdAt || new Date().toISOString(),
       attachments: (t.attachments || []).filter((a) => a.path).map((a) => {
         const o = { id: a.id, name: a.name, mime: a.mime, size: a.size, path: a.path };
@@ -769,7 +771,7 @@
       source: row.source, sourceEmployeeId: row.source_employee_uid ? empByUid.get(row.source_employee_uid) : null,
       sourceEmployeeUid: row.source_employee_uid, sourceEmployeeName: row.source_employee_name,
       vendorId: row.vendor_id, vendor: row.vendor, invoiceNumber: row.invoice_number, vatAmount: row.vat_amount === null ? null : Number(row.vat_amount),
-      vendorTrn: row.vendor_trn,
+      vendorTrn: row.vendor_trn, lineItems: row.line_items || [],
       recordedBy: row.recorded_by, createdAt: row.created_at, deletedAt: row.deleted_at, attachments
     });
   }
