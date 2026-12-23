@@ -787,6 +787,16 @@
     return ids(local.attachments) === ids(mapped.attachments);
   }
 
+  // Inactive categories stay on old entries but are not offered for new ones.
+  async function saveCompanyCategories(published) {
+    if (!published) return false;
+    const categories = published.filter((c) => !c.inactive);
+    const saved = await host.dbGet('settings', 'expenseCategories');
+    if (JSON.stringify(saved && saved.categories) === JSON.stringify(categories)) return false;
+    await host.dbPut('settings', { id: 'expenseCategories', categories });
+    return true;
+  }
+
   // Staff phones follow the team and categories that the admin published.
   async function pullCompany() {
     const { data, error } = await client().rpc('published_company_settings');
@@ -807,7 +817,7 @@
         id: 'companyPolicies',
         value: policies
       });
-      return changed;
+      return (await saveCompanyCategories(data.categories)) || changed;
     }
     const local = await host.dbGetAll('employees');
     const same = (a, b) => a.uid === b.uid || a.name.trim().toLowerCase() === b.name.trim().toLowerCase();
@@ -822,7 +832,7 @@
     for (const e of local) {
       if (!data.team.some((m) => same(e, m)) && !used.some((t) => t.employeeId === e.id || t.sourceEmployeeId === e.id)) await host.dbDelete('employees', e.id);
     }
-    if (data.categories) await host.dbPut('settings', { id: 'expenseCategories', categories: data.categories });
+    await saveCompanyCategories(data.categories);
     await host.dbPut('settings', {
       id: 'companyPolicies',
       value: {

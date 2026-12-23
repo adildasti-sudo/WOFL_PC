@@ -414,108 +414,121 @@
       <button type="button" class="segment" data-type="transfer">Transfer</button>
     </div>
 
-    <div class="field">
-      <label for="txnAmount">Amount (AED)</label>
-      <input id="txnAmount" type="number" inputmode="decimal" step="0.01" min="0.01" required placeholder="0.00">
+    <div class="amount-card">
+      <label for="txnAmount">Amount</label>
+      <div class="amount-row">
+        <span aria-hidden="true">AED</span>
+        <input id="txnAmount" type="number" inputmode="decimal" step="0.01" min="0.01" required placeholder="0.00" aria-label="Amount in AED">
+      </div>
     </div>
 
-    <div class="field hidden" id="txnSourceField">
-      <label for="txnSource">Received from</label>
-      <select id="txnSource">
-        <option value="bank">WOFL Bank Account</option>
-        <option value="employee">WOFL Employee</option>
-      </select>
-    </div>
+    <div class="form-card">
+      <div class="field">
+        <label for="txnDate">Date</label>
+        <input id="txnDate" type="date" required>
+      </div>
 
-    <div class="field hidden" id="txnSourceEmployeeField">
-      <label for="txnSourceEmployee">Which employee</label>
-      <select id="txnSourceEmployee">
-        <option value="">Select employee&hellip;</option>
-      </select>
-      <p class="field-hint" id="noEmployeeHintSource">No employees yet — <button type="button" class="linkbtn" data-add-employee-inline="1">add one</button></p>
-    </div>
+      <div class="field hidden" id="txnSourceField">
+        <label for="txnSource">Received from</label>
+        <select id="txnSource">
+          <option value="bank">WOFL Bank Account</option>
+          <option value="employee">WOFL Employee</option>
+        </select>
+      </div>
 
-    <div class="field hidden" id="txnCategoryField">
-      <label for="txnCategory">Category</label>
-      <select id="txnCategory"></select>
-    </div>
+      <div class="field hidden" id="txnSourceEmployeeField">
+        <label for="txnSourceEmployee">Which employee</label>
+        <select id="txnSourceEmployee">
+          <option value="">Select employee&hellip;</option>
+        </select>
+        <p class="field-hint" id="noEmployeeHintSource">No employees yet — <button type="button" class="linkbtn" data-add-employee-inline="1">add one</button></p>
+      </div>
 
-    <div class="field hidden" id="txnSubcategoryField">
-      <label for="txnSubcategory">Subcategory</label>
-      <select id="txnSubcategory"></select>
-    </div>
+      <div class="field hidden" id="txnCategoryField">
+        <label for="txnCategory">Category</label>
+        <select id="txnCategory"></select>
+      </div>
 
-    <div class="field hidden" id="txnEmployeeField">
-      <label for="txnEmployee">Transfer to</label>
-      <select id="txnEmployee">
-        <option value="">Select employee&hellip;</option>
-      </select>
-      <p class="field-hint" id="noEmployeeHint">No employees yet — <button type="button" class="linkbtn" data-add-employee-inline="1">add one</button></p>
-    </div>
+      <div class="field hidden" id="txnSubcategoryField">
+        <label for="txnSubcategory">Subcategory</label>
+        <select id="txnSubcategory"></select>
+      </div>
 
-    <div class="field">
-      <label for="txnDate">Date</label>
-      <input id="txnDate" type="date" required>
+      <div class="field hidden" id="txnEmployeeField">
+        <label for="txnEmployee">Transfer to</label>
+        <select id="txnEmployee">
+          <option value="">Select employee&hellip;</option>
+        </select>
+        <p class="field-hint" id="noEmployeeHint">No employees yet — <button type="button" class="linkbtn" data-add-employee-inline="1">add one</button></p>
+      </div>
     </div>
-
 
     <div class="optional-details">
-    <div id="itemLines"></div>
-    <p class="optional-details-title">Vendor details <span class="required-indicator">(required for expenses)</span></p>
-    <div class="field">
-      <label for="txnVendor">Vendor</label>
-      <select id="txnVendor">
-        <option value="">Select a managed vendor</option>
-      </select>
-    </div>
-    <button type="button" class="linkbtn" id="btnToggleVendorRequest">Vendor not listed? Request a new vendor</button>
-    <div id="vendorRequestForm" class="hidden">
-      <p class="field-hint">The vendor will be available for expenses after an admin reviews and approves the request. Your expense draft stays on this device.</p>
-      <div class="field">
-        <label for="vendorRequestName">Proposed vendor name</label>
-        <input id="vendorRequestName" type="text" maxlength="160" autocomplete="organization">
+      <div class="form-card">
+        <h4 class="form-card-title">Vendor and invoice</h4>
+        <div class="field">
+          <label for="txnVendor">Vendor</label>
+          <select id="txnVendor">
+            <option value="">Select a managed vendor</option>
+          </select>
+          <button type="button" class="linkbtn" id="btnToggleVendorRequest">Vendor not listed? Request it</button>
+        </div>
+        <div id="vendorRequestForm" class="hidden">
+          <p class="field-hint">The vendor can be used once an admin approves it. Your expense draft stays on this device.</p>
+          <div class="field">
+            <label for="vendorRequestName">Proposed vendor name</label>
+            <input id="vendorRequestName" type="text" maxlength="160" autocomplete="organization">
+          </div>
+          <div class="field">
+            <label for="vendorRequestTrn">Vendor TRN</label>
+            <input id="vendorRequestTrn" type="text" maxlength="40" autocomplete="off">
+            <label class="check-row"><input type="checkbox" id="vendorRequestNotVat"> Not VAT registered</label>
+          </div>
+          <div class="sheet-actions-row">
+            <button type="button" class="btn btn-secondary" id="btnCancelVendorRequest">Cancel</button>
+            <button type="button" class="btn btn-primary" id="btnSubmitVendorRequest">Send for approval</button>
+          </div>
+        </div>
+        <div id="vendorRequestStatus" class="field-hint" role="status" aria-live="polite"></div>
+        <div class="field txn-trn">
+          <label for="txnTrn">Vendor TRN</label>
+          <input id="txnTrn" type="text" maxlength="40" readonly placeholder=" ">
+        </div>
+        <div class="item-pair invoice-pair">
+          <div class="field">
+            <label for="txnInvoice">Invoice number</label>
+            <input id="txnInvoice" type="text" maxlength="100" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="txnVat">VAT (AED)</label>
+            <input id="txnVat" type="number" inputmode="decimal" min="0" step="0.01">
+          </div>
+        </div>
+        <details id="vendorRequestMore" class="item-more">
+          <summary>My vendor requests</summary>
+          <div id="vendorRequestHistory" aria-live="polite"></div>
+          <button type="button" class="btn btn-small btn-secondary" id="btnRefreshVendors">Refresh vendor approvals</button>
+        </details>
       </div>
-      <div class="field">
-        <label for="vendorRequestTrn">Vendor TRN</label>
-        <input id="vendorRequestTrn" type="text" maxlength="40" autocomplete="off">
-        <label><input type="checkbox" id="vendorRequestNotVat"> Not VAT registered</label>
-      </div>
-      <div class="sheet-actions">
-        <button type="button" class="btn btn-secondary" id="btnCancelVendorRequest">Cancel</button>
-        <button type="button" class="btn btn-primary" id="btnSubmitVendorRequest">Send for approval</button>
-      </div>
-    </div>
-    <div id="vendorRequestStatus" class="field-hint" role="status" aria-live="polite"></div>
-    <div id="vendorRequestHistory" aria-live="polite"></div>
-    <button type="button" class="btn btn-small btn-secondary" id="btnRefreshVendors">Refresh vendor approvals</button>
-    <div class="field">
-      <label for="txnInvoice">Invoice number</label>
-      <input id="txnInvoice" type="text" maxlength="100" autocomplete="off">
-    </div>
-    <div class="field">
-      <label for="txnVat">VAT amount (AED)</label>
-      <input id="txnVat" type="number" inputmode="decimal" min="0" step="0.01">
-      <p class="field-hint">Recorded as provided; WOFL does not calculate tax.</p>
-    </div>
-    <div class="field">
-      <label for="txnTrn">Vendor TRN</label>
-      <input id="txnTrn" type="text" maxlength="40" readonly>
-    </div>
+      <div class="form-card"><div id="itemLines"></div></div>
     </div>
 
-    <div class="field">
-      <label for="txnReceipt" id="txnReceiptLabel">Bills and receipts (optional)</label>
-      <input id="txnReceipt" type="file" accept="image/*,application/pdf,.jpg,.jpeg,.png,.pdf" capture="environment" multiple>
-      <p class="field-hint">Use your camera or choose JPEG, PNG, or PDF bills. Photos are optimized for secure offline storage on this device.</p>
+    <div class="form-card">
+      <h4 class="form-card-title" id="txnReceiptLabel">Bills and receipts (optional)</h4>
+      <label class="receipt-drop" for="txnReceipt">
+        <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="12" cy="13" r="3.2" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
+        <span><strong>Add a photo or PDF</strong><small>JPEG, PNG or PDF</small></span>
+        <input id="txnReceipt" type="file" accept="image/*,application/pdf,.jpg,.jpeg,.png,.pdf" capture="environment" multiple>
+      </label>
       <div id="txnReceiptPreview" class="receipt-preview-list" aria-live="polite"></div>
     </div>
 
     <div class="field">
       <label for="txnNotes">Notes (optional)</label>
-      <textarea id="txnNotes" rows="2" placeholder="Press Enter to save, Shift+Enter for a new line"></textarea>
+      <textarea id="txnNotes" rows="2" placeholder="Add a note"></textarea>
     </div>
 
-    <div class="sheet-actions">
+    <div class="sheet-actions txn-actions">
       <button type="button" class="btn btn-danger hidden" id="btnDeleteTxn">Delete</button>
       <button type="submit" class="btn btn-primary btn-block" id="btnSaveTxn">Save entry</button>
     </div>
@@ -662,10 +675,10 @@
 <script src="./lib/wofl-logo-data.js"></script>
 <script src="./config.js?v=2"></script>
 <script src="./lib/supabase.min.js"></script>
-<script src="./cloud.js?v=7"></script>
+<script src="./cloud.js?v=8"></script>
 <script src="./lock.js"></script>
 <script src="./split.js"></script>
-<script src="./app.js?v=23"></script>
+<script src="./app.js?v=24"></script>
 <script src="./similar.js"></script>
 <script src="./items.js"></script>
 <script src="./ledger.js"></script>

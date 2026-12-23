@@ -2408,6 +2408,8 @@ function openTransactionModal(id) {
   document.getElementById('vendorRequestStatus').classList.toggle('hidden', !!id);
   document.getElementById('vendorRequestHistory').classList.toggle('hidden', !!id);
   document.getElementById('btnRefreshVendors').classList.toggle('hidden', !!id);
+  document.getElementById('vendorRequestMore').classList.toggle('hidden', !!id);
+  document.getElementById('vendorRequestMore').open = !id && !!state.pendingVendorExpenseDraft;
   ['txnInvoice', 'txnVat', 'txnTrn'].forEach((field) => { document.getElementById(field).value = ''; });
   populateVendorSelect();
   state.pendingAttachments = [];
@@ -2553,7 +2555,7 @@ async function handleTxnSubmit(e) {
       else Cloud.hasAccountLink(record.employeeUid).then((linked) => { if (linked === false) warn(); }).catch(() => {});
     }
   }
-  if (record.sourceEmployeeId) { const emp = state.employees.find((x) => x.id === record.sourceEmployeeId); if (emp) record.sourceEmployeeUid = emp.uid; }
+  if (record.sourceEmployeeId) { const emp = state.employees.find((x) => x.id === record.sourceEmployeeId); if (emp) record.sourceEmployeeUid = (Cloud.enabled && emp.companyUid) || emp.uid; }
 
   if (state.editingTxnId) {
     record.id = state.editingTxnId;
