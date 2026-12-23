@@ -411,7 +411,7 @@ test('company totals come from the server so internal transfers are netted once'
   cloud.attach(memoryHost());
   const totals = await cloud.companyTotals();
   assert.deepEqual(log.rpc.map((call) => call.name), ['admin_ledger_totals']);
-  assert.deepEqual({ ...totals }, { received: 1000, expense: 200, transfer: 0 });
+  assert.deepEqual({ ...totals }, { received: 1000, expense: 200, transfer: 0, unconfirmed: 0 });
 });
 
 async function resetLink(window) {

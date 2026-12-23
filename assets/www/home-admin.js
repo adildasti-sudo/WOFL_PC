@@ -18,7 +18,7 @@
     try {
       const c = await Cloud.companyTotals();
       card.textContent = '';
-      [['All users: cash received', c.received], ['Total expenses', c.expense], ['Transferred out', c.transfer], ['Company balance', c.received - c.expense - c.transfer]].forEach(([label, value]) => {
+      [['All users: cash received', c.received], ['Total expenses', c.expense], ['Transferred out', c.transfer], ['Unconfirmed expenses', c.unconfirmed], ['Company balance', c.received - c.expense - c.transfer - c.unconfirmed]].forEach(([label, value]) => {
         const row = card.appendChild(document.createElement('div'));
         row.className = 'report-preview-row';
         row.appendChild(document.createElement('span')).textContent = label;
