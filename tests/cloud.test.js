@@ -356,26 +356,61 @@ test('cloud pagination drains more than one page of identical timestamps without
     uid: `uid-${String(i).padStart(4, '0')}`,
     updated_at: '2026-12-22T12:00:00.000Z'
   }));
-  const offsets = [];
+  const cursors = [];
   const seen = [];
-  const makeQuery = () => {
-    let start = 0;
+  const compare = (a, b) => a.updated_at.localeCompare(b.updated_at) || a.uid.localeCompare(b.uid);
+  const makeQuery = (cursor) => {
+    let size = 0;
+    cursors.push(cursor && cursor.uid);
     return {
       order() { return this; },
-      range(from, to) { start = from; offsets.push([from, to]); return this; },
+      limit(value) { size = value; return this; },
       then(resolve, reject) {
-        return Promise.resolve({ data: rows.slice(start, start + 500), error: null }).then(resolve, reject);
+        const page = rows.filter((row) => !cursor || compare(row, cursor) > 0).sort(compare).slice(0, size);
+        return Promise.resolve({ data: page, error: null }).then(resolve, reject);
       }
     };
   };
 
   await cloud._test.forEachPage(makeQuery, async (row) => { seen.push(row.uid); });
 
-  assert.deepEqual(offsets, [[0, 499], [500, 999], [1000, 1499]]);
+  assert.deepEqual(cursors, [null, 'uid-0499', 'uid-0999']);
   assert.equal(seen.length, rows.length);
   assert.equal(new Set(seen).size, rows.length);
   assert.equal(seen[0], 'uid-0000');
   assert.equal(seen.at(-1), 'uid-1202');
+  assert.equal(cloud._test.overlapCursor('2026-12-22T12:00:00.000Z'), '2026-12-22T11:59:59.000Z');
+});
+
+test('keyset pagination still reaches a row moved forward during a sync', async () => {
+  const cloud = cloudWith(fakeSupabase().client);
+  const rows = Array.from({ length: 1203 }, (_, i) => ({
+    uid: `uid-${String(i).padStart(4, '0')}`,
+    updated_at: '2026-12-22T12:00:00.000Z'
+  }));
+  const seen = [];
+  let moved = false;
+  const compare = (a, b) => a.updated_at.localeCompare(b.updated_at) || a.uid.localeCompare(b.uid);
+  const makeQuery = (cursor) => ({
+    order() { return this; },
+    limit() { return this; },
+    then(resolve, reject) {
+      const page = rows.filter((row) => !cursor || compare(row, cursor) > 0).sort(compare).slice(0, 500);
+      return Promise.resolve({ data: page, error: null }).then(resolve, reject);
+    }
+  });
+
+  await cloud._test.forEachPage(makeQuery, async (row) => {
+    seen.push(row.uid);
+    if (!moved) {
+      moved = true;
+      rows[0].updated_at = '2026-12-22T13:00:00.000Z';
+    }
+  });
+
+  assert.equal(new Set(seen).size, rows.length);
+  assert.ok(seen.includes('uid-0000'));
+  assert.ok(seen.length >= rows.length);
 });
 
 test('deleting an entry that was never approved closes its approval request', async () => {
