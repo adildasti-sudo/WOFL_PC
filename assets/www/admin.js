@@ -57,6 +57,7 @@
     $('admPageTitle').textContent = 'Home';
     document.querySelectorAll('.adm-nav').forEach((nav) => nav.classList.remove('hidden'));
     $('admSignOut').classList.remove('hidden');
+    removeQueued().catch(() => { /* retried at the next sign-in or archive */ });
     await refreshAll();
   }
 
@@ -206,6 +207,31 @@
 
   let pendingArchive = null;
 
+  // Files whose entries are already marked archived but are not removed yet. Kept
+  // across reloads, so an interrupted removal finishes at the next sign-in.
+  const QUEUE_KEY = 'wofl-receipt-deletes';
+  let deleteQueue = [];
+  try { deleteQueue = JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]'); } catch (_) { /* start empty */ }
+  const saveQueue = () => { try { localStorage.setItem(QUEUE_KEY, JSON.stringify(deleteQueue)); } catch (_) { /* memory only */ } };
+
+  async function removeQueued() {
+    while (deleteQueue.length) {
+      const batch = deleteQueue.slice(0, 100);
+      const { error } = await sb.storage.from(BUCKET).remove(batch);
+      if (error) throw error;
+      deleteQueue = deleteQueue.filter((p) => !batch.includes(p));
+      saveQueue();
+    }
+  }
+
+  // True only when the folder can be listed and the file is not in it.
+  async function isMissing(path) {
+    const cut = path.lastIndexOf('/');
+    const name = path.slice(cut + 1);
+    const { data, error } = await sb.storage.from(BUCKET).list(path.slice(0, cut), { search: name });
+    return !error && Array.isArray(data) && !data.some((f) => f.name === name);
+  }
+
   async function archiveMonth(month, button) {
     $('admStep2').classList.add('hidden');
     pendingArchive = null;
@@ -246,13 +272,19 @@
 
       const entries = [];
       const index = [['File', 'Date', 'Type', 'Amount', 'Notes', 'Recorded by', 'Staff account']];
-      let done = 0; let failed = 0; let totalBytes = 0;
+      let done = 0; let failed = 0; let missing = 0; let totalBytes = 0;
       const queue = items.slice();
       async function worker() {
         while (queue.length) {
           const it = queue.shift();
           const { data, error } = await sb.storage.from(BUCKET).download(it.a.path);
-          if (error || !data) { failed += 1; } else {
+          if (error || !data) {
+            // A file already gone from the cloud must not block the rest of the month.
+            if (await isMissing(it.a.path)) {
+              missing += 1;
+              index.push(['(already missing from the cloud)', it.date, it.type, Number(it.amount), it.notes || '', it.recordedBy || '', it.who || '']);
+            } else failed += 1;
+          } else {
             const buf = new Uint8Array(await data.arrayBuffer());
             const name = `${month}/${it.who}/${it.date}_${it.type}_${Number(it.amount).toFixed(2)}_${String(it.a.id).slice(0, 8)}.${extFor(it.a.mime)}`;
             entries.push({ name, data: buf });
@@ -276,8 +308,9 @@
       setTimeout(() => URL.revokeObjectURL(url), 60000);
 
       pendingArchive = { month, items, totalBytes };
-      log('admArchiveLog', `Downloaded WOFL-receipts-${month}.zip (${items.length} receipts, ${fmtMB(totalBytes)}). Open it once to check it, and copy it somewhere safe.`);
-      $('admStep2Text').textContent = `I opened WOFL-receipts-${month}.zip and saved a copy somewhere safe (computer plus Drive or USB). I understand the ${items.length} receipt photos will be removed from the cloud and cannot be recovered from here.`;
+      const gone = missing ? ` ${missing} receipt(s) were already missing from the cloud and are not in the ZIP; they are listed in its index and will be marked archived.` : '';
+      log('admArchiveLog', `Downloaded WOFL-receipts-${month}.zip (${items.length - missing} receipts, ${fmtMB(totalBytes)}). Open it once to check it, and copy it somewhere safe.${gone}`);
+      $('admStep2Text').textContent = `I opened WOFL-receipts-${month}.zip and saved a copy somewhere safe (computer plus Drive or USB). I understand the ${items.length - missing} receipt photos will be removed from the cloud and cannot be recovered from here.`;
       $('admSavedConfirm').checked = false;
       $('admDeleteBtn').disabled = true;
       $('admStep2').classList.remove('hidden');
@@ -295,39 +328,34 @@
     const { month, items } = pendingArchive;
     $('admDeleteBtn').disabled = true;
     try {
-      // 1) remove the files
-      const paths = items.map((i) => i.a.path);
-      for (let i = 0; i < paths.length; i += 100) {
-        const { error } = await sb.storage.from(BUCKET).remove(paths.slice(i, i + 100));
-        if (error) throw error;
-        log('admArchiveLog', `Removing files\u2026 ${Math.min(i + 100, paths.length)} of ${paths.length}`);
-      }
-      // 2) mark the receipts as archived on their entries (phones will show "Archived")
       const byRecord = new Map();
       items.forEach((i) => {
-        const key = `${i.table}|${i.uid}`;
-        if (!byRecord.has(key)) byRecord.set(key, { ...i, attachmentIds: [] });
+        const key = `${i.table}|${i.ownerId}|${i.uid}`;
+        if (!byRecord.has(key)) byRecord.set(key, { ...i, attachmentIds: [], paths: [] });
         byRecord.get(key).attachmentIds.push(i.a.id);
+        byRecord.get(key).paths.push(i.a.path);
       });
-      for (const archived of byRecord.values()) {
-        if (archived.table === 'reimbursement_claims') {
-          const { error } = await sb.rpc('archive_reimbursement_receipts', {
-            p_claim_id: archived.row.id, p_attachment_ids: archived.attachmentIds
-          });
-          if (error) throw error;
-          continue;
-        }
-        const archivedIds = new Set(archived.attachmentIds);
-        const attachments = (archived.row.attachments || []).map((a) => (archivedIds.has(a.id) ? { ...a, archived: true } : a));
-        const { error } = await sb.from('transactions').update({ attachments }).eq('user_id', archived.row.user_id).eq('uid', archived.row.uid);
+      // Mark each entry first and remove its files only afterwards, so an entry
+      // never points at a file that was deleted without being marked.
+      let marked = 0;
+      for (const rec of byRecord.values()) {
+        const { error } = rec.table === 'reimbursement_claims'
+          ? await sb.rpc('archive_reimbursement_receipts', { p_claim_id: rec.row.id, p_attachment_ids: rec.attachmentIds })
+          : await sb.rpc('archive_transaction_receipts', { p_user: rec.row.user_id, p_uid: rec.row.uid, p_paths: rec.paths });
         if (error) throw error;
+        deleteQueue.push(...rec.paths);
+        saveQueue();
+        marked += 1;
+        log('admArchiveLog', `Marking entries\u2026 ${marked} of ${byRecord.size}`);
       }
+      log('admArchiveLog', 'Removing files\u2026');
+      await removeQueued();
       log('admArchiveLog', `Done. ${items.length} receipts from ${month} were removed from the cloud (${fmtMB(pendingArchive.totalBytes)} freed).`);
       $('admStep2').classList.add('hidden');
       pendingArchive = null;
       await refreshAll();
     } catch (err) {
-      log('admArchiveLog', `Stopped: ${err.message || err}. Some files may already be removed \u2014 your ZIP has all of them.`);
+      log('admArchiveLog', `Stopped: ${err.message || err}. Your ZIP is complete. Press the button again to finish, or prepare the month again.`);
     } finally {
       if (pendingArchive) $('admDeleteBtn').disabled = !$('admSavedConfirm').checked;
     }

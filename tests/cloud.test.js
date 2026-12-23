@@ -446,3 +446,19 @@ test('password reset in a normal browser still uses the page address', async () 
   });
   assert.equal(request.options.redirectTo, 'https://site.example/wofl/index.html?password_recovery=1');
 });
+
+test('a sync starts a few seconds before the last row it saw', async () => {
+  const seen = [];
+  const { client } = fakeSupabase();
+  const from = client.from;
+  client.from = (table) => {
+    const builder = from(table);
+    builder.gte = (column, value) => { seen.push([table, column, value]); return builder; };
+    return builder;
+  };
+  const cloud = cloudWith(client);
+  const host = memoryHost({ meta: new Map([['cursors', { key: 'cursors', transactions: '2026-12-23T10:00:10.000Z' }]]) });
+  cloud.attach(host);
+  await cloud._test.pullAll('user-id');
+  assert.deepEqual(seen, [['transactions', 'updated_at', '2026-12-23T10:00:05.000Z']]);
+});
