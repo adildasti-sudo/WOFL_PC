@@ -37,6 +37,17 @@ do $$ begin
     exists(select 1 from public.change_requests
       where user_id=t.S() and uid=t.uid(1) and status='pending'
         and jsonb_array_length(new_row->'line_items')=1));
+
+  insert into public.transactions(user_id,uid,type,amount,txn_date,notes,category,subcategory,
+    vendor_id,vendor,invoice_number,vendor_trn,line_items)
+  values (t.S(),t.uid(2),'expense',100,current_date,'test','Food','Lunch',
+    t.V(),'Acme','INV-2','TRN1','[]'::jsonb);
+  perform t.login(t.A());
+  perform t.fails('changing a non-kitchen expense to kitchen requires item lines',
+    format('update public.transactions set category=%L where user_id=%L and uid=%L',
+      'Kitchen', t.S(), t.uid(2)),
+    'Kitchen expenses require item lines');
+  perform t.su();
   raise exception '__rollback__';
 exception when others then
   if sqlerrm <> '__rollback__' then raise notice 'FAIL: unexpected error: %', sqlerrm; end if;
