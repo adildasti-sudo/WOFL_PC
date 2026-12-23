@@ -423,13 +423,14 @@
 
   function renderOverview() {
     renderBadge();
-    const balance = companyTotals.received - companyTotals.expenses - companyTotals.transferred;
+    const unconfirmed = companyTotals.unconfirmed || 0;
+    const balance = companyTotals.received - companyTotals.expenses - companyTotals.transferred - unconfirmed;
     const card = document.getElementById('admOverviewBalance');
     document.getElementById('admBalanceValue').textContent = `AED ${money(balance)}`;
     document.getElementById('admBalanceReceived').textContent = `AED ${money(companyTotals.received)}`;
     document.getElementById('admBalanceExpenses').textContent = `AED ${money(companyTotals.expenses)}`;
     document.getElementById('admBalanceTransferred').textContent = `AED ${money(companyTotals.transferred)}`;
-    document.getElementById('admBalanceMeta').textContent = 'Across active entries from all approved users';
+    document.getElementById('admBalanceMeta').textContent = unconfirmed > 0 ? `After AED ${money(unconfirmed)} of expenses waiting for approval (not in Expenses below)` : 'Across active entries from all approved users';
     card.classList.toggle('is-negative', balance < 0);
     card.classList.toggle('is-positive', balance >= 0);
 
@@ -1085,7 +1086,8 @@
       companyTotals = {
         received: Number(totalsResult.data.received || 0),
         expenses: Number(totalsResult.data.expenses || 0),
-        transferred: Number(totalsResult.data.transferred || 0)
+        transferred: Number(totalsResult.data.transferred || 0),
+        unconfirmed: Number(totalsResult.data.unconfirmed || 0)
       };
       renderPolicyFields(company.data);
       names = new Map((profiles.data || []).map((p) => [p.user_id, p.email]));

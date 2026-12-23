@@ -360,6 +360,8 @@ Run these files in **SQL Editor**, one at a time and in this order:
 17. `supabase/phase5.sql`
 18. `supabase/phase6.sql`
 19. `supabase/phase7.sql`
+20. `supabase/phase8.sql`
+21. `supabase/all_users_team.sql` (every approved account joins the team; run it again if you rerun `team_registered.sql` or `audit_followup.sql`)
 
 If you rerun an older file, rerun every file after it too. Older files put back older triggers and functions.
 
@@ -396,3 +398,7 @@ For an existing project: back up, run `supabase/phase7.sql` in the **SQL Editor*
 - Records transaction inserts, edits, and deletes in an admin-readable audit table.
 
 This migration does not create float limits, top-up requests, cash counts, or spending-policy workflows. Those remain separate work.
+
+## Phase 8
+
+Back up, run `supabase/phase8.sql` in the **SQL Editor** after `phase7.sql`, then publish the app. It changes no existing entries. Pending and returned expenses now count in the float limit and the company balance, and staff cannot use an inactive category.

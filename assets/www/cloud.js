@@ -907,7 +907,8 @@
     return {
       received: Number(data && data.received || 0),
       expense: Number(data && data.expenses || 0),
-      transfer: Number(data && data.transferred || 0)
+      transfer: Number(data && data.transferred || 0),
+      unconfirmed: Number(data && data.unconfirmed || 0)
     };
   }
 
