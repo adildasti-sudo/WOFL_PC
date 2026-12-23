@@ -25,4 +25,6 @@ test('receipt archive records are marked before cloud files are deleted', () => 
     'no cloud object is deleted until all database references have been archived');
   assert.match(handler, /\.eq\('updated_at', current\.updated_at\)/,
     'transaction updates use optimistic concurrency to preserve receipts added during ZIP preparation');
+  assert.match(adminSource, /if \(pendingArchive\) \{[\s\S]*?Finish the previously downloaded archive/,
+    'a pending cleanup cannot be discarded by starting another month');
 });
