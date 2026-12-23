@@ -29,6 +29,23 @@
   const PDF_MAX_PAGES = 6;
   const PAGE_SIZE = 500;
 
+  // A timestamp-only cursor can repeat a full page when many rows share
+  // updated_at. Use stable (updated_at, uid) ordering and offset pages.
+  async function forEachPage(makeQuery, onRow) {
+    let offset = 0;
+    for (;;) {
+      const { data, error } = await makeQuery()
+        .order('updated_at', { ascending: true })
+        .order('uid', { ascending: true })
+        .range(offset, offset + PAGE_SIZE - 1);
+      if (error) throw error;
+      const rows = data || [];
+      for (const row of rows) await onRow(row);
+      if (rows.length < PAGE_SIZE) break;
+      offset += rows.length;
+    }
+  }
+
   let sb = null;
   let host = null;
   let syncing = false;
@@ -902,12 +919,13 @@
     }
 
     // employees
-    for (;;) {
-      let q = client().from('employees').select('*').eq('user_id', userId).order('updated_at', { ascending: true }).limit(PAGE_SIZE);
-      if (cursors.employees) q = q.gte('updated_at', cursors.employees);
-      const { data, error } = await q;
-      if (error) throw error;
-      for (const r of data) {
+    await forEachPage(
+      () => {
+        let q = client().from('employees').select('*').eq('user_id', userId);
+        if (cursors.employees) q = q.gte('updated_at', cursors.employees);
+        return q;
+      },
+      async (r) => {
         const local = await host.dbGetByUid('employees', r.uid);
         if (!pending.has(`emp:${r.uid}`)) {
           if (r.deleted_at) { if (local) await host.dbDelete('employees', local.id); }
@@ -917,18 +935,18 @@
         }
         cursors.employees = r.updated_at;
       }
-      if (data.length < PAGE_SIZE) break;
-    }
+    );
 
     // transactions
     const people = await host.dbGetAll('employees');
     const empByUid = new Map([...people.filter((e) => e.companyUid).map((e) => [e.companyUid, e.id]), ...people.map((e) => [e.uid, e.id])]);
-    for (;;) {
-      let q = client().from('transactions').select('*').eq('user_id', userId).order('updated_at', { ascending: true }).limit(PAGE_SIZE);
-      if (cursors.transactions) q = q.gte('updated_at', cursors.transactions);
-      const { data, error } = await q;
-      if (error) throw error;
-      for (const r of data) {
+    await forEachPage(
+      () => {
+        let q = client().from('transactions').select('*').eq('user_id', userId);
+        if (cursors.transactions) q = q.gte('updated_at', cursors.transactions);
+        return q;
+      },
+      async (r) => {
         const local = await host.dbGetByUid('transactions', r.uid);
         if (!pending.has(`txn:${r.uid}`)) {
           if (r.deleted_at) { if (local) await host.dbDelete('transactions', local.id); }
@@ -937,8 +955,7 @@
         }
         cursors.transactions = r.updated_at;
       }
-      if (data.length < PAGE_SIZE) break;
-    }
+    );
 
     // Keep approval state on the local entry so staff can see decisions even
     // when the transaction itself did not change (for example, a rejection).
@@ -1298,6 +1315,6 @@
     queueTxn, queueTxnDelete, queueClaim, queueClaimDelete, queueEmp, queueEmpDelete, queueSettings, afterRestore, pendingCount, pendingDetails, retryPending, legacyInfo, dismissMigration,
     imageUrl, hydrate, exportDataUrl, companyTotals, incomingTransfers, decideCashTransfer,
     requestVendor,
-    _test: { processTxn, pullAll, putOutbox, compressImageBlob, dataUrlToBlob, blobToDataUrl, txnRow, localTxnFromRow, supportsWebp, uploadAttachment, processClaim, requestVendor, pullVendorRequests }
+    _test: { processTxn, pullAll, forEachPage, putOutbox, compressImageBlob, dataUrlToBlob, blobToDataUrl, txnRow, localTxnFromRow, supportsWebp, uploadAttachment, processClaim, requestVendor, pullVendorRequests }
   };
 }());
