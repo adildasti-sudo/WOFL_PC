@@ -46,3 +46,29 @@ do $$ declare u uuid; i uuid; r uuid; begin
   raise exception '__rollback__';
 exception when others then if sqlerrm <> '__rollback__' then raise notice 'FAIL: unexpected error: %', sqlerrm; end if;
 end $$;
+\echo --- phase 4: TRN rules, VAT, vendor prices, price flag
+do $$ declare u uuid; i uuid; n uuid; f jsonb;
+  add text := 'insert into public.transactions(user_id,uid,type,amount,txn_date,category,subcategory,vendor_id,vendor_trn,invoice_number,vat_amount,line_items) values(%L,%L,''expense'',%s,current_date,''Food'',''Lunch'',%L,%L,%L,%s,%L)';
+begin
+  perform t.fixtures();
+  insert into public.uoms(name,status) values('pc','approved') returning id into u;
+  insert into public.items(name,uom_id,pack_size,price,status,category,subcategory) values('Bread',u,1,10,'approved','Food','Lunch') returning id into i;
+  perform t.fails('short TRN is refused', 'insert into public.vendors(name,vendor_trn) values(''Short'',''123'')', '15 digits');
+  insert into public.vendors(name,not_vat) values('Cash shop',true) returning id into n;
+  perform t.ok('non-VAT vendor saves without a TRN', (select vendor_trn is null from public.vendors where id=n));
+  perform t.fails('VAT is refused for a non-VAT vendor', format(add,t.S(),t.uid(9),11,n,null,'N1',1,'[]'), 'not VAT registered');
+  perform t.fails('any TRN is refused for a non-VAT vendor', format(add,t.S(),t.uid(9),10,n,'100000000000003','N2',0,'[]'), 'TRN must match');
+  execute format(add,t.S(),t.uid(1),10,t.V(),'100000000000003','A1',0,jsonb_build_array(jsonb_build_object('itemId',i,'qty',1,'price',10)));
+  execute format(add,t.S(),t.uid(2),12,t.V(),'100000000000003','A2',0,jsonb_build_array(jsonb_build_object('itemId',i,'qty',1,'price',12,'priceRise',0)));
+  select line_items->0 into f from public.transactions where uid=t.uid(2);
+  perform t.ok('a 20% rise is flagged', (f->>'priceRise')::numeric=20 and (f->>'lastPrice')::numeric=10);
+  perform t.login(t.S());
+  perform t.ok('last price per vendor is available to staff', exists(select 1 from public.last_vendor_prices() where item_id=i));
+  perform t.works('staff can request a non-VAT vendor', 'select public.submit_vendor_request(''Market stall'','''')');
+  perform t.login(t.A());
+  perform t.works('admin approves it', 'select public.decide_vendor_request((select id from public.vendor_requests),''approve'')');
+  perform t.su();
+  perform t.ok('approved request is non-VAT', (select not_vat from public.vendors where name='Market stall'));
+  raise exception '__rollback__';
+exception when others then if sqlerrm <> '__rollback__' then raise notice 'FAIL: unexpected error: %', sqlerrm; end if;
+end $$;

@@ -1,7 +1,7 @@
 -- Data as the previous migrations leave it after the bugs have happened.
 select t.fixtures();
 insert into public.transactions(user_id, uid, type, amount, txn_date, notes, category, subcategory, vendor_id, vendor, invoice_number, vendor_trn)
-  values (t.S(), t.uid(1), 'expense', 100, current_date, 'lunch', 'Food', 'Lunch', t.V(), 'Acme', 'INV-1', 'TRN1');
+  values (t.S(), t.uid(1), 'expense', 100, current_date, 'lunch', 'Food', 'Lunch', t.V(), 'Acme', 'INV-1', '100000000000003');
 -- bug 1 leftover: an edit filed as a "new expense" although the entry exists
 insert into public.change_requests(id, user_id, uid, old_row, new_row, status) overriding system value
   values (1, t.S(), t.uid(1), null,
