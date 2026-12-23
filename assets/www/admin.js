@@ -207,8 +207,11 @@
   let pendingArchive = null;
 
   async function archiveMonth(month, button) {
+    if (pendingArchive) {
+      log('admArchiveLog', 'Finish the previously downloaded archive before starting another month.');
+      return;
+    }
     $('admStep2').classList.add('hidden');
-    pendingArchive = null;
     document.querySelectorAll('#admMonthRows button').forEach((b) => { b.disabled = true; });
     try {
       const [y, m] = month.split('-').map(Number);
