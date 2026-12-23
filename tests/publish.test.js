@@ -18,3 +18,8 @@ test('categories merge without dropping any, and unticked ones are not lost from
   assert.deepEqual(chosenCategories(list, new Map([['Food', false], ['Fuel', false]])).map((c) => [c.name, !!c.inactive]),
     [['Food', true], ['Old', true]]);
 });
+
+test('two published members with the same name both stay', () => {
+  const out = team([{ uid: 'a', name: 'Ali' }, { uid: 'b', name: 'Ali' }], [{ uid: 'c', name: 'ali' }], []);
+  assert.deepEqual(out.map((x) => x.member.uid), ['a', 'b']);
+});

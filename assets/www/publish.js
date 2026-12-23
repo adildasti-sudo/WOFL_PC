@@ -5,11 +5,12 @@
 
   // Published members keep their uid, so account links and float limits stay attached.
   function team(published, source, added) {
-    const out = [], seen = new Set();
+    const out = [], seen = new Set(), ids = new Set();
     [...(published || []).map((m) => [m, false]), ...(source || []).map((m) => [m, true]), ...(added || []).map((m) => [m, true])]
       .forEach(([m, isNew]) => {
-        if (!m || !key(m.name) || seen.has(key(m.name))) return;
-        seen.add(key(m.name));
+        // Published members are all kept, even two with one name; a new one must be a new name.
+        if (!m || !key(m.name) || ids.has(m.uid) || (isNew && seen.has(key(m.name)))) return;
+        seen.add(key(m.name)); ids.add(m.uid);
         out.push({ member: { ...m, role: m.role || '' }, isNew });
       });
     return out;

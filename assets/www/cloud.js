@@ -798,14 +798,15 @@
   }
 
   // Staff phones follow the team and categories that the admin published.
-  async function pullCompany() {
+  async function pullCompany(teamOnly) {
     const { data, error } = await client().rpc('published_company_settings');
     if (error) throw error;
     if (!data) return false;
     const seen = await getMeta('company');
     const registeredSig = (data.team || []).filter((m) => m.registered).map((m) => m.uid).sort().join(',');
-    const companyAt = `${data.updated_at}|${registeredSig}|ids2`; // suffix forces one refresh
+    const companyAt = `${data.updated_at}|${registeredSig}|ids3`; // suffix forces one refresh
     if (seen && seen.at === companyAt) {
+      if (teamOnly) return false;
       const savedPolicies = await host.dbGet('settings', 'companyPolicies');
       const policies = {
         receiptRequired: !!(data.policies && data.policies.receipt_required),
@@ -821,16 +822,25 @@
     }
     const local = await host.dbGetAll('employees');
     const same = (a, b) => a.uid === b.uid || a.name.trim().toLowerCase() === b.name.trim().toLowerCase();
-    for (const m of data.team) {
-      const old = local.find((e) => same(e, m));
+    // The admin's phone keeps its own list and only gains the registered members.
+    for (const m of data.team.filter((x) => !teamOnly || x.registered)) {
+      const old = local.find((e) => e.companyUid === m.uid || e.uid === m.uid) || local.find((e) => !e.companyUid && same(e, m));
       await host.dbPut('employees', stripEmpty({
         createdAt: new Date().toISOString(), ...old, uid: old ? old.uid : m.uid, name: m.name,
-        role: m.role || '', floatLimit: Number.isFinite(Number(m.float_limit)) ? Number(m.float_limit) : null, company: true, companyUid: m.uid, registered: !!m.registered
+        role: m.role || '', floatLimit: Number.isFinite(Number(m.float_limit)) ? Number(m.float_limit) : null, company: true, companyUid: m.uid, registered: !!m.registered,
+        ...(teamOnly && !old && { directory: true })
       }));
     }
     const used = await host.dbGetAll('transactions');
     for (const e of local) {
-      if (!data.team.some((m) => same(e, m)) && !used.some((t) => t.employeeId === e.id || t.sourceEmployeeId === e.id)) await host.dbDelete('employees', e.id);
+      if (data.team.some((m) => e.companyUid === m.uid || (!e.companyUid && same(e, m)))) continue;
+      const inUse = used.some((t) => t.employeeId === e.id || t.sourceEmployeeId === e.id);
+      if (!inUse && (!teamOnly || e.directory)) await host.dbDelete('employees', e.id);
+      else if (e.registered) await host.dbPut('employees', { ...e, registered: false });
+    }
+    if (teamOnly) {
+      await putMeta({ key: 'company', at: companyAt });
+      return true;
     }
     await saveCompanyCategories(data.categories);
     await host.dbPut('settings', {
@@ -1051,7 +1061,7 @@
     }
 
     await putMeta(cursors);
-    if (!status.isAdmin && await pullCompany()) touched = true;
+    if (await pullCompany(status.isAdmin)) touched = true;
     if (await pullVendors()) touched = true;
     if (await pullVendorRequests()) touched = true;
     const { data: floatLimit, error: floatError } = await client().rpc('current_user_float_limit');
@@ -1310,6 +1320,6 @@
     queueTxn, queueTxnDelete, queueClaim, queueClaimDelete, queueEmp, queueEmpDelete, queueSettings, afterRestore, pendingCount, pendingDetails, retryPending, legacyInfo, dismissMigration,
     imageUrl, hydrate, exportDataUrl, companyTotals, incomingTransfers, decideCashTransfer,
     requestVendor,
-    _test: { processTxn, pullAll, putOutbox, compressImageBlob, dataUrlToBlob, blobToDataUrl, txnRow, localTxnFromRow, supportsWebp, uploadAttachment, processClaim, requestVendor, pullVendorRequests }
+    _test: { processTxn, pullAll, putOutbox, compressImageBlob, dataUrlToBlob, blobToDataUrl, txnRow, localTxnFromRow, supportsWebp, uploadAttachment, processClaim, requestVendor, pullVendorRequests, pullCompany }
   };
 }());
