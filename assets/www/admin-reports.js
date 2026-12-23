@@ -731,7 +731,7 @@
           });
           return input;
         };
-        field('Amount (AED)', Number(proposed.amount), 'number', 'amount');
+        const amountInput = field('Amount (AED)', Number(proposed.amount), 'number', 'amount');
         field('Date', proposed.txn_date, 'date', 'txn_date');
         field('Notes', proposed.notes, 'textarea', 'notes');
         field('Category', proposed.category, 'text', 'category');
@@ -758,7 +758,36 @@
         field('Invoice number', proposed.invoice_number, 'text', 'invoice_number');
         const trnInput = field('Vendor TRN', proposed.vendor_trn, 'text', 'vendor_trn');
         trnInput.readOnly = true;
-        field('VAT amount (AED, optional)', proposed.vat_amount, 'number', 'vat_amount');
+        const vatInput = field('VAT amount (AED, optional)', proposed.vat_amount, 'number', 'vat_amount');
+        // Item lines can be corrected here; the amount follows lines plus VAT.
+        const lines = (proposed.line_items || []).map((line) => ({ ...line }));
+        if (lines.length) {
+          proposed.line_items = lines;
+          const retotal = () => {
+            const sum = lines.reduce((n, l) => n + Math.round(l.qty * l.price * 100) / 100, 0);
+            proposed.amount = Math.round((sum + Number(proposed.vat_amount || 0)) * 100) / 100;
+            amountInput.value = proposed.amount;
+          };
+          lines.forEach((line, index) => {
+            [['qty', 'quantity'], ['price', 'price excl. VAT']].forEach(([key, text]) => {
+              const wrap = el('div', null, content, 'field');
+              const label = el('label', `${line.name} (${line.packSize} ${line.uom}) ${text}`, wrap);
+              const input = el('input', null, wrap);
+              input.id = `request-${c.id}-line-${index}-${key}`;
+              label.htmlFor = input.id;
+              input.type = 'number';
+              input.step = 'any';
+              input.min = '0';
+              input.value = line[key];
+              input.addEventListener('input', () => {
+                line[key] = Number(input.value);
+                line.total = Math.round(line.qty * line.price * 100) / 100;
+                retotal();
+              });
+            });
+          });
+          vatInput.addEventListener('input', () => { proposed.vat_amount = vatInput.value === '' ? null : Number(vatInput.value); retotal(); });
+        }
       }
 
       const reasonError = el('p', '', d, 'adm-msg bad hidden');
