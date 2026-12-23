@@ -5,6 +5,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const adminSource = fs.readFileSync(path.join(__dirname, '..', 'assets', 'www', 'admin.js'), 'utf8');
+const reportsSource = fs.readFileSync(path.join(__dirname, '..', 'assets', 'www', 'admin-reports.js'), 'utf8');
 
 test('administrator script parses as JavaScript', () => {
   assert.doesNotThrow(() => new vm.Script(adminSource));
@@ -27,4 +28,12 @@ test('receipt archive records are marked before cloud files are deleted', () => 
     'transaction updates use optimistic concurrency to preserve receipts added during ZIP preparation');
   assert.match(adminSource, /if \(pendingArchive\) \{[\s\S]*?Finish the previously downloaded archive/,
     'a pending cleanup cannot be discarded by starting another month');
+});
+
+test('administrator report pagination has deterministic unique tie-breakers', () => {
+  assert.doesNotThrow(() => new vm.Script(reportsSource));
+  assert.match(reportsSource, /\.order\('user_id'\)\.order\('uid'\)\.range\(/,
+    'employee pages are ordered by the unique owner and UID pair');
+  assert.match(reportsSource, /\.order\('created_at', \{ ascending: false \}\)\.order\('id', \{ ascending: false \}\)\.range\(/,
+    'claim pages use the claim ID to break equal creation timestamps');
 });
