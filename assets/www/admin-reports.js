@@ -205,7 +205,8 @@
     if (!pub.team.length) el('p', 'No team members yet. Pick another user above, or add an app user below.', teamList);
     pub.team.forEach(({ member, isNew }) => {
       const row = el('div', null, teamList, 'adm-row');
-      tick(row, `${member.name}${member.role ? ` · ${member.role}` : ''}${isNew ? ' (new)' : ''}`, !picks.off.has(member.uid),
+      const auto = account(member) === member.uid; // added for an app account
+      tick(row, `${member.name}${member.role ? ` · ${member.role}` : ''}${isNew ? ' (new)' : ''}${auto ? ' (app user, always included)' : ''}`, !picks.off.has(member.uid),
         (on) => { if (on) picks.off.delete(member.uid); else picks.off.add(member.uid); });
       const select = el('select', null, el('div', null, row, 'field'));
       select.setAttribute('aria-label', `App account for ${member.name}`);
@@ -214,7 +215,14 @@
       const current = account(member);
       if (current && !pub.profiles.some((p) => p.user_id === current)) select.add(new Option('Previously linked account is unavailable', current));
       select.value = current;
-      select.onchange = () => picks.accounts.set(member.uid, select.value);
+      if (auto) { select.disabled = true; row.querySelector('input').disabled = true; }
+      // Giving an automatic member's account to another member merges the two.
+      select.onchange = () => {
+        const twin = pub.team.find((x) => x.member.uid === select.value && x.member.uid !== member.uid && account(x.member) === select.value);
+        if (twin) { picks.off.add(twin.member.uid); picks.accounts.set(twin.member.uid, ''); }
+        picks.accounts.set(member.uid, select.value);
+        paintPublish();
+      };
     });
     const used = new Set(pub.team.map(({ member }) => account(member)));
     addSelect.replaceChildren(new Option('Choose a user…', ''), ...pub.profiles.filter((p) => !used.has(p.user_id)).map((p) => new Option(person(p), p.user_id)));
@@ -281,6 +289,9 @@
         const { error: linkError } = await sb.from('employee_account_links').upsert(changed, { onConflict: 'employee_uid' });
         if (linkError) throw linkError;
       }
+      // Puts back any approved account left without a member (needs supabase/all_users_team.sql).
+      const { error: syncError } = await sb.rpc('admin_sync_team');
+      if (syncError && !/admin_sync_team/.test(syncError.message)) throw syncError;
       picks.off.clear(); picks.accounts.clear(); picks.ticks.clear(); picks.added.length = 0;
       picks.source = ''; // show exactly what is now published
       await load();
@@ -1147,7 +1158,7 @@
         category_monthly_limits: categoryLimits
       };
       const { error } = await sb.from('company').upsert({
-        id: 1, team: current.team || [], policies,
+        id: 1, policies,
         updated_at: new Date().toISOString()
       });
       if (error) throw error;
