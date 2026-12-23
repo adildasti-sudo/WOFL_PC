@@ -216,7 +216,7 @@
       const end = new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 10);
       log('admArchiveLog', `Collecting ${month}\u2026`);
       const [txns, claims] = await Promise.all([
-        fetchAll('transactions', 'user_id,uid,txn_date,type,amount,notes,recorded_by,attachments', (q) => q.gte('txn_date', start).lt('txn_date', end).is('deleted_at', null)),
+        fetchAll('transactions', 'user_id,uid,txn_date,type,amount,notes,recorded_by,attachments,updated_at', (q) => q.gte('txn_date', start).lt('txn_date', end).is('deleted_at', null)),
         fetchAll('reimbursement_claims', 'id,uid,claimant_user_id,expense_date,amount,description,category,attachments',
           (q) => q.gte('expense_date', start).lt('expense_date', end), 'claimant_user_id')
       ]);
@@ -295,14 +295,9 @@
     const { month, items } = pendingArchive;
     $('admDeleteBtn').disabled = true;
     try {
-      // 1) remove the files
-      const paths = items.map((i) => i.a.path);
-      for (let i = 0; i < paths.length; i += 100) {
-        const { error } = await sb.storage.from(BUCKET).remove(paths.slice(i, i + 100));
-        if (error) throw error;
-        log('admArchiveLog', `Removing files\u2026 ${Math.min(i + 100, paths.length)} of ${paths.length}`);
-      }
-      // 2) mark the receipts as archived on their entries (phones will show "Archived")
+      // 1) Mark database references archived before deleting any cloud object.
+      // Transaction rows are re-read and updated with an updated_at guard so a receipt
+      // added while the ZIP was being prepared is preserved rather than overwritten.
       const byRecord = new Map();
       items.forEach((i) => {
         const key = `${i.table}|${i.uid}`;
@@ -317,10 +312,42 @@
           if (error) throw error;
           continue;
         }
-        const archivedIds = new Set(archived.attachmentIds);
-        const attachments = (archived.row.attachments || []).map((a) => (archivedIds.has(a.id) ? { ...a, archived: true } : a));
-        const { error } = await sb.from('transactions').update({ attachments }).eq('user_id', archived.row.user_id).eq('uid', archived.row.uid);
+
+        const ids = new Set(archived.attachmentIds);
+        let saved = false;
+        for (let attempt = 0; attempt < 3 && !saved; attempt += 1) {
+          const { data: current, error: readError } = await sb.from('transactions')
+            .select('attachments,updated_at')
+            .eq('user_id', archived.row.user_id).eq('uid', archived.row.uid).maybeSingle();
+          if (readError) throw readError;
+          if (!current) throw new Error('An entry changed or disappeared during archiving. No receipt files were deleted; prepare the archive again.');
+
+          const currentAttachments = current.attachments || [];
+          if (archived.attachmentIds.some((id) => !currentAttachments.some((a) => a.id === id))) {
+            throw new Error('A receipt is no longer attached to its entry. No receipt files were deleted; prepare the archive again.');
+          }
+          if (archived.attachmentIds.every((id) => currentAttachments.some((a) => a.id === id && a.archived))) {
+            saved = true;
+            break;
+          }
+
+          const attachments = currentAttachments.map((a) => (ids.has(a.id) ? { ...a, archived: true } : a));
+          const { data: updated, error: updateError } = await sb.from('transactions')
+            .update({ attachments })
+            .eq('user_id', archived.row.user_id).eq('uid', archived.row.uid)
+            .eq('updated_at', current.updated_at).select('uid');
+          if (updateError) throw updateError;
+          saved = !!(updated && updated.length);
+        }
+        if (!saved) throw new Error('An entry kept changing during archiving. No receipt files were deleted; retry the archive.');
+      }
+
+      // 2) All references are now archived. Only now remove the backed-up cloud files.
+      const paths = items.map((i) => i.a.path);
+      for (let i = 0; i < paths.length; i += 100) {
+        const { error } = await sb.storage.from(BUCKET).remove(paths.slice(i, i + 100));
         if (error) throw error;
+        log('admArchiveLog', `Removing files\\u2026 ${Math.min(i + 100, paths.length)} of ${paths.length}`);
       }
       log('admArchiveLog', `Done. ${items.length} receipts from ${month} were removed from the cloud (${fmtMB(pendingArchive.totalBytes)} freed).`);
       $('admStep2').classList.add('hidden');
