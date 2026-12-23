@@ -350,6 +350,34 @@ function memoryHost(seed = {}) {
   };
 }
 
+test('cloud pagination drains more than one page of identical timestamps without duplicates', async () => {
+  const cloud = cloudWith(fakeSupabase().client);
+  const rows = Array.from({ length: 1203 }, (_, i) => ({
+    uid: `uid-${String(i).padStart(4, '0')}`,
+    updated_at: '2026-12-22T12:00:00.000Z'
+  }));
+  const offsets = [];
+  const seen = [];
+  const makeQuery = () => {
+    let start = 0;
+    return {
+      order() { return this; },
+      range(from, to) { start = from; offsets.push([from, to]); return this; },
+      then(resolve, reject) {
+        return Promise.resolve({ data: rows.slice(start, start + 500), error: null }).then(resolve, reject);
+      }
+    };
+  };
+
+  await cloud._test.forEachPage(makeQuery, async (row) => { seen.push(row.uid); });
+
+  assert.deepEqual(offsets, [[0, 499], [500, 999], [1000, 1499]]);
+  assert.equal(seen.length, rows.length);
+  assert.equal(new Set(seen).size, rows.length);
+  assert.equal(seen[0], 'uid-0000');
+  assert.equal(seen.at(-1), 'uid-1202');
+});
+
 test('deleting an entry that was never approved closes its approval request', async () => {
   const { client, log } = fakeSupabase();
   const cloud = cloudWith(client);
