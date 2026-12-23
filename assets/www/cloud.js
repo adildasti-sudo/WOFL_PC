@@ -918,11 +918,14 @@
       if (data) cursors.settings = data.updated_at;
     }
 
+    // Freeze the lower bound for this paging pass. The saved cursor advances
+    // as rows are processed, but must not change the query window between pages.
+    const employeeCursor = cursors.employees;
     // employees
     await forEachPage(
       () => {
         let q = client().from('employees').select('*').eq('user_id', userId);
-        if (cursors.employees) q = q.gte('updated_at', cursors.employees);
+        if (employeeCursor) q = q.gte('updated_at', employeeCursor);
         return q;
       },
       async (r) => {
@@ -940,10 +943,11 @@
     // transactions
     const people = await host.dbGetAll('employees');
     const empByUid = new Map([...people.filter((e) => e.companyUid).map((e) => [e.companyUid, e.id]), ...people.map((e) => [e.uid, e.id])]);
+    const transactionCursor = cursors.transactions;
     await forEachPage(
       () => {
         let q = client().from('transactions').select('*').eq('user_id', userId);
-        if (cursors.transactions) q = q.gte('updated_at', cursors.transactions);
+        if (transactionCursor) q = q.gte('updated_at', transactionCursor);
         return q;
       },
       async (r) => {
