@@ -354,7 +354,7 @@
       pendingArchive = null;
       await refreshAll();
     } catch (err) {
-      log('admArchiveLog', `Stopped: ${err.message || err}. Some files may already be removed \u2014 your ZIP has all of them.`);
+      log('admArchiveLog', `Stopped: ${err.message || err}. Your ZIP is complete; database markers or cloud cleanup may be partial. Retry to finish archiving.`);
     } finally {
       if (pendingArchive) $('admDeleteBtn').disabled = !$('admSavedConfirm').checked;
     }
