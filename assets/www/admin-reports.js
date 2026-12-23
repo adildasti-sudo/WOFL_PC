@@ -47,12 +47,12 @@
       if (team.error || mine.error) throw (team.error || mine.error);
       const linkedUsers = [...linkAssignments.values()].filter(Boolean);
       if (new Set(linkedUsers).size !== linkedUsers.length) throw new Error('Each app account can be linked to only one team member.');
-      if (!await window.confirmAdminAction(`Publish ${team.data.length} team member(s) and your categories to everyone?`)) return;
+      if (!await window.confirmAdminAction(`Publish ${team.data.length} team member(s) to everyone?`)) return;
       const { data: existingLinks, error: linksError } = await sb.from('employee_account_links').select('employee_uid');
       if (linksError) throw linksError;
       const activeEmployees = new Set(team.data.map((member) => member.uid));
       const staleLinks = (existingLinks || []).filter((link) => !activeEmployees.has(link.employee_uid));
-      const { error } = await sb.from('company').upsert({ id: 1, team: team.data, categories: mine.data && mine.data.categories, updated_at: new Date().toISOString() });
+      const { error } = await sb.from('company').upsert({ id: 1, team: team.data, updated_at: new Date().toISOString() });
       if (error) throw error;
       for (const link of staleLinks) {
         const { error: deleteError } = await sb.from('employee_account_links').delete().eq('employee_uid', link.employee_uid);
@@ -933,7 +933,7 @@
         category_monthly_limits: categoryLimits
       };
       const { error } = await sb.from('company').upsert({
-        id: 1, team: current.team || [], categories: current.categories || null, policies,
+        id: 1, team: current.team || [], policies,
         updated_at: new Date().toISOString()
       });
       if (error) throw error;
