@@ -72,3 +72,17 @@ begin
   raise exception '__rollback__';
 exception when others then if sqlerrm <> '__rollback__' then raise notice 'FAIL: unexpected error: %', sqlerrm; end if;
 end $$;
+\echo --- phase 5: audit trail
+do $$ begin
+  perform t.fixtures();
+  perform t.login(t.S());
+  perform public.submit_vendor_request('Stall','');
+  perform t.ok('staff cannot read the history', not exists(select 1 from public.master_history));
+  perform t.login(t.A());
+  perform public.decide_vendor_request((select id from public.vendor_requests),'reject',null,null,'duplicate');
+  perform t.ok('a rejected vendor request is in the history', exists(select 1 from public.master_history
+    where table_name='vendor_requests' and action='update' and new_row->>'status'='rejected' and actor_user_id=t.A()));
+  perform t.su();
+  raise exception '__rollback__';
+exception when others then if sqlerrm <> '__rollback__' then raise notice 'FAIL: unexpected error: %', sqlerrm; end if;
+end $$;
