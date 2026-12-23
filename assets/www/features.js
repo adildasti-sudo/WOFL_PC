@@ -38,7 +38,7 @@
   $('floatSummary').before(notices);
   const decisions = () => [
     ...state.transactions.filter((t) => ['approved', 'rejected', 'needs_changes'].includes(t.approvalStatus))
-      .map((t) => ({ key: `e${t.uid || t.id}:${t.approvalStatus}`, text: `${formatMoney(t.amount)} entry ${t.approvalStatus === 'needs_changes' ? 'was sent back for correction' : `was ${t.approvalStatus}`}` })),
+      .map((t) => ({ key: `e${t.uid || t.id}:${t.approvalStatus}`, text: `${formatMoney(t.amount)} entry ${t.approvalStatus === 'needs_changes' ? 'was sent back for correction' : `was ${t.corrections && t.corrections.length ? 'corrected and ' : ''}${t.approvalStatus}`}` })),
     ...state.reimbursements.filter((c) => ['approved', 'rejected', 'paid'].includes(c.status))
       .map((c) => ({ key: `c${c.uid || c.id}:${c.status}`, text: `${formatMoney(c.amount)} claim was ${c.status}` }))
   ];
@@ -89,7 +89,7 @@
   woflExportButtons(vat, () => ({
     title: `VAT and expenses · ${rangeLabel(getReportRange())}`, name: 'wofl-vat-expenses',
     head: ['Date', 'Vendor', 'TRN', 'Invoice', 'Category', 'Net', 'VAT', 'Gross'],
-    rows: expenses().map((t) => [t.date, t.vendor || '', t.vendorTrn || '', t.invoiceNumber || '', t.category || '', +(t.amount - Number(t.vatAmount || 0)).toFixed(2), Number(t.vatAmount || 0), Number(t.amount)])
+    rows: expenses().map((t) => [t.date, t.vendor || '', t.vendorTrn || '', t.invoiceNumber || '', window.woflSplit(t).length > 1 ? window.woflSplitText(t) : t.category || '', +(t.amount - Number(t.vatAmount || 0)).toFixed(2), Number(t.vatAmount || 0), Number(t.amount)])
   }));
 
   // ---- PIN and low-cash settings on the profile screen

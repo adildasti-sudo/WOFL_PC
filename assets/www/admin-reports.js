@@ -6,7 +6,7 @@
   const el = (tag, text, parent, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; if (parent) parent.appendChild(e); return e; };
   const money = (n) => Number(n || 0).toLocaleString('en', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const card = (title, viewId) => { const c = el('div', null, document.getElementById(viewId), 'adm-card'); el('h2', title, c); return c; };
-  const reqs = card('Expense approval history', 'admView-approvals');
+  const reqs = card('Expense approvals', 'admView-approvals');
   const requestFilter = el('select', null, reqs);
   requestFilter.setAttribute('aria-label', 'Filter change approval history');
   [['pending', 'Pending'], ['needs_changes', 'Sent back'], ['approved', 'Approved'], ['rejected', 'Rejected'], ['all', 'All recent history']].forEach(([value, label]) => {
@@ -15,9 +15,31 @@
   });
   requestFilter.value = 'pending';
   el('p', 'History shows up to 300 most recent requests.', reqs, 'sub');
-  const reqList = el('div', 'Loading approval requests…', reqs, 'adm-log');
+  const reqList = el('div', 'Loading approval requests…', reqs);
   const claimsCard = card('Reimbursement claims', 'admView-approvals'), claimList = el('div', 'Loading reimbursement claims…', claimsCard, 'adm-log');
   el('p', 'Only record a claim as paid after you have manually paid the staff member. Enter the bank transfer or cash voucher reference; WOFL does not send money.', claimsCard, 'sub');
+  // One section of Approvals at a time.
+  const view = document.getElementById('admView-approvals');
+  reqs.dataset.pane = 'expenses';
+  claimsCard.dataset.pane = 'claims';
+  document.getElementById('admApprovals').dataset.pane = 'accounts';
+  const noAccounts = el('div', null, view, 'adm-card'); noAccounts.id = 'admNoAccounts'; noAccounts.dataset.pane = 'accounts';
+  el('p', 'No accounts are waiting for approval.', noAccounts, 'adm-muted');
+  const tabs = el('div', null, null, 'filter-row adm-tabs');
+  view.querySelector('.adm-view-title').after(tabs);
+  const tabButtons = new Map();
+  const showPane = (name) => {
+    view.querySelectorAll(':scope > [data-pane]').forEach((section) => section.classList.toggle('pane-on', section.dataset.pane === name));
+    tabButtons.forEach((button, key) => { button.classList.toggle('chip-active', key === name); button.setAttribute('aria-pressed', key === name); });
+  };
+  [['expenses', 'Expenses'], ['claims', 'Claims'], ['items', 'Items'], ['categories', 'Categories'], ['accounts', 'Accounts']].forEach(([name, text]) => {
+    const button = el('button', text, tabs, 'chip');
+    button.type = 'button';
+    button.onclick = () => showPane(name);
+    tabButtons.set(name, button);
+  });
+  showPane('expenses');
+  document.querySelector('#admPendingAlert [data-adm-view="approvals"]').addEventListener('click', () => showPane('accounts'));
   const shared = card('Company team and categories', 'admView-people');
   el('p', 'Set up the team and categories, link each team member to their app account, then publish to all staff. Account links save immediately.', shared, 'sub');
   const linkList = el('div', 'Loading team links…', shared, 'adm-log');
@@ -256,7 +278,11 @@
     const counts = await Promise.all([['change_requests', 'status', 'pending'], ['vendor_requests', 'status', 'pending'],
       ['reimbursement_claims', 'status', 'submitted'], ['profiles', 'approval_status', 'pending']]
       .map(async ([name, column, value]) => (await sb.from(name).select('*', { count: 'exact', head: true }).eq(column, value)).count || 0));
-    const total = counts.reduce((a, b) => a + b, 0);
+    const waiting = await Promise.all(['items', 'uoms', 'item_requests'].map(async (name) => (await sb.from(name).select('*', { count: 'exact', head: true }).eq('status', 'pending')).count || 0));
+    const itemCount = waiting.reduce((a, b) => a + b, 0);
+    [['expenses', 'Expenses', counts[0]], ['claims', 'Claims', counts[2]], ['items', 'Items', itemCount], ['accounts', 'Accounts', counts[3]]]
+      .forEach(([key, text, n]) => { tabButtons.get(key).textContent = n ? `${text} (${n})` : text; });
+    const total = counts.reduce((a, b) => a + b, 0) + itemCount;
     document.querySelectorAll('[data-adm-view="approvals"] span:first-of-type').forEach((label) => {
       label.parentElement.querySelector('.adm-badge')?.remove();
       if (total) label.after(el('b', String(total), null, 'adm-badge'));
@@ -271,7 +297,10 @@
   const currentEntries = () => txns.filter((x) => !x.deleted_at && within(x, span(periodSelect.value)));
   const sortNewest = (items) => [...items].sort((a, b) => b.txn_date.localeCompare(a.txn_date) || String(b.created_at || '').localeCompare(String(a.created_at || '')));
   const sum = (items) => items.reduce((total, x) => total + Number(x.amount), 0);
-  const label = (x) => x.vendor || x.category || (x.type === 'received' ? 'Cash received' : x.employee_name ? `Transfer to ${x.employee_name}` : 'Cash transfer');
+  // One row per category share of each expense; `full` is the entry it came from.
+  const shares = (items) => items.flatMap((x) => window.woflSplit(x).map((s) => ({ ...x, category: s.category, subcategory: s.subcategory, amount: s.amount, vat_amount: s.vat, full: x })));
+  const categoryName = (x) => (x.type === 'expense' && window.woflMixed(x) ? 'Mixed' : x.category);
+  const label = (x) => x.vendor || categoryName(x) || (x.type === 'received' ? 'Cash received' : x.employee_name ? `Transfer to ${x.employee_name}` : 'Cash transfer');
   const periodText = () => (periodSelect.value === 'All time' ? 'All time' : `${periodSelect.value} (${span(periodSelect.value).from || 'start'} to ${span(periodSelect.value).to || 'today'})`);
 
   function paintDrill() {
@@ -326,11 +355,11 @@
     sortNewest(items).slice(0, 200).forEach((entry) => {
       const item = el('button', null, parent, 'adm-activity-item adm-tap');
       item.type = 'button';
-      item.onclick = () => openDrill(entryView(entry));
+      item.onclick = () => openDrill(entryView(entry.full || entry));
       el('span', entry.type === 'expense' ? '−' : entry.type === 'received' ? '+' : '↗', item, 'adm-activity-icon').setAttribute('aria-hidden', 'true');
       const copy = el('div', null, item, 'adm-activity-copy');
       el('strong', label(entry), copy);
-      el('span', [names.get(entry.user_id) || 'Staff', entry.txn_date, entry.subcategory].filter(Boolean).join(' · '), copy);
+      el('span', [names.get(entry.user_id) || 'Staff', entry.txn_date, categoryName(entry) === 'Mixed' ? 'Mixed' : entry.subcategory].filter(Boolean).join(' · '), copy);
       el('strong', `AED ${money(entry.amount)}`, item, `adm-activity-amount is-${entry.type || 'expense'}`);
     });
     if (items.length > 200) el('p', `Showing the newest 200 of ${items.length}. Download the list for all of them.`, parent, 'sub');
@@ -350,7 +379,7 @@
     } };
   }
   function categoryView(category, subcategory) {
-    const all = currentEntries().filter((x) => x.type === 'expense');
+    const all = shares(currentEntries().filter((x) => x.type === 'expense'));
     const items = all.filter((x) => (x.category || 'Other') === category && (subcategory === undefined || (x.subcategory || 'General') === subcategory));
     return { title: subcategory === undefined ? category : `${category} · ${subcategory}`, sub: periodText(), render(body) {
       const tiles = el('div', null, body, 'adm-drill-tiles');
@@ -369,7 +398,7 @@
     } };
   }
   function categoriesView() {
-    const items = currentEntries().filter((x) => x.type === 'expense');
+    const items = shares(currentEntries().filter((x) => x.type === 'expense'));
     return { title: 'Spending by category', sub: periodText(), render(body) {
       const totals = new Map();
       items.forEach((x) => totals.set(x.category || 'Other', (totals.get(x.category || 'Other') || 0) + Number(x.amount)));
@@ -380,7 +409,7 @@
   function entryView(x) {
     return { title: label(x), sub: `${x.type || 'expense'} · ${x.txn_date}`, render(body) {
       const rows = [['Amount', `AED ${money(x.amount)}`], ['Type', x.type], ['Date', x.txn_date], ['Person', names.get(x.user_id) || 'Staff'],
-        ['Category', x.category], ['Subcategory', x.subcategory], ['Vendor', x.vendor], ['Vendor TRN', x.vendor_trn], ['Invoice number', x.invoice_number],
+        ['Category', window.woflSplit(x).length > 1 ? window.woflSplitText(x) : x.category], ['Subcategory', window.woflSplit(x).length > 1 ? '' : x.subcategory], ['Vendor', x.vendor], ['Vendor TRN', x.vendor_trn], ['Invoice number', x.invoice_number],
         ['VAT', x.vat_amount != null && x.vat_amount !== '' ? `AED ${money(x.vat_amount)}` : ''], ['Employee', x.employee_name], ['Received from', x.source_employee_name || x.source],
         ['Notes', x.notes], ['Recorded by', x.recorded_by], ['Saved', x.created_at && x.created_at.slice(0, 16).replace('T', ' ')]].filter(([, v]) => v);
       const list = el('dl', null, body, 'adm-drill-facts');
@@ -415,7 +444,7 @@
 
     const periodEntries = txns.filter((entry) => !entry.deleted_at && within(entry, span(periodSelect.value)));
     const categories = new Map();
-    periodEntries.filter((entry) => entry.type === 'expense').forEach((entry) => {
+    shares(periodEntries.filter((entry) => entry.type === 'expense')).forEach((entry) => {
       const category = entry.category || 'Other';
       categories.set(category, (categories.get(category) || 0) + Number(entry.amount));
     });
@@ -458,8 +487,8 @@
         const icon = el('span', type === 'expense' ? '−' : type === 'received' ? '+' : '↗', item, 'adm-activity-icon');
         icon.setAttribute('aria-hidden', 'true');
         const copy = el('div', null, item, 'adm-activity-copy');
-        el('strong', entry.vendor || entry.category || (type === 'received' ? 'Cash received' : 'Cash transfer'), copy);
-        const detail = [names.get(entry.user_id) || 'Staff', entry.txn_date, entry.subcategory].filter(Boolean).join(' · ');
+        el('strong', entry.vendor || categoryName(entry) || (type === 'received' ? 'Cash received' : 'Cash transfer'), copy);
+        const detail = [names.get(entry.user_id) || 'Staff', entry.txn_date, categoryName(entry) === 'Mixed' ? 'Mixed' : entry.subcategory].filter(Boolean).join(' · ');
         el('span', detail, copy);
         el('strong', `AED ${money(entry.amount)}`, item, `adm-activity-amount is-${type}`);
       });
@@ -678,197 +707,316 @@
     });
   }
 
+  const FIELDS = [['amount', 'Amount', true], ['txn_date', 'Date'], ['notes', 'Notes'], ['category', 'Category'], ['subcategory', 'Subcategory'],
+    ['vendor_id', 'Vendor'], ['invoice_number', 'Invoice number'], ['vat_amount', 'VAT', true]];
+  const lineText = (lines) => (lines || []).map((l) => `${l.name} × ${Number(l.qty)} at ${Number(l.price).toFixed(2)}`).join('; ');
+  const fieldText = (row, key, isMoney) => {
+    if (isMoney) return money(row[key]);
+    if (key === 'vendor_id') return (vendors.find((v) => v.id === row.vendor_id) || {}).name || row.vendor || '';
+    return String(row[key] ?? '');
+  };
+  // Same comparison as the database, so the screen knows when a reason is required.
+  const changesBetween = (a, b) => [...FIELDS.map(([key, name, isMoney]) => [name, fieldText(a, key, isMoney), fieldText(b, key, isMoney)]),
+    ['Items', lineText(a.line_items), lineText(b.line_items)]].filter(([, x, y]) => x !== y);
+  const changeList = (parent, title, rows) => {
+    if (!rows.length) return;
+    el('h4', title, parent);
+    const list = el('dl', null, parent, 'adm-facts');
+    rows.forEach(([name, from, to]) => {
+      el('dt', name, list);
+      const value = el('dd', null, list);
+      el('s', from || 'empty', value); value.append(' → '); el('b', to || 'empty', value);
+    });
+  };
+  const receiptButtons = (parent, files) => {
+    const bar = el('div', null, parent, 'adm-inline');
+    if (!files.length) el('span', 'No receipt attached', bar, 'adm-muted');
+    files.forEach((file, i) => {
+      if (!file.path || file.archived) { el('span', `Receipt ${i + 1} is archived`, bar, 'adm-muted'); return; }
+      const button = el('button', `View receipt ${i + 1}`, bar, 'btn btn-small btn-secondary');
+      button.type = 'button';
+      button.onclick = async () => {
+        const { data, error } = await sb.storage.from('receipts').createSignedUrl(file.path, 300);
+        if (error) { button.textContent = `Could not open receipt: ${error.message}`; return; }
+        location.href = data.signedUrl;
+      };
+    });
+  };
+  const linesTable = (parent, lines) => {
+    if (!lines.length) return;
+    const t = table(parent, ['Item', 'Qty', 'Price', 'Total']);
+    lines.forEach((l) => {
+      const r = row(t, [`${l.name}${l.packSize ? ` (${l.packSize} ${l.uom || ''})` : ''}`, String(l.qty), money(l.price), money(l.total ?? l.qty * l.price)]);
+      const first = r.cells[0];
+      if (l.category) el('span', `${l.category} / ${l.subcategory || ''}`, first, 'adm-line-note');
+      if (!l.itemId) el('span', 'New item: not in the list yet', first, 'adm-tag is-warn');
+      if (l.priceRise) el('span', `▲ ${l.priceRise}% above last ${money(l.lastPrice)}`, first, 'adm-tag is-bad');
+    });
+  };
+
+  let requestLoad = 0;
   async function loadRequests() {
+    const mine = ++requestLoad;
     const status = requestFilter.value;
     let query = sb.from('change_requests').select('*').order('created_at', { ascending: false }).limit(300);
     if (status !== 'all') query = query.eq('status', status);
-    const { data, error } = await query;
-    reqList.textContent = error ? `Could not load approval requests: ${error.message}` : data.length ? '' : `No ${status === 'all' ? '' : `${status} `}requests.`;
+    const [{ data, error }, items, units] = await Promise.all([query,
+      sb.from('items').select('*').eq('status', 'approved').eq('active', true).order('name'),
+      sb.from('uoms').select('id,name').eq('status', 'approved')]);
+    if (mine !== requestLoad) return;
+    reqList.className = '';
+    reqList.removeAttribute('role');
+    reqList.textContent = error ? `Could not load approval requests: ${error.message}` : data.length ? '' : `No ${status === 'all' ? '' : `${status.replace('_', ' ')} `}requests.`;
     if (error) return;
-    (data || []).forEach((c) => {
-      const d = el('div', null, reqList, 'adm-step2');
-      const requestType = !c.old_row ? 'NEW EXPENSE' : c.new_row.deleted_at ? 'DELETE' : 'EDIT';
-      el('strong', `${names.get(c.user_id) || c.user_id}: ${requestType} · ${c.status.toUpperCase()}`, d);
-      if (c.old_row) el('p', `Current: ${describe(c.old_row)}`, d);
-      el('p', `Requested: ${describe(c.new_row)}`, d);
-      if (c.decided_at) el('p', `Decided ${new Date(c.decided_at).toLocaleString()}${c.decision_reason ? ` · ${c.decision_reason}` : ''}`, d, 'sub');
-      if (c.status === 'needs_changes') {
-        el('p', 'Waiting for the staff member to correct and resubmit. If it is no longer needed, close it so it stops blocking month close.', d, 'sub');
-        const closeError = el('p', '', d, 'adm-msg bad hidden');
-        const closeReason = el('input', null, d);
-        closeReason.type = 'text'; closeReason.maxLength = 500; closeReason.placeholder = 'Reason for closing';
-        closeReason.setAttribute('aria-label', 'Reason for closing this sent-back request');
-        el('button', 'Close request', d, 'btn btn-small btn-secondary').onclick = async (event) => {
-          if (!closeReason.value.trim()) {
-            closeError.textContent = 'Enter a reason before closing this request.';
-            closeError.classList.remove('hidden');
-            closeReason.focus();
-            return;
-          }
-          const button = event.currentTarget;
-          button.disabled = true;
-          const { error: closeFailure } = await sb.rpc('decide_change_request', {
-            p_request_id: c.id, p_action: 'reject', p_reason: closeReason.value.trim(), p_new_row: null
-          });
-          if (closeFailure) {
-            button.disabled = false;
-            closeError.textContent = `Could not close this request: ${closeFailure.message}`;
-            closeError.classList.remove('hidden');
-            return;
-          }
-          await load();
-        };
-        return;
-      }
-      if (c.status !== 'pending') return;
-      const proposed = { ...c.new_row };
-      if (c.new_row.type === 'expense' && !c.new_row.deleted_at) {
-        const editor = el('details', null, d, 'adm-request-editor');
-        el('summary', 'Edit details before approval', editor);
-        const content = el('div', null, editor, 'adm-request-editor-fields');
-        const field = (labelText, value, type, key) => {
-          const wrap = el('div', null, content, 'field');
-          const inputLabel = el('label', labelText, wrap);
-          const input = type === 'textarea' ? el('textarea', null, wrap) : el('input', null, wrap);
-          inputLabel.htmlFor = `request-${c.id}-${key}`;
-          input.id = inputLabel.htmlFor;
-          if (type !== 'textarea') input.type = type;
-          input.value = value == null ? '' : value;
-          if (type === 'number') { input.min = key === 'vat_amount' ? '0' : '0.01'; input.step = '0.01'; }
-          input.addEventListener('input', () => {
-            proposed[key] = type === 'number'
-              ? (input.value === '' && key === 'vat_amount' ? null : Number(input.value))
-              : input.value;
-          });
-          return input;
-        };
-        const amountInput = field('Amount (AED)', Number(proposed.amount), 'number', 'amount');
-        field('Date', proposed.txn_date, 'date', 'txn_date');
-        field('Notes', proposed.notes, 'textarea', 'notes');
-        field('Category', proposed.category, 'text', 'category');
-        field('Subcategory', proposed.subcategory, 'text', 'subcategory');
-        const vendorWrap = el('div', null, content, 'field');
-        const vendorLabel = el('label', 'Managed vendor', vendorWrap);
-        const vendorSelect = el('select', null, vendorWrap);
-        vendorSelect.id = `request-${c.id}-vendor`;
-        vendorLabel.htmlFor = vendorSelect.id;
-        vendorSelect.add(new Option('Select vendor', ''));
-        vendors.forEach((vendor) => {
-          if (vendor.active || vendor.id === proposed.vendor_id) {
-            vendorSelect.add(new Option(`${vendor.name}${vendor.active ? '' : ' (archived)'}`, vendor.id));
-          }
+    const catalogue = items.data || [], uomName = (id) => ((units.data || []).find((u) => u.id === id) || {}).name || '';
+    data.forEach((c) => requestCard(c, catalogue, uomName));
+  }
+
+  function requestCard(c, catalogue, uomName) {
+    const next = c.new_row, isExpense = next.type === 'expense' && !next.deleted_at;
+    const d = el('article', null, reqList, 'adm-request');
+    const head = el('header', null, d, 'adm-request-head');
+    const who = el('div', null, head);
+    el('strong', names.get(c.user_id) || c.user_id, who);
+    el('span', `${next.txn_date} · submitted ${new Date(c.created_at).toLocaleDateString()}`, who, 'adm-muted');
+    el('strong', `AED ${money(next.amount)}`, head, 'adm-request-amount');
+    const tags = el('div', null, d, 'adm-inline');
+    el('span', !c.old_row ? 'New expense' : next.deleted_at ? 'Delete' : 'Edit', tags, 'adm-tag');
+    const tone = { approved: 'is-good', rejected: 'is-bad', needs_changes: 'is-warn', pending: 'is-warn' }[c.status] || '';
+    el('span', { needs_changes: 'Sent back', pending: 'Pending', approved: 'Approved', rejected: 'Rejected', superseded: 'Replaced' }[c.status] || c.status, tags, `adm-tag ${tone}`);
+    if (window.woflMixed(next)) el('span', 'Mixed', tags, 'adm-tag');
+
+    const facts = el('dl', null, d, 'adm-facts');
+    [['Vendor', next.vendor], ['Invoice', next.invoice_number], ['VAT', next.vat_amount == null ? '' : `AED ${money(next.vat_amount)}`],
+      ['Category', window.woflSplit(next).length > 1 ? window.woflSplitText(next) : [next.category, next.subcategory].filter(Boolean).join(' / ')],
+      ['Type', next.type === 'expense' ? '' : next.type], ['Employee', next.employee_name], ['Notes', next.notes]]
+      .filter(([, v]) => v).forEach(([name, value]) => { el('dt', name, facts); el('dd', value, facts); });
+    const linesBox = el('div', null, d);
+    linesTable(linesBox, next.line_items || []);
+    receiptButtons(d, next.attachments || []);
+    if (c.old_row && !next.deleted_at && c.status !== 'approved') changeList(d, 'Change requested by staff', changesBetween(c.old_row, next));
+    changeList(d, 'Corrected by admin', (c.corrections || []).map((x) => [x.field, x.from, x.to]));
+    if (c.decided_at) el('p', `Decided ${new Date(c.decided_at).toLocaleString()}${c.decision_reason ? ` · ${c.decision_reason}` : ''}`, d, 'adm-muted');
+
+    if (c.status === 'needs_changes') {
+      el('p', 'Waiting for the staff member to correct and resubmit. Close it if it is no longer needed, so it stops blocking month close.', d, 'adm-muted');
+      const closeError = el('p', '', d, 'adm-msg bad hidden');
+      const bar = el('div', null, d, 'adm-inline adm-decide');
+      const closeReason = el('input', null, bar);
+      closeReason.type = 'text'; closeReason.maxLength = 500; closeReason.placeholder = 'Reason for closing';
+      closeReason.setAttribute('aria-label', 'Reason for closing this sent-back request');
+      el('button', 'Close request', bar, 'btn btn-small btn-secondary').onclick = async (event) => {
+        if (!closeReason.value.trim()) {
+          closeError.textContent = 'Enter a reason before closing this request.';
+          closeError.classList.remove('hidden');
+          closeReason.focus();
+          return;
+        }
+        const button = event.currentTarget;
+        button.disabled = true;
+        const { error: closeFailure } = await sb.rpc('decide_change_request', { p_request_id: c.id, p_action: 'reject', p_reason: closeReason.value.trim(), p_new_row: null });
+        if (closeFailure) {
+          button.disabled = false;
+          closeError.textContent = `Could not close this request: ${closeFailure.message}`;
+          closeError.classList.remove('hidden');
+          return;
+        }
+        await load();
+      };
+      return;
+    }
+    if (c.status !== 'pending') return;
+
+    const proposed = { ...next };
+    const lines = (next.line_items || []).map((line) => ({ ...line }));
+    if (lines.length) proposed.line_items = lines;
+    let approveButton, commentLabel;
+    // The button and the comment label say when this has become a correction.
+    const refresh = () => {
+      if (!approveButton || !isExpense) return;
+      const changed = changesBetween(next, proposed).length > 0;
+      approveButton.textContent = changed ? 'Correct and accept' : 'Accept';
+      commentLabel.textContent = changed ? 'Reason for the correction (required)' : 'Comment (required to reject or return)';
+    };
+    const redrawLines = () => { linesBox.replaceChildren(); linesTable(linesBox, lines); };
+
+    if (isExpense) {
+      const editor = el('details', null, d, 'adm-fold');
+      el('summary', 'Correct details', editor);
+      const content = el('div', null, editor, 'adm-fields');
+      const field = (labelText, value, type, key) => {
+        const wrap = el('div', null, content, 'field');
+        const inputLabel = el('label', labelText, wrap);
+        const input = type === 'textarea' ? el('textarea', null, wrap) : el('input', null, wrap);
+        inputLabel.htmlFor = `request-${c.id}-${key}`;
+        input.id = inputLabel.htmlFor;
+        if (type !== 'textarea') input.type = type;
+        input.value = value == null ? '' : value;
+        if (type === 'number') { input.min = key === 'vat_amount' ? '0' : '0.01'; input.step = '0.01'; }
+        input.addEventListener('input', () => {
+          proposed[key] = type === 'number' ? (input.value === '' && key === 'vat_amount' ? null : Number(input.value)) : input.value;
+          refresh();
         });
-        vendorSelect.value = proposed.vendor_id || '';
-        vendorSelect.addEventListener('change', () => {
-          const vendor = vendors.find((item) => item.id === vendorSelect.value);
-          proposed.vendor_id = vendor ? vendor.id : null;
-          proposed.vendor = vendor ? vendor.name : null;
-          proposed.vendor_trn = vendor ? vendor.vendor_trn : null;
-          trnInput.value = vendor ? vendor.vendor_trn : '';
-        });
-        field('Invoice number', proposed.invoice_number, 'text', 'invoice_number');
-        const trnInput = field('Vendor TRN', proposed.vendor_trn, 'text', 'vendor_trn');
-        trnInput.readOnly = true;
-        const vatInput = field('VAT amount (AED, optional)', proposed.vat_amount, 'number', 'vat_amount');
-        // Item lines can be corrected here; the amount follows lines plus VAT.
-        const lines = (proposed.line_items || []).map((line) => ({ ...line }));
-        if (lines.length) {
-          proposed.line_items = lines;
-          const retotal = () => {
-            const sum = lines.reduce((n, l) => n + Math.round(l.qty * l.price * 100) / 100, 0);
-            proposed.amount = Math.round((sum + Number(proposed.vat_amount || 0)) * 100) / 100;
-            amountInput.value = proposed.amount;
-          };
-          lines.forEach((line, index) => {
-            [['qty', 'quantity'], ['price', 'price excl. VAT']].forEach(([key, text]) => {
-              const wrap = el('div', null, content, 'field');
-              const label = el('label', `${line.name} (${line.packSize} ${line.uom}) ${text}`, wrap);
-              const input = el('input', null, wrap);
-              input.id = `request-${c.id}-line-${index}-${key}`;
-              label.htmlFor = input.id;
-              input.type = 'number';
-              input.step = 'any';
-              input.min = '0';
-              input.value = line[key];
-              input.addEventListener('input', () => {
-                line[key] = Number(input.value);
-                line.total = Math.round(line.qty * line.price * 100) / 100;
-                retotal();
-              });
+        return input;
+      };
+      const amountInput = field('Amount (AED)', Number(proposed.amount), 'number', 'amount');
+      field('Date', proposed.txn_date, 'date', 'txn_date');
+      field('Category', proposed.category, 'text', 'category');
+      field('Subcategory', proposed.subcategory, 'text', 'subcategory');
+      const vendorWrap = el('div', null, content, 'field');
+      const vendorLabel = el('label', 'Managed vendor', vendorWrap);
+      const vendorSelect = el('select', null, vendorWrap);
+      vendorSelect.id = `request-${c.id}-vendor`;
+      vendorLabel.htmlFor = vendorSelect.id;
+      vendorSelect.add(new Option('Select vendor', ''));
+      vendors.forEach((vendor) => {
+        if (vendor.active || vendor.id === proposed.vendor_id) vendorSelect.add(new Option(`${vendor.name}${vendor.active ? '' : ' (archived)'}`, vendor.id));
+      });
+      vendorSelect.value = proposed.vendor_id || '';
+      vendorSelect.addEventListener('change', () => {
+        const vendor = vendors.find((item) => item.id === vendorSelect.value);
+        proposed.vendor_id = vendor ? vendor.id : null;
+        proposed.vendor = vendor ? vendor.name : null;
+        proposed.vendor_trn = vendor ? vendor.vendor_trn : null;
+        trnInput.value = vendor ? vendor.vendor_trn || '' : '';
+        refresh();
+      });
+      field('Invoice number', proposed.invoice_number, 'text', 'invoice_number');
+      const trnInput = field('Vendor TRN', proposed.vendor_trn, 'text', 'vendor_trn');
+      trnInput.readOnly = true;
+      const vatInput = field('VAT amount (AED, optional)', proposed.vat_amount, 'number', 'vat_amount');
+      field('Notes', proposed.notes, 'textarea', 'notes').parentElement.classList.add('adm-wide');
+      // Item lines can be corrected here; the amount follows lines plus VAT.
+      if (lines.length) {
+        const retotal = () => {
+          const total = lines.reduce((n, l) => n + Math.round(l.qty * l.price * 100) / 100, 0);
+          proposed.amount = Math.round((total + Number(proposed.vat_amount || 0)) * 100) / 100;
+          amountInput.value = proposed.amount;
+          refresh();
+        };
+        lines.forEach((line, index) => {
+          const group = el('fieldset', null, editor, 'adm-line-edit');
+          el('legend', line.name, group);
+          [['qty', 'Quantity'], ['price', 'Price excl. VAT']].forEach(([key, text]) => {
+            const wrap = el('div', null, group, 'field');
+            const label = el('label', text, wrap);
+            const input = el('input', null, wrap);
+            input.id = `request-${c.id}-line-${index}-${key}`;
+            label.htmlFor = input.id;
+            input.type = 'number'; input.step = 'any'; input.min = '0'; input.value = line[key];
+            input.addEventListener('input', () => {
+              line[key] = Number(input.value);
+              line.total = Math.round(line.qty * line.price * 100) / 100;
+              retotal(); redrawLines();
             });
           });
-          vatInput.addEventListener('input', () => { proposed.vat_amount = vatInput.value === '' ? null : Number(vatInput.value); retotal(); });
-        }
+        });
+        vatInput.addEventListener('input', retotal);
       }
 
-      const reasonError = el('p', '', d, 'adm-msg bad hidden');
-      const reasonField = el('div', null, d, 'field');
-      const reasonLabel = el('label', 'Comment (required to reject or send back)', reasonField);
-      const reason = el('textarea', null, reasonField);
-      reason.id = `decision-comment-${c.id}`;
-      reasonLabel.htmlFor = reason.id;
-      reason.maxLength = 500;
-      reason.rows = 2;
-      reason.placeholder = 'Explain the rejection or what needs correcting';
-      const actions = [
-        ['Approve', 'approve', 'btn-primary'],
-        ['Send back for correction', 'send_back', 'btn-secondary'],
-        ['Reject', 'reject', 'btn-secondary']
-      ];
-      actions.forEach(([label, action, cls]) => {
-        el('button', label, d, `btn btn-small ${cls}`).onclick = async (event) => {
-          const button = event.currentTarget;
-          if (action !== 'approve' && !reason.value.trim()) {
-            reason.focus();
-            reasonError.textContent = 'Enter a comment before rejecting or sending back this request.';
-            reasonError.classList.remove('hidden');
-            return;
-          }
-          if (action === 'approve' && c.new_row.type === 'expense'
-            && (!proposed.vendor_id || !String(proposed.invoice_number || '').trim())) {
-            reasonError.textContent = 'Choose a managed vendor and enter its invoice number before approval.';
-            reasonError.classList.remove('hidden');
-            return;
-          }
-          if (action === 'approve' && (!Number.isFinite(Number(proposed.amount)) || Number(proposed.amount) <= 0)) {
-            reasonError.textContent = 'Enter an amount greater than zero before approval.';
-            reasonError.classList.remove('hidden');
-            return;
-          }
-
-          reasonError.classList.add('hidden');
-          button.disabled = true;
-          const { error: decisionError } = await sb.rpc('decide_change_request', {
-            p_request_id: c.id, p_action: action,
-            p_reason: reason.value.trim() || null,
-            p_new_row: action === 'approve' && c.new_row.type === 'expense' ? proposed : null
-          });
-          if (decisionError) {
-            button.disabled = false;
-            reasonError.textContent = `Could not ${action === 'send_back' ? 'send back' : action} this request: ${decisionError.message}`;
-            reasonError.classList.remove('hidden');
-            return;
-          }
-          let receiptWarning = '';
-          if (action !== 'send_back') {
-            const retained = action === 'approve' ? (proposed.attachments || []) : ((c.old_row && c.old_row.attachments) || []);
-            const replaced = action === 'approve' ? ((c.old_row && c.old_row.attachments) || []) : (c.new_row.attachments || []);
-            const keep = new Set(retained.map((attachment) => attachment.id));
-            const gone = replaced.filter((attachment) => attachment.path && !keep.has(attachment.id)).map((attachment) => attachment.path);
-            if (gone.length) {
-              const { error: removeError } = await sb.storage.from('receipts').remove(gone);
-              if (removeError) receiptWarning = `The request was decided, but some unused receipt files could not be removed: ${removeError.message}`;
-            }
-          }
-          await load();
-          if (receiptWarning) {
-            reqList.textContent = receiptWarning;
-            reqList.classList.add('adm-msg', 'bad');
-            reqList.setAttribute('role', 'alert');
-          }
+      // Missing items typed by staff: create each one, or pick an existing item, before accepting.
+      lines.forEach((line) => {
+        if (line.itemId) return;
+        const box = el('div', null, d, 'adm-missing');
+        el('h4', `Missing item: ${line.name}`, box);
+        el('p', `${line.itemType === 'service' ? 'Service' : 'Goods'} · ${line.packSize} ${uomName(line.uomId)} · AED ${money(line.price)}`, box, 'adm-muted');
+        const bar = el('div', null, box, 'adm-inline');
+        const pick = el('select', null, bar);
+        pick.setAttribute('aria-label', `Existing item for ${line.name}`);
+        pick.add(new Option('Use an existing item…', ''));
+        catalogue.forEach((i) => pick.add(new Option(`${i.name}, ${Number(i.pack_size)} ${uomName(i.uom_id)}`, i.id)));
+        const near = window.woflSimilar(line.name, catalogue);
+        if (near.length) el('p', `Similar already in the list: ${near.join(', ')}`, box, 'adm-muted');
+        const create = el('div', null, box, 'adm-inline');
+        const category = el('select', null, create);
+        category.setAttribute('aria-label', `Category for new item ${line.name}`);
+        category.add(new Option('Category for the new item…', ''));
+        (publishedCompany && publishedCompany.categories || []).filter((x) => !x.inactive).forEach((x) =>
+          (x.subcategories || []).forEach((s) => category.add(new Option(`${x.name} / ${s}`, `${x.name}|||${s}`))));
+        category.value = line.category ? `${line.category}|||${line.subcategory}` : '';
+        const make = el('button', 'Create item', create, 'btn btn-small btn-secondary');
+        make.type = 'button';
+        const note = el('p', '', box, 'adm-msg bad hidden');
+        const original = { ...line };
+        const use = (item) => {
+          Object.assign(line, { itemId: item.id, name: item.name, uom: uomName(item.uom_id), packSize: Number(item.pack_size), category: item.category, subcategory: item.subcategory });
+          delete line.newItem;
+          redrawLines(); refresh();
+        };
+        pick.onchange = () => {
+          const item = catalogue.find((i) => i.id === pick.value);
+          if (item) return use(item);
+          Object.assign(line, original); delete line.itemId; redrawLines(); refresh();
+        };
+        make.onclick = async () => {
+          const [name, subcategory] = category.value.split('|||');
+          note.classList.add('hidden');
+          if (!subcategory) { note.textContent = 'Choose a category for the new item.'; note.classList.remove('hidden'); return; }
+          make.disabled = true;
+          const { data: made, error: failure } = await sb.from('items').insert({ name: line.name, item_type: line.itemType || 'goods', uom_id: line.uomId,
+            pack_size: line.packSize, price: line.price, category: name, subcategory, status: 'approved' }).select().single();
+          if (failure) { make.disabled = false; note.textContent = `Could not create the item: ${failure.message}`; note.classList.remove('hidden'); return; }
+          catalogue.push(made);
+          pick.add(new Option(made.name, made.id));
+          pick.value = made.id;
+          use(made);
+          make.textContent = 'Item created';
         };
       });
+    }
+
+    const reasonError = el('p', '', d, 'adm-msg bad hidden');
+    const reasonField = el('div', null, d, 'field adm-comment');
+    commentLabel = el('label', 'Comment (required to reject or return)', reasonField);
+    const reason = el('textarea', null, reasonField);
+    reason.id = `decision-comment-${c.id}`;
+    commentLabel.htmlFor = reason.id;
+    reason.maxLength = 500;
+    reason.rows = 2;
+    const bar = el('div', null, d, 'adm-inline adm-decide');
+    const fail = (text) => { reasonError.textContent = text; reasonError.classList.remove('hidden'); };
+    [['Accept', 'approve', 'btn-primary'], ['Return with comment', 'send_back', 'btn-secondary'], ['Reject', 'reject', 'btn-danger']].forEach(([label, action, cls]) => {
+      const button = el('button', label, bar, `btn btn-small ${cls}`);
+      if (action === 'approve') approveButton = button;
+      button.onclick = async () => {
+        const approving = action === 'approve';
+        if (!reason.value.trim() && (!approving || (isExpense && changesBetween(next, proposed).length))) {
+          reason.focus();
+          return fail(approving ? 'Give a reason for the correction.' : 'Enter a comment before rejecting or returning this request.');
+        }
+        if (approving && next.type === 'expense' && (!proposed.vendor_id || !String(proposed.invoice_number || '').trim())) return fail('Choose a managed vendor and enter its invoice number before accepting.');
+        if (approving && isExpense && lines.some((l) => !l.itemId)) return fail('Create each missing item or pick an existing one first.');
+        if (approving && (!Number.isFinite(Number(proposed.amount)) || Number(proposed.amount) <= 0)) return fail('Enter an amount greater than zero before accepting.');
+        reasonError.classList.add('hidden');
+        button.disabled = true;
+        const { error: decisionError } = await sb.rpc('decide_change_request', {
+          p_request_id: c.id, p_action: action, p_reason: reason.value.trim() || null,
+          p_new_row: approving && next.type === 'expense' ? proposed : null
+        });
+        if (decisionError) {
+          button.disabled = false;
+          return fail(`Could not ${action === 'send_back' ? 'return' : action} this request: ${decisionError.message}`);
+        }
+        let receiptWarning = '';
+        if (action !== 'send_back') {
+          const retained = approving ? (proposed.attachments || []) : ((c.old_row && c.old_row.attachments) || []);
+          const replaced = approving ? ((c.old_row && c.old_row.attachments) || []) : (next.attachments || []);
+          const keep = new Set(retained.map((attachment) => attachment.id));
+          const gone = replaced.filter((attachment) => attachment.path && !keep.has(attachment.id)).map((attachment) => attachment.path);
+          if (gone.length) {
+            const { error: removeError } = await sb.storage.from('receipts').remove(gone);
+            if (removeError) receiptWarning = `The request was decided, but some unused receipt files could not be removed: ${removeError.message}`;
+          }
+        }
+        await load();
+        if (receiptWarning) {
+          reqList.textContent = receiptWarning;
+          reqList.className = 'adm-msg bad';
+          reqList.setAttribute('role', 'alert');
+        }
+      };
     });
+    refresh();
   }
 
   function renderPolicyFields(company) {
@@ -1130,7 +1278,7 @@
     const all = txns.filter((t) => !t.deleted_at).sort((a, b) => `${a.txn_date}${a.created_at || ''}`.localeCompare(`${b.txn_date}${b.created_at || ''}`));
     const list = all.filter((t) => within(t, range));
     const who = (x) => names.get(x.user_id) || 'Staff';
-    const what = (x) => `${x.txn_date} · ${who(x)} · ${x.vendor || x.category || x.employee_name || x.type}`;
+    const what = (x) => `${x.txn_date} · ${who(x)} · ${x.vendor || categoryName(x) || x.employee_name || x.type}`;
     const company = (items) => items.filter((x) => !(x.type === 'received' && x.source === 'transfer')
       && !(x.type === 'transfer' && internalTransfers.has(`${x.user_id}|${x.uid}`)));
     const inOf = (x) => (x.type === 'received' ? +x.amount : 0);
@@ -1161,12 +1309,12 @@
     const compare = (nowName, beforeName) => {
       const a = all.filter((x) => within(x, span(nowName))), b = all.filter((x) => within(x, span(beforeName)));
       const line = (label, pick) => { const x = pick(a), y = pick(b); return [label, x, y, round(x - y), y ? `${((x - y) / Math.abs(y) * 100).toFixed(1)}%` : '—']; };
-      const cats = [...new Set([...a, ...b].filter((x) => x.type === 'expense').map((x) => x.category || 'Other'))];
+      const cats = [...new Set(shares([...a, ...b].filter((x) => x.type === 'expense')).map((x) => x.category || 'Other'))];
       return [['Measure', nowName, beforeName, 'Difference', 'Change'], [
         line('Money in', (items) => add(company(items), inOf)),
         line('Money out', (items) => add(company(items), outOf)),
         line('Net (in less out)', (items) => add(company(items), (x) => inOf(x) - outOf(x))),
-        ...cats.map((c) => line(`Expense: ${c}`, (items) => add(items.filter((x) => x.type === 'expense' && (x.category || 'Other') === c), (x) => +x.amount)))
+        ...cats.map((c) => line(`Expense: ${c}`, (items) => add(shares(items.filter((x) => x.type === 'expense')).filter((x) => x.category === c), (x) => +x.amount)))
       ], null];
     };
     let runningExpense = 0;
@@ -1184,7 +1332,7 @@
       'Daily totals': () => running(list, (x) => x.txn_date),
       'Staff summary': () => simple(['Person', 'Money in', 'Money out', 'Difference'],
         groups(list, who).map(([name, g]) => [name, add(g, inOf), add(g, outOf), add(g, (x) => inOf(x) - outOf(x))])),
-      'By category': () => simple(['Category', 'AED'], groups(spent, (x) => [x.category || 'Other', x.subcategory].filter(Boolean).join(' / ')).map(([k, g]) => [k, add(g, (x) => +x.amount)])),
+      'By category': () => simple(['Category', 'AED'], groups(shares(spent), (x) => [x.category || 'Other', x.subcategory].filter(Boolean).join(' / ')).map(([k, g]) => [k, add(g, (x) => +x.amount)])),
       'Vendor and VAT': () => simple(['Vendor', 'Gross', 'VAT'], groups(spent, (x) => [x.vendor || 'No vendor', x.vendor_trn && `TRN ${x.vendor_trn}`].filter(Boolean).join(' · ')).map(([k, g]) => [k, add(g, (x) => +x.amount), add(g, (x) => +(x.vat_amount || 0))])),
       'Transfers': () => simple(['Details', 'AED'], list.filter((x) => x.type === 'transfer').map((x) => [`${x.txn_date} · ${who(x)} to ${x.employee_name || 'employee'}`, +x.amount])),
       'Missing receipts': () => simple(['Details', 'AED'], spent.filter((x) => !(x.attachments || []).length).map((x) => [what(x), +x.amount]))
@@ -1246,7 +1394,7 @@
       heading.style.gap = '12px';
       el('strong', `${x.txn_date} · ${x.type}`, heading);
       el('strong', `AED ${money(x.amount)}`, heading);
-      el('p', [x.category, x.subcategory, x.employee_name, x.vendor && `Vendor: ${x.vendor}`,
+      el('p', [window.woflSplit(x).length > 1 ? window.woflSplitText(x) : [x.category, x.subcategory].filter(Boolean).join(' / '), x.employee_name, x.vendor && `Vendor: ${x.vendor}`,
         x.invoice_number && `Invoice: ${x.invoice_number}`, x.vat_amount != null && `VAT: AED ${money(x.vat_amount)}`,
         x.vendor_trn && `TRN: ${x.vendor_trn}`, x.notes].filter(Boolean).join(' · ') || 'No details', cell);
       (x.attachments || []).filter((a) => a.path && !a.archived).forEach((a, i) => {

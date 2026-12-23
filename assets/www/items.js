@@ -9,6 +9,10 @@ function convert(l){ const i=cat.items.find(x=>x.id===l.itemId); if(!i||!(l.qty>
  const u=unit(i.uom_id), factor=+(u.factor||1); return {factor,baseUom:unit(u.base_id||u.id).name,baseQty:Math.round(l.qty*i.pack_size*factor*1e6)/1e6}; }
 const equals=l=>{const c=convert(l);return c?`Equals ${c.baseQty.toLocaleString('en',{maximumFractionDigits:6})} ${esc(c.baseUom)}`:'';};
 const sb=()=>window.woflClient&&window.woflClient();
+// Staff entries go to the admin for review, so only they can carry an item that does not exist yet.
+const canType=()=>Cloud.enabled&&!Cloud.getStatus().isAdmin;
+function missingRow(l,n){ const opt=(v,t,cur)=>`<option value="${v}"${v===cur?' selected':''}>${esc(t)}</option>`;
+ return `<div class="item-line" data-n="${n}"><p class="field-hint"><b>New item</b>: the admin reviews it with this entry.</p>${fld('Item name',`<input data-k="name" value="${esc(l.name||'')}">`)}<div class="item-pair">${fld('Type',`<select data-k="itemType">${opt('goods','Goods',l.itemType)}${opt('service','Service',l.itemType)}</select>`)}${fld('UOM','<select data-k="uomId">'+opt('','Select UOM')+cat.uoms.map(u=>opt(u.id,u.name,l.uomId)).join('')+'</select>')}</div>${fld('Packing size',`<input data-k="packSize" type="number" inputmode="decimal" step="any" min="0" value="${l.packSize||''}">`)}<div class="item-pair">${fld('Quantity (packs)',`<input data-k="qty" type="number" inputmode="decimal" step="any" min="0" value="${l.qty||''}">`)}${fld('Price per pack, excl. VAT',`<input data-k="price" type="number" inputmode="decimal" step="0.01" min="0" value="${l.price??''}">`)}</div><p class="field-hint item-base"></p><button type="button" class="linkbtn" data-del="${n}">Remove item</button></div>`; }
 async function pull(){ try{ const [u,i]=await Promise.all(['uoms','items'].map(t=>sb().from(t).select('*').eq('status','approved').order('name')));
  if(u.error||i.error)return; const [p,r]=await Promise.all([sb().rpc('last_vendor_prices'),sb().from('wofl_rules').select('*').maybeSingle()]);
  cat={uoms:u.data,items:i.data,prices:p.data||cat.prices||[],pct:+(r.data&&r.data.price_jump_pct)||cat.pct||10}; localStorage.setItem(KEY,JSON.stringify(cat)); draw(); }catch(e){} }
@@ -20,7 +24,7 @@ const named=id=>{const i=cat.items.find(x=>x.id===id);return !i?'':i.item_type==
 function hits(q){ const recent=[...state.transactions].sort((a,b)=>String(b.createdAt||b.date).localeCompare(String(a.createdAt||a.date))).flatMap(t=>(t.lineItems||[]).map(l=>l.itemId));
  const rank=i=>{const n=recent.indexOf(i.id);return n<0?1e9:n;}, words=q.toLowerCase().split(/\s+/).filter(Boolean);
  return cat.items.filter(i=>i.active!==false&&allowed(i)&&words.every(w=>i.name.toLowerCase().includes(w))).sort((a,b)=>rank(a)-rank(b)||a.name.localeCompare(b.name)).slice(0,8); }
-function suggest(input){ input.closest('[data-n]').querySelector('.item-hits').innerHTML=hits(input.value).map(i=>btn(`data-pick="${i.id}"`,esc(named(i.id)))).join('')||'<p class="field-hint">No match. Use Request new item.</p>'; }
+function suggest(input){ input.closest('[data-n]').querySelector('.item-hits').innerHTML=hits(input.value).map(i=>btn(`data-pick="${i.id}"`,esc(named(i.id)))).join('')||(canType()?btn('data-missing','Add as a new item on this entry'):'<p class="field-hint">No match. Use Request new item.</p>'); }
 function pick(n,id){ const i=cat.items.find(x=>x.id===id), l=lines[n]; Object.assign(l,{itemId:id,price:lastPrice(i)??+i.price,typed:false}); if(i.item_type==='service'&&!l.qty)l.qty=1; draw(); fill(); }
 document.addEventListener('focusin',e=>{ if('find' in e.target.dataset&&!lines[e.target.closest('[data-n]').dataset.n].itemId)suggest(e.target); });
 document.addEventListener('input',e=>{ if(!('find' in e.target.dataset))return; delete lines[e.target.closest('[data-n]').dataset.n].itemId; suggest(e.target); });
@@ -42,9 +46,9 @@ document.addEventListener('change',e=>{ if(e.target.id!=='txnVendor')return; if(
  if($('itemLines').childElementCount){draw();fill();} });
 function draw(){ const box=$('itemLines'); if(!box)return;
  box.className='item-box';
- box.innerHTML='<p class="optional-details-title">Item details</p>'+lines.map((l,n)=>`<div class="item-line" data-n="${n}">${fld('Item',`<input data-find type="search" autocomplete="off" placeholder="Type to search" value="${esc(named(l.itemId))}">`)}<div class="item-hits"></div><div class="item-pair">${fld('Quantity (packs)',`<input data-k="qty" type="number" inputmode="decimal" step="any" min="0" value="${l.qty||''}">`)}${fld('Price per pack, excl. VAT',`<input data-k="price" type="number" inputmode="decimal" step="0.01" min="0" value="${l.price??''}">`)}</div><p class="field-hint item-base">${equals(l)}${rise(l)}</p><button type="button" class="linkbtn" data-del="${n}">Remove item</button></div>`).join('')+
- '<p class="field-hint">Item totals plus VAT must equal the amount.</p><div class="item-actions">'+btn('data-add','Add item')+btn('data-new="items"','Request new item')+btn('data-new="uoms"','Request new UOM')+'</div><div id="itemReq"></div>'; }
-function fill(){ const picked=lines.map(l=>({l,i:cat.items.find(x=>x.id===l.itemId)})).filter(x=>x.i);
+ box.innerHTML='<p class="optional-details-title">Item details</p>'+lines.map((l,n)=>l.newItem?missingRow(l,n):`<div class="item-line" data-n="${n}">${fld('Item',`<input data-find type="search" autocomplete="off" placeholder="Type to search" value="${esc(named(l.itemId))}">`)}<div class="item-hits"></div><div class="item-pair">${fld('Quantity (packs)',`<input data-k="qty" type="number" inputmode="decimal" step="any" min="0" value="${l.qty||''}">`)}${fld('Price per pack, excl. VAT',`<input data-k="price" type="number" inputmode="decimal" step="0.01" min="0" value="${l.price??''}">`)}</div><p class="field-hint item-base">${equals(l)}${rise(l)}</p><button type="button" class="linkbtn" data-del="${n}">Remove item</button></div>`).join('')+
+ '<p class="field-hint">Item totals plus VAT must equal the amount.</p><div class="item-actions">'+btn('data-add','Add item')+(canType()?btn('data-typed','Type a missing item'):'')+btn('data-new="items"','Request new item')+btn('data-new="uoms"','Request new UOM')+'</div><div id="itemReq"></div>'; }
+function fill(){ const picked=lines.map(l=>({l,i:cat.items.find(x=>x.id===l.itemId)||(l.newItem?{}:null)})).filter(x=>x.i);
  const top=picked.filter(x=>x.i.category).sort((a,b)=>(b.l.qty||0)*(b.l.price||0)-(a.l.qty||0)*(a.l.price||0))[0];
  if(top){ populateCategorySelect(top.i.category); populateSubcategories(top.i.category,top.i.subcategory); }
  ['txnCategory','txnSubcategory'].forEach(id=>$(id).disabled=!!top);
@@ -66,9 +70,10 @@ async function send(t){ const row={name:$('rqName').value.trim()};
  if(error)return showToast(error.code==='23505'?'Already exists or is awaiting approval':error.message);
  $('itemReq').innerHTML=''; showToast('Sent to admin for approval'); }
 document.addEventListener('click',e=>{ const b=e.target.closest('#itemLines button'); if(!b)return;
- if(b.dataset.pick)pick(b.closest('[data-n]').dataset.n,b.dataset.pick); else if('add' in b.dataset){lines.push({});draw();$('itemLines').querySelector('[data-n]:nth-of-type('+lines.length+') [data-find]')?.focus();} else if(b.dataset.del){lines.splice(+b.dataset.del,1);draw();fill();} else if(b.dataset.new)reqForm(b.dataset.new); else if(b.dataset.send)send(b.dataset.send); });
+ if(b.dataset.pick)pick(b.closest('[data-n]').dataset.n,b.dataset.pick); else if('add' in b.dataset){lines.push({});draw();$('itemLines').querySelector('[data-n]:nth-of-type('+lines.length+') [data-find]')?.focus();} else if('typed' in b.dataset){lines.push({newItem:true,itemType:'goods',packSize:1});draw();} else if('missing' in b.dataset){const row=b.closest('[data-n]');lines[row.dataset.n]={newItem:true,itemType:'goods',packSize:1,name:row.querySelector('[data-find]').value.trim(),qty:lines[row.dataset.n].qty};draw();} else if(b.dataset.del){lines.splice(+b.dataset.del,1);draw();fill();} else if(b.dataset.new)reqForm(b.dataset.new); else if(b.dataset.send)send(b.dataset.send); });
 document.addEventListener('input',e=>{ const k=e.target.dataset.k, row=e.target.closest('#itemLines [data-n]'); if(!k||!row)return;
- const l=lines[row.dataset.n]; l[k]=k==='itemId'?e.target.value:(e.target.value===''?undefined:+e.target.value);
+ const l=lines[row.dataset.n]; l[k]=['itemId','name','uomId','itemType'].includes(k)?e.target.value:(e.target.value===''?undefined:+e.target.value);
+ if(k==='itemType'&&l.itemType==='service'){l.packSize=1; row.querySelector('[data-k=packSize]').value=1;}
  if(k==='itemId'){const i=cat.items.find(x=>x.id===l.itemId); if(i){l.price=+i.price; row.querySelector('[data-k=price]').value=l.price;}}
  if(k==='price')l.typed=true; row.querySelector('.item-base').innerHTML=equals(l)+rise(l); fill(); });
 window.WoflItems={
@@ -76,9 +81,12 @@ window.WoflItems={
  collect(r){ const v=state.vendors.find(x=>x.id===r.vendorId); if(v&&v.notVat&&r.vatAmount>0){showToast('This vendor is not VAT registered, so VAT must be empty');return null;}
   if(!lines.length){ if(/kitchen/i.test(r.category)){showToast('Add at least one item line');return null;} return []; }
   const out=[]; let sum=0;
-  for(const l of lines){ const i=cat.items.find(x=>x.id===l.itemId); if(!i||!(l.qty>0)||!(l.price>=0)){showToast('Complete every item line');return null;}
+  for(const l of lines){ if(l.newItem){ const name=(l.name||'').trim(); if(!name||!l.uomId||!(l.packSize>0)||!(l.qty>0)||!(l.price>=0)){showToast('Complete every item line');return null;}
+     const total=Math.round(l.qty*l.price*100)/100; sum+=total;
+     out.push({newItem:true,name,itemType:l.itemType,uomId:l.uomId,uom:unit(l.uomId).name||l.uom,packSize:+l.packSize,qty:l.qty,price:l.price,total,category:r.category,subcategory:r.subcategory}); continue; }
+   const i=cat.items.find(x=>x.id===l.itemId); if(!i||!(l.qty>0)||!(l.price>=0)){showToast('Complete every item line');return null;}
    const total=Math.round(l.qty*l.price*100)/100; sum+=total;
-   out.push({itemId:i.id,name:i.name,uom:(cat.uoms.find(u=>u.id===i.uom_id)||{}).name,packSize:+i.pack_size,qty:l.qty,price:l.price,total,...convert(l)}); }
+   out.push({itemId:i.id,name:i.name,uom:(cat.uoms.find(u=>u.id===i.uom_id)||{}).name,packSize:+i.pack_size,qty:l.qty,price:l.price,total,...(i.category&&{category:i.category,subcategory:i.subcategory}),...convert(l)}); }
   if(Math.abs(sum+(r.vatAmount||0)-r.amount)>0.01){showToast('Items + VAT = '+(sum+(r.vatAmount||0)).toFixed(2)+', amount = '+r.amount.toFixed(2));return null;}
   return out; }
 };

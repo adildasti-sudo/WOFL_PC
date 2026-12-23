@@ -342,7 +342,7 @@ function subcategoriesForCategory(categoryName) {
 
 function reportCategories(list) {
   const categories = activeCategoryNames();
-  balanceTransactions(list).filter((transaction) => transaction.type === 'expense' && transaction.category)
+  expenseShares(list).filter((transaction) => transaction.category)
     .forEach((transaction) => {
       if (!categories.includes(transaction.category)) categories.push(transaction.category);
     });
@@ -351,7 +351,7 @@ function reportCategories(list) {
 
 function reportSubcategories(categoryName, list) {
   const subcategories = [...subcategoriesForCategory(categoryName)];
-  balanceTransactions(list).filter((transaction) => transaction.type === 'expense' && transaction.category === categoryName && transaction.subcategory)
+  expenseShares(list).filter((transaction) => transaction.category === categoryName && transaction.subcategory)
     .forEach((transaction) => {
       if (!subcategories.includes(transaction.subcategory)) subcategories.push(transaction.subcategory);
     });
@@ -619,16 +619,17 @@ function entryTitle(t) {
     if (t.source === 'transfer') return `Transfer received from ${t.sourceEmployeeName || 'team member'}`;
     return t.source === 'employee' ? `Cash received from ${t.sourceEmployeeName || 'employee'}` : 'Cash received';
   }
-  if (t.type === 'expense') return t.subcategory || categoryLabel(t.category);
+  if (t.type === 'expense') return window.woflMixed(t) ? 'Mixed' : t.subcategory || categoryLabel(t.category);
   if (t.type === 'transfer') return 'Transfer to ' + (t.employeeName || 'employee');
   return '';
 }
 
 function balanceTransactions(transactions) {
   return transactions.flatMap((entry) => {
-    if (entry.approvalIsNew && ['pending', 'needs_changes', 'rejected'].includes(entry.approvalStatus)) return [];
+    // A new expense has left the cash box already, so pending and returned ones stay deducted until rejected.
+    if (entry.approvalIsNew && entry.approvalStatus === 'rejected') return [];
     if (entry.type === 'transfer' && ['rejected', 'cancelled'].includes(entry.transferStatus)) return [];
-    return [['pending', 'needs_changes'].includes(entry.approvalStatus) && entry.approvalSnapshot ? entry.approvalSnapshot : entry];
+    return [!entry.approvalIsNew && ['pending', 'needs_changes'].includes(entry.approvalStatus) && entry.approvalSnapshot ? entry.approvalSnapshot : entry];
   });
 }
 
@@ -642,12 +643,23 @@ function computeTotals(transactions) {
   return { received, expenses, transferred, balance: received - expenses - transferred };
 }
 
+// Expense money that the admin has not accepted yet.
+function unconfirmedTotal(transactions) {
+  return transactions.filter((t) => t.type === 'expense' && t.approvalIsNew && ['pending', 'needs_changes'].includes(t.approvalStatus))
+    .reduce((s, t) => s + t.amount, 0);
+}
+
+// One row per category share, so a mixed invoice counts under each of its categories.
+function expenseShares(list) {
+  return balanceTransactions(list).filter((t) => t.type === 'expense').flatMap((t) => window.woflSplit(t));
+}
+
 function sumByCategory(list, category) {
-  return balanceTransactions(list).filter((t) => t.type === 'expense' && t.category === category).reduce((s, t) => s + t.amount, 0);
+  return expenseShares(list).filter((s) => s.category === category).reduce((n, s) => n + s.amount, 0);
 }
 
 function sumBySubcategory(list, category, subcategory) {
-  return balanceTransactions(list).filter((t) => t.type === 'expense' && t.category === category && t.subcategory === subcategory).reduce((s, t) => s + t.amount, 0);
+  return expenseShares(list).filter((s) => s.category === category && s.subcategory === subcategory).reduce((n, s) => n + s.amount, 0);
 }
 
 function sortTransactionsDesc(list) {
@@ -1369,15 +1381,27 @@ function buildEntryCard(t, opts) {
   meta.textContent = metaText + (attachmentCount ? ` \u00b7 ${attachmentCount} bill${attachmentCount === 1 ? '' : 's'} attached` : '');
   if (!metaText) meta.classList.add('hidden');
   body.append(title, meta);
+  if (t.type === 'expense' && window.woflSplit(t).length > 1) {
+    const detail = document.createElement('p');
+    detail.className = 'entry-meta entry-split';
+    detail.textContent = window.woflSplitText(t);
+    body.appendChild(detail);
+  }
   if (t.approvalStatus) {
     const status = document.createElement('p');
     status.className = `entry-approval-status entry-approval-${t.approvalStatus}`;
     if (t.approvalStatus === 'pending') status.textContent = t.approvalAction === 'delete' ? 'Deletion waiting for approval'
-      : t.approvalIsNew ? 'Waiting for admin approval' : 'Change waiting for approval';
+      : t.approvalIsNew ? 'Unconfirmed · waiting for admin approval' : 'Change waiting for approval';
     else if (t.approvalStatus === 'needs_changes') status.textContent = `Sent back for correction${t.approvalReason ? `: ${t.approvalReason}` : ''}`;
     else if (t.approvalStatus === 'rejected') status.textContent = `Rejected${t.approvalReason ? `: ${t.approvalReason}` : ''}`;
-    else status.textContent = 'Approved';
+    else status.textContent = t.corrections && t.corrections.length ? `Corrected and approved${t.approvalReason ? `: ${t.approvalReason}` : ''}` : 'Approved';
     body.appendChild(status);
+    if (t.approvalStatus === 'approved') (t.corrections || []).forEach((c) => {
+      const change = document.createElement('p');
+      change.className = 'entry-meta entry-split';
+      change.textContent = `${c.field}: ${c.from || 'empty'} → ${c.to || 'empty'}`;
+      body.appendChild(change);
+    });
   }
   if (t.transferStatus) {
     const status = document.createElement('p');
@@ -1488,6 +1512,8 @@ function renderDashboard() {
     recentList.classList.remove('hidden');
     renderFlatEntryList(recentList, recent);
   }
+  const unconfirmed = unconfirmedTotal(state.transactions);
+  if (unconfirmed > 0) document.getElementById('heroMeta').textContent += ` · ${formatMoney(unconfirmed)} unconfirmed`;
 }
 
 function renderReimbursements() {
@@ -2457,17 +2483,6 @@ async function handleTxnSubmit(e) {
       showToast('A receipt is required by your company policy');
       return;
     }
-    const monthlyLimit = Number(state.companyPolicies.categoryMonthlyLimits && state.companyPolicies.categoryMonthlyLimits[record.category]);
-    if (Number.isFinite(monthlyLimit) && monthlyLimit >= 0) {
-      const month = date.slice(0, 7);
-      const spent = balanceTransactions(state.transactions).filter((item) => item.type === 'expense' && item.category === record.category
-        && item.date.slice(0, 7) === month && item.id !== state.editingTxnId)
-        .reduce((sum, item) => sum + Number(item.amount), 0);
-      if (spent + amount > monthlyLimit) {
-        showToast(`${record.category} monthly limit is ${formatMoney(monthlyLimit)}`);
-        return;
-      }
-    }
     const selectedVendor = state.vendors.find((vendor) => vendor.id === document.getElementById('txnVendor').value);
     const existingVendor = existing && existing.vendorId === document.getElementById('txnVendor').value
       ? { id: existing.vendorId, name: existing.vendor, vendorTrn: existing.vendorTrn } : null;
@@ -2486,6 +2501,15 @@ async function handleTxnSubmit(e) {
     }
     record.lineItems = WoflItems.collect(record);
     if (!record.lineItems) return;
+    const limits = state.companyPolicies.categoryMonthlyLimits || {};
+    const month = date.slice(0, 7);
+    const earlier = expenseShares(state.transactions.filter((item) => item.id !== state.editingTxnId && item.date.slice(0, 7) === month));
+    const added = window.woflSplit(record);
+    for (const name of new Set(added.map((share) => share.category))) {
+      const limit = limits[name] == null || limits[name] === '' ? NaN : Number(limits[name]);
+      const total = [...earlier, ...added].filter((share) => share.category === name).reduce((n, share) => n + share.amount, 0);
+      if (limit >= 0 && total > limit + 0.001) { showToast(`${name} monthly limit is ${formatMoney(limit)}`); return; }
+    }
     const duplicate = state.transactions.find((item) => item.id !== state.editingTxnId && item.type === 'expense'
       && item.date === date && item.category === record.category && Number(item.amount) === amount
       && item.vendorId === record.vendorId && item.invoiceNumber === record.invoiceNumber);
@@ -2957,7 +2981,7 @@ async function doExportExcel() {
     ledgerRows.push([
       formatDate(t.date),
       typeLabel(t.type),
-      t.type === 'expense' ? categoryLabel(t.category) : '',
+      t.type === 'expense' ? (window.woflSplit(t).length > 1 ? window.woflSplitText(t) : categoryLabel(t.category)) : '',
       t.type === 'expense' ? (t.subcategory || '') : '',
       t.type === 'transfer' ? t.employeeName : (t.type === 'received' ? sourceLabel(t) : ''),
       moneyIn || '',
