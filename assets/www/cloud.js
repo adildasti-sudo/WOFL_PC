@@ -925,8 +925,8 @@
       if (data) cursors.settings = data.updated_at;
     }
 
-    // Freeze the lower bound for this paging pass. The saved cursor advances
-    // as rows are processed, but must not change the query window between pages.
+    // Freeze the saved lower bound for this pass; the keyset cursor advances
+    // page by page without changing the query window.
     const employeeCursor = cursors.employees;
     let employeeHighWater = employeeCursor || null;
     // employees
