@@ -63,4 +63,5 @@ box.addEventListener('click',onClick); asks.addEventListener('click',onClick);
 box.addEventListener('change',e=>{ if('pct' in e.target.dataset&&+e.target.value>0)must(sb.from('wofl_rules').update({price_jump_pct:+e.target.value}).eq('id',1));
  if('rule' in e.target.dataset)must(sb.from('wofl_rules').update({items_required:e.target.checked}).eq('id',1)); });
 sb.auth.onAuthStateChange(()=>setTimeout(load,0));
+window.addEventListener('wofl-published',load);
 })();

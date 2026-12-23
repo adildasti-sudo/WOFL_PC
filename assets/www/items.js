@@ -45,9 +45,11 @@ document.addEventListener('change',e=>{ if(e.target.id!=='txnVendor')return; if(
  for(const l of lines){ const i=cat.items.find(x=>x.id===l.itemId); if(i&&!l.typed)l.price=lastPrice(i)??+i.price; }
  if($('itemLines').childElementCount){draw();fill();} });
 function draw(){ const box=$('itemLines'); if(!box)return;
+ const open=box.querySelector('details')?.open;
  box.className='item-box';
- box.innerHTML='<p class="optional-details-title">Item details</p>'+lines.map((l,n)=>l.newItem?missingRow(l,n):`<div class="item-line" data-n="${n}">${fld('Item',`<input data-find type="search" autocomplete="off" placeholder="Type to search" value="${esc(named(l.itemId))}">`)}<div class="item-hits"></div><div class="item-pair">${fld('Quantity (packs)',`<input data-k="qty" type="number" inputmode="decimal" step="any" min="0" value="${l.qty||''}">`)}${fld('Price per pack, excl. VAT',`<input data-k="price" type="number" inputmode="decimal" step="0.01" min="0" value="${l.price??''}">`)}</div><p class="field-hint item-base">${equals(l)}${rise(l)}</p><button type="button" class="linkbtn" data-del="${n}">Remove item</button></div>`).join('')+
- '<p class="field-hint">Item totals plus VAT must equal the amount.</p><div class="item-actions">'+btn('data-add','Add item')+(canType()?btn('data-typed','Type a missing item'):'')+btn('data-new="items"','Request new item')+btn('data-new="uoms"','Request new UOM')+'</div><div id="itemReq"></div>'; }
+ box.innerHTML='<div class="item-head"><h4 class="form-card-title">Items</h4>'+btn('data-add','+ Add item')+'</div>'+lines.map((l,n)=>l.newItem?missingRow(l,n):`<div class="item-line" data-n="${n}">${fld('Item',`<input data-find type="search" autocomplete="off" placeholder="Type to search" value="${esc(named(l.itemId))}">`)}<div class="item-hits"></div><div class="item-pair">${fld('Quantity (packs)',`<input data-k="qty" type="number" inputmode="decimal" step="any" min="0" value="${l.qty||''}">`)}${fld('Price per pack, excl. VAT',`<input data-k="price" type="number" inputmode="decimal" step="0.01" min="0" value="${l.price??''}">`)}</div><p class="field-hint item-base">${equals(l)}${rise(l)}</p><button type="button" class="linkbtn" data-del="${n}">Remove item</button></div>`).join('')+
+ '<p class="field-hint">'+(lines.length?'Item totals plus VAT must equal the amount.':'Add what was bought and the amount adds up for you.')+'</p>'+
+ `<details class="item-more"${open?' open':''}><summary>Missing an item or unit?</summary><div class="item-actions">`+(canType()?btn('data-typed','Type a missing item'):'')+btn('data-new="items"','Request new item')+btn('data-new="uoms"','Request new UOM')+'</div><div id="itemReq"></div></details>'; }
 function fill(){ const picked=lines.map(l=>({l,i:cat.items.find(x=>x.id===l.itemId)||(l.newItem?{}:null)})).filter(x=>x.i);
  const top=picked.filter(x=>x.i.category).sort((a,b)=>(b.l.qty||0)*(b.l.price||0)-(a.l.qty||0)*(a.l.price||0))[0];
  if(top){ populateCategorySelect(top.i.category); populateSubcategories(top.i.category,top.i.subcategory); }
@@ -70,7 +72,7 @@ async function send(t){ const row={name:$('rqName').value.trim()};
  if(error)return showToast(error.code==='23505'?'Already exists or is awaiting approval':error.message);
  $('itemReq').innerHTML=''; showToast('Sent to admin for approval'); }
 document.addEventListener('click',e=>{ const b=e.target.closest('#itemLines button'); if(!b)return;
- if(b.dataset.pick)pick(b.closest('[data-n]').dataset.n,b.dataset.pick); else if('add' in b.dataset){lines.push({});draw();$('itemLines').querySelector('[data-n]:nth-of-type('+lines.length+') [data-find]')?.focus();} else if('typed' in b.dataset){lines.push({newItem:true,itemType:'goods',packSize:1});draw();} else if('missing' in b.dataset){const row=b.closest('[data-n]');lines[row.dataset.n]={newItem:true,itemType:'goods',packSize:1,name:row.querySelector('[data-find]').value.trim(),qty:lines[row.dataset.n].qty};draw();} else if(b.dataset.del){lines.splice(+b.dataset.del,1);draw();fill();} else if(b.dataset.new)reqForm(b.dataset.new); else if(b.dataset.send)send(b.dataset.send); });
+ if(b.dataset.pick)pick(b.closest('[data-n]').dataset.n,b.dataset.pick); else if('add' in b.dataset){lines.push({});draw();$('itemLines').querySelectorAll('[data-n]')[lines.length-1]?.querySelector('[data-find]')?.focus();} else if('typed' in b.dataset){lines.push({newItem:true,itemType:'goods',packSize:1});draw();} else if('missing' in b.dataset){const row=b.closest('[data-n]');lines[row.dataset.n]={newItem:true,itemType:'goods',packSize:1,name:row.querySelector('[data-find]').value.trim(),qty:lines[row.dataset.n].qty};draw();} else if(b.dataset.del){lines.splice(+b.dataset.del,1);draw();fill();} else if(b.dataset.new)reqForm(b.dataset.new); else if(b.dataset.send)send(b.dataset.send); });
 document.addEventListener('input',e=>{ const k=e.target.dataset.k, row=e.target.closest('#itemLines [data-n]'); if(!k||!row)return;
  const l=lines[row.dataset.n]; l[k]=['itemId','name','uomId','itemType'].includes(k)?e.target.value:(e.target.value===''?undefined:+e.target.value);
  if(k==='itemType'&&l.itemType==='service'){l.packSize=1; row.querySelector('[data-k=packSize]').value=1;}
@@ -99,9 +101,9 @@ const esc=s=>String(s??'').replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
 const KEY='wofl-rules'; let rules=JSON.parse(localStorage.getItem(KEY)||'{}');
 window.woflMine=()=>rules.mine||[];
 function apply(){ if(!rules.categories||!rules.categories.length)return;
- state.categories=rules.categories.filter(c=>!c.inactive&&!rules.mine.length||rules.mine.includes(c.name)); }
+ state.categories=rules.categories.filter(c=>!c.inactive&&(!rules.mine.length||rules.mine.includes(c.name))); }
 async function load(){ try{ const me=(await sb().auth.getSession()).data.session.user.id;
- const [c,m,r]=await Promise.all([sb().from('company').select('categories').eq('id',1).maybeSingle(),
+ const [c,m,r]=await Promise.all([sb().rpc('published_company_settings'),
   sb().from('user_categories').select('categories').eq('user_id',me).maybeSingle(), sb().from('wofl_rules').select('items_required').maybeSingle()]);
  if(c.error||m.error||r.error)return;
  rules={categories:(c.data&&c.data.categories)||[],mine:(m.data&&m.data.categories)||[],required:!!(r.data&&r.data.items_required)};

@@ -1120,3 +1120,44 @@ button.topbar-brand { appearance: none; border: 0; background: none; padding: 0;
 #btnAddCategory, #categoryList button { display: none !important; }
 
 .item-hits { display: flex; flex-wrap: wrap; gap: 6px; margin: -4px 0 10px; }
+
+/* ---------------------------------- Entry form ---------------------------------- */
+#modalTransaction { padding-bottom: 0; }
+#modalTransaction .sheet-head { position: sticky; top: -10px; z-index: 3; margin: 0 -4px 8px; padding: 8px 4px; background: var(--card); }
+.amount-card { margin-bottom: 14px; padding: 16px 20px; border-radius: var(--radius-lg); background: var(--hero-bg); color: var(--hero-fg); }
+.amount-card label { font-size: 12px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--hero-muted); }
+.amount-row { display: flex; align-items: baseline; gap: 10px; }
+.amount-row span { font-size: 18px; font-weight: 700; color: var(--hero-muted); }
+.amount-row input { flex: 1; min-width: 0; padding: 4px 0; border: 0; border-bottom: 2px solid rgba(255, 247, 242, .22); border-radius: 0; background: none; color: inherit; font-size: 36px; font-weight: 750; font-variant-numeric: tabular-nums; }
+.amount-row input:focus { outline: none; border-bottom-color: var(--caramel); }
+.amount-row input::placeholder { color: rgba(255, 247, 242, .4); }
+.form-card { margin-bottom: 14px; padding: 16px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--card); box-shadow: var(--shadow-card); }
+.form-card > :last-child, .form-card > .field:last-of-type, #itemLines > :last-child { margin-bottom: 0; }
+.form-card .field { min-width: 0; margin-bottom: 12px; }
+.form-card-title { margin: 0 0 12px; font-size: 15px; font-weight: 750; letter-spacing: -.01em; }
+.optional-details { margin: 0; padding: 0; border: 0; background: none; box-shadow: none; }
+#txnForm select:disabled, #txnForm input:disabled { opacity: .6; }
+.txn-trn:has(input:placeholder-shown) { display: none; }
+#modalTransaction .txn-trn input { min-height: 0; padding: 0; border: 0; background: none; box-shadow: none; color: var(--espresso-soft); }
+.invoice-pair { align-items: start; }
+#vat5 { min-height: 32px; margin-top: 6px; padding: 4px 10px; font-size: 12.5px; }
+#vat5[hidden] { display: none; }
+.check-row { display: flex; align-items: center; gap: 8px; min-height: 40px; }
+.field .check-row input { width: 18px; height: 18px; min-height: 0; }
+#vendorRequestStatus:empty { display: none; }
+.item-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+.item-head .form-card-title { margin: 0; }
+.item-box { margin: 0; padding: 0; border: 0; }
+.item-box .item-line { margin: 0 0 10px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--cream); }
+.item-more { margin-top: 10px; }
+.item-more summary { min-height: 36px; padding: 8px 0; color: var(--brand-strong); font-size: 13px; font-weight: 700; cursor: pointer; }
+.receipt-drop { position: relative; display: flex; align-items: center; gap: 14px; padding: 14px; border: 1.5px dashed var(--brand); border-radius: var(--radius-sm); background: var(--brand-soft); color: var(--brand-strong); cursor: pointer; }
+.receipt-drop span { display: grid; gap: 2px; }
+.receipt-drop strong { font-size: 14px; }
+.receipt-drop small { font-size: 12px; color: var(--espresso-soft); }
+.receipt-drop input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.receipt-drop:focus-within { outline: 2px solid var(--brand); outline-offset: 2px; }
+.txn-actions { position: sticky; bottom: 0; z-index: 3; display: flex; gap: 10px; margin: 0 -20px; padding: 12px 20px calc(14px + env(safe-area-inset-bottom)); border-top: 1px solid var(--border); background: var(--card); }
+.txn-actions .btn-danger { flex: none; }
+.txn-actions .btn-primary { flex: 1; }
+@media (max-width: 380px) { #modalTransaction { padding-bottom: 0; } .txn-actions { margin: 0 -16px; padding-left: 16px; padding-right: 16px; } .invoice-pair { grid-template-columns: 1fr; gap: 0; } }

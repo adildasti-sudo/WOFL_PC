@@ -40,10 +40,21 @@
   });
   showPane('expenses');
   document.querySelector('#admPendingAlert [data-adm-view="approvals"]').addEventListener('click', () => showPane('accounts'));
-  const shared = card('Company team and categories', 'admView-people');
-  el('p', 'Set up the team and categories, link each team member to their app account, then publish to all staff. Account links save immediately.', shared, 'sub');
-  const linkList = el('div', 'Loading team links…', shared, 'adm-log');
-  const linkStatus = el('p', '', shared, 'adm-log');
+  const shared = card('Publish team and categories', 'admView-people');
+  el('p', 'Choose whose team and categories to add, check the lists, then publish to everyone. Nothing changes until you publish.', shared, 'sub');
+  const sourceField = el('div', null, shared, 'field');
+  el('label', 'Copy from user', sourceField).htmlFor = 'publishSource';
+  const sourceSelect = el('select', null, sourceField); sourceSelect.id = 'publishSource';
+  el('h3', 'Team', shared);
+  const teamList = el('div', 'Loading team…', shared, 'adm-log');
+  const addField = el('div', null, shared, 'field');
+  el('label', 'Add an app user to the team', addField).htmlFor = 'publishAddUser';
+  const addSelect = el('select', null, addField); addSelect.id = 'publishAddUser';
+  el('h3', 'Categories', shared);
+  const categoryList = el('div', 'Loading categories…', shared, 'adm-log');
+  const publishButton = el('button', 'Publish to all users', shared, 'btn btn-primary btn-block');
+  publishButton.type = 'button'; publishButton.disabled = true;
+  const publishStatus = el('p', '', shared, 'adm-log'); publishStatus.setAttribute('role', 'status');
   const policyCard = card('Spending policies and cash floats', 'admView-people');
   el('p', 'Limits are optional and do not change existing behavior until you set them. Category limits apply per staff account and calendar month. Float limits cap cash received by the linked account.', policyCard, 'sub');
   const receiptRequired = el('input', null, policyCard);
@@ -55,39 +66,6 @@
   const policyStatus = el('p', '', policyCard, 'adm-log');
   const savePolicies = el('button', 'Save spending policies', policyCard, 'btn btn-primary btn-block');
   let publishedCompany = null;
-  let linkAssignments = new Map();
-  el('button', 'Publish to all users', shared, 'btn btn-primary btn-block').onclick = async () => {
-    const button = shared.querySelector('button');
-    button.disabled = true;
-    try {
-      const session = await sb.auth.getSession();
-      const me = session.data && session.data.session && session.data.session.user.id;
-      if (!me) throw new Error('Sign in again before publishing the shared team.');
-      const [team, mine] = await Promise.all([
-        sb.from('employees').select('uid,name,role').eq('user_id', me).is('deleted_at', null),
-        sb.from('user_settings').select('categories').eq('user_id', me).maybeSingle()]);
-      if (team.error || mine.error) throw (team.error || mine.error);
-      const linkedUsers = [...linkAssignments.values()].filter(Boolean);
-      if (new Set(linkedUsers).size !== linkedUsers.length) throw new Error('Each app account can be linked to only one team member.');
-      if (!await window.confirmAdminAction(`Publish ${team.data.length} team member(s) to everyone?`)) return;
-      const { data: existingLinks, error: linksError } = await sb.from('employee_account_links').select('employee_uid');
-      if (linksError) throw linksError;
-      const activeEmployees = new Set(team.data.map((member) => member.uid));
-      const staleLinks = (existingLinks || []).filter((link) => !activeEmployees.has(link.employee_uid));
-      const { error } = await sb.from('company').upsert({ id: 1, team: team.data, updated_at: new Date().toISOString() });
-      if (error) throw error;
-      for (const link of staleLinks) {
-        const { error: deleteError } = await sb.from('employee_account_links').delete().eq('employee_uid', link.employee_uid);
-        if (deleteError) throw deleteError;
-      }
-      publishStatus.textContent = 'Published. Linked transfers require the recipient to confirm receipt.';
-      publishStatus.classList.remove('bad');
-    } catch (error) {
-      publishStatus.textContent = `Could not publish: ${error.message || error}`;
-      publishStatus.classList.add('bad');
-    } finally { button.disabled = false; }
-  };
-  const publishStatus = el('p', '', shared, 'adm-log');
   const users = card('Users', 'admView-people'), userList = el('div', 'Loading users…', users, 'adm-log');
   const vendorsCard = card('Vendor directory', 'admView-people');
   el('p', 'Register vendors once to prevent duplicate names and TRNs. Expenses must use a registered vendor and include an invoice number.', vendorsCard, 'sub');
@@ -168,73 +146,150 @@
   viewAllCategories.type = 'button';
   viewAllCategories.onclick = () => openDrill(categoriesView());
 
-  async function loadTeamLinks(profiles) {
+  // ---- Publish team and categories
+  const picks = { source: null, off: new Set(), accounts: new Map(), ticks: new Map(), added: [] };
+  let pub = { profiles: [], employees: [], settings: [], links: new Map(), company: {}, team: [], categories: [] };
+  const say = (text, bad) => { publishStatus.textContent = text; publishStatus.classList.toggle('bad', !!bad); };
+  const person = (p) => `${names.get(p.user_id) || p.email} · ${p.email}`;
+  const account = (member) => picks.accounts.has(member.uid) ? picks.accounts.get(member.uid) : pub.links.get(member.uid) || suggested(member);
+  // A new member whose name matches an approved account is linked to it unless the admin changes it.
+  function suggested(member) {
+    const taken = new Set([...pub.links.values(), ...picks.accounts.values()]);
+    const match = pub.profiles.find((p) => !taken.has(p.user_id) && (names.get(p.user_id) || '').trim().toLowerCase() === member.name.trim().toLowerCase());
+    return match ? match.user_id : '';
+  }
+
+  async function fetchPublish() {
+    const [company, links, settings, employees] = await Promise.all([
+      sb.from('company').select('team,categories').eq('id', 1).maybeSingle(),
+      sb.from('employee_account_links').select('employee_uid,linked_user_id'),
+      sb.from('user_settings').select('user_id,categories'),
+      all('employees')
+    ]);
+    const failed = company.error || links.error || settings.error;
+    if (failed) throw failed;
+    Object.assign(pub, { company: company.data || {}, settings: settings.data || [], employees: employees.filter((e) => !e.deleted_at),
+      links: new Map((links.data || []).map((l) => [l.employee_uid, l.linked_user_id])) });
+  }
+
+  async function loadPublish(profiles) {
     try {
+      pub.profiles = profiles.filter((p) => p.approved);
+      await fetchPublish();
       const session = await sb.auth.getSession();
       const me = session.data && session.data.session && session.data.session.user.id;
-      if (!me) throw new Error('Sign in again to manage team links.');
-      const [team, links] = await Promise.all([
-        sb.from('employees').select('uid,name,role').eq('user_id', me).is('deleted_at', null),
-        sb.from('employee_account_links').select('employee_uid,linked_user_id')
-      ]);
-      if (team.error || links.error) throw (team.error || links.error);
-      const activeEmployees = new Set(team.data.map((member) => member.uid));
-      linkAssignments = new Map((links.data || []).filter((link) => activeEmployees.has(link.employee_uid))
-        .map((link) => [link.employee_uid, link.linked_user_id]));
-      linkList.textContent = '';
-      if (!team.data.length) {
-        el('p', 'Add team members on the Team screen before linking app accounts.', linkList);
-        return;
-      }
-      team.data.forEach((member) => {
-        const row = el('label', null, linkList, 'adm-step2');
-        el('strong', member.name, row);
-        const select = el('select', null, row);
-        select.setAttribute('aria-label', `App account for ${member.name}`);
-        el('option', 'No app account linked', select).value = '';
-        profiles.filter((profile) => profile.approved && profile.user_id !== me).forEach((profile) => {
-          const option = el('option', `${names.get(profile.user_id) || profile.email} · ${profile.email}`, select);
-          option.value = profile.user_id;
-        });
-        let current = linkAssignments.get(member.uid) || '';
-        if (current && !profiles.some((profile) => profile.user_id === current && profile.approved)) {
-          const option = el('option', 'Previously linked account is unavailable', select);
-          option.value = current;
-        }
-        select.value = current;
-        select.addEventListener('change', () => {
-          const duplicate = select.value && [...linkAssignments].some(([uid, userId]) => uid !== member.uid && userId === select.value);
-          if (duplicate) {
-            select.value = current;
-            linkStatus.textContent = 'That app account is already linked to another team member.';
-            linkStatus.classList.add('bad');
-            return;
-          }
-          const previous = current;
-          const next = select.value;
-          select.disabled = true;
-          linkStatus.textContent = 'Saving account link…';
-          const save = next
-            ? sb.from('employee_account_links').upsert({ employee_uid: member.uid, linked_user_id: next }, { onConflict: 'employee_uid' })
-            : sb.from('employee_account_links').delete().eq('employee_uid', member.uid);
-          save.then(({ error }) => {
-            if (error) throw error;
-            current = next;
-            if (current) linkAssignments.set(member.uid, current);
-            else linkAssignments.delete(member.uid);
-            linkStatus.textContent = 'Account link saved.';
-            linkStatus.classList.remove('bad');
-          }).catch((error) => {
-            select.value = previous;
-            linkStatus.textContent = `Could not save account link: ${error.message || error}`;
-            linkStatus.classList.add('bad');
-          }).finally(() => { select.disabled = false; });
-        });
-      });
+      if (picks.source === null) picks.source = pub.profiles.some((p) => p.user_id === me) ? me : '';
+      sourceSelect.replaceChildren(new Option('Nobody (edit the published list only)', ''),
+        ...pub.profiles.map((p) => new Option(`${person(p)}${p.user_id === me ? ' (you)' : ''}`, p.user_id)));
+      sourceSelect.value = picks.source;
+      paintPublish();
     } catch (error) {
-      linkList.textContent = `Could not load team links: ${error.message || error}`;
+      teamList.textContent = `Could not load the team: ${error.message || error}`;
+      categoryList.textContent = '';
+      publishButton.disabled = true;
     }
   }
+
+  function paintPublish() {
+    const fromTeam = pub.employees.filter((e) => e.user_id === picks.source).map((e) => ({ uid: e.uid, name: e.name, role: e.role }));
+    const fromCategories = (pub.settings.find((x) => x.user_id === picks.source) || {}).categories;
+    pub.team = window.woflPublish.team(pub.company.team, fromTeam, picks.added);
+    pub.categories = window.woflPublish.categories(pub.company.categories, fromCategories);
+
+    const tick = (parent, text, checked, onchange) => {
+      const label = el('label', null, parent, 'adm-check');
+      const box = el('input', null, label); box.type = 'checkbox'; box.checked = checked; box.onchange = () => onchange(box.checked);
+      label.append(` ${text}`);
+    };
+    teamList.replaceChildren();
+    if (!pub.team.length) el('p', 'No team members yet. Pick another user above, or add an app user below.', teamList);
+    pub.team.forEach(({ member, isNew }) => {
+      const row = el('div', null, teamList, 'adm-row');
+      tick(row, `${member.name}${member.role ? ` · ${member.role}` : ''}${isNew ? ' (new)' : ''}`, !picks.off.has(member.uid),
+        (on) => { if (on) picks.off.delete(member.uid); else picks.off.add(member.uid); });
+      const select = el('select', null, el('div', null, row, 'field'));
+      select.setAttribute('aria-label', `App account for ${member.name}`);
+      select.add(new Option('No app account linked', ''));
+      pub.profiles.forEach((p) => select.add(new Option(person(p), p.user_id)));
+      const current = account(member);
+      if (current && !pub.profiles.some((p) => p.user_id === current)) select.add(new Option('Previously linked account is unavailable', current));
+      select.value = current;
+      select.onchange = () => picks.accounts.set(member.uid, select.value);
+    });
+    const used = new Set(pub.team.map(({ member }) => account(member)));
+    addSelect.replaceChildren(new Option('Choose a user…', ''), ...pub.profiles.filter((p) => !used.has(p.user_id)).map((p) => new Option(person(p), p.user_id)));
+
+    categoryList.replaceChildren();
+    if (!pub.categories.length) el('p', 'No categories yet. Pick a user who has some.', categoryList);
+    pub.categories.forEach((c) => {
+      tick(el('div', null, categoryList), `${c.name} (${c.subcategories.length} ${c.subcategories.length === 1 ? 'subcategory' : 'subcategories'})${c.isNew ? ' (new)' : ''}`,
+        picks.ticks.has(c.name) ? picks.ticks.get(c.name) : !c.inactive, (on) => picks.ticks.set(c.name, on));
+    });
+    publishButton.disabled = false;
+  }
+
+  sourceSelect.onchange = () => { picks.source = sourceSelect.value; say(''); paintPublish(); };
+  addSelect.onchange = () => {
+    const profile = pub.profiles.find((p) => p.user_id === addSelect.value);
+    if (!profile) return;
+    const name = names.get(profile.user_id) || profile.email;
+    const existing = pub.team.find(({ member }) => member.name.trim().toLowerCase() === name.trim().toLowerCase());
+    const uid = existing ? existing.member.uid : crypto.randomUUID();
+    if (!existing) picks.added.push({ uid, name, role: '' });
+    picks.accounts.set(uid, profile.user_id);
+    picks.off.delete(uid);
+    say('');
+    paintPublish();
+  };
+
+  publishButton.onclick = async () => {
+    publishButton.disabled = true;
+    say('');
+    try {
+      // Read again so edits saved elsewhere since this page loaded are not overwritten.
+      await fetchPublish();
+      paintPublish();
+      publishButton.disabled = true;
+      const members = pub.team.filter(({ member }) => !picks.off.has(member.uid)).map(({ member }) => member);
+      const categories = window.woflPublish.chosenCategories(pub.categories, picks.ticks);
+      const active = categories.filter((c) => !c.inactive);
+      if (categories.length && !active.length) throw new Error('Keep at least one category ticked.');
+      const links = new Map(members.map((m) => [m.uid, account(m)]).filter(([, user]) => user));
+      if (new Set(links.values()).size !== links.size) throw new Error('Each app account can be linked to only one team member.');
+      const dropped = (pub.company.categories || []).filter((c) => !c.inactive && !active.some((a) => a.name === c.name)).map((c) => c.name);
+      if (dropped.length) {
+        const { data: inUse, error } = await sb.from('items').select('category').eq('active', true).neq('status', 'rejected').in('category', dropped);
+        if (error) throw error;
+        if (inUse.length) throw new Error(`Move the items in ${inUse[0].category} before unticking it.`);
+      }
+      const unlinked = members.length - links.size;
+      const question = `Publish ${members.length} team member(s) and ${active.length} categories to all users?${unlinked ? ` ${unlinked} member(s) have no app account, so staff will not see them on their Team screen.` : ''}`;
+      if (!await window.confirmAdminAction(question)) return;
+      say('Publishing…');
+      const patch = { id: 1, team: members, updated_at: new Date().toISOString() };
+      if (categories.length) patch.categories = categories;
+      const { error } = await sb.from('company').upsert(patch);
+      if (error) throw error;
+      // Remove old links first: one account cannot be linked twice.
+      const stale = [...pub.links].filter(([uid, user]) => links.get(uid) !== user).map(([uid]) => uid);
+      if (stale.length) {
+        const { error: removeError } = await sb.from('employee_account_links').delete().in('employee_uid', stale);
+        if (removeError) throw removeError;
+      }
+      const changed = [...links].filter(([uid, user]) => pub.links.get(uid) !== user).map(([employee_uid, linked_user_id]) => ({ employee_uid, linked_user_id }));
+      if (changed.length) {
+        const { error: linkError } = await sb.from('employee_account_links').upsert(changed, { onConflict: 'employee_uid' });
+        if (linkError) throw linkError;
+      }
+      picks.off.clear(); picks.accounts.clear(); picks.ticks.clear(); picks.added.length = 0;
+      picks.source = ''; // show exactly what is now published
+      await load();
+      window.dispatchEvent(new Event('wofl-published'));
+      say('Published. Staff phones pick this up the next time they sync.');
+    } catch (error) {
+      say(`Could not publish: ${error.message || error}`, true);
+    } finally { publishButton.disabled = false; }
+  };
 
   function previousMonthValue() {
     const date = new Date();
@@ -1438,7 +1493,7 @@
       await renderVendors(vendorResult.data || []);
       await renderVendorRequests(vendorRequestsResult.data || []);
       render(); await loadUsers(profiles.data || []); await loadRequests(); await loadClaims(); await loadClosures();
-      await loadTeamLinks(profiles.data || []);
+      await loadPublish(profiles.data || []);
       staff = await all('employees');
     } catch (e) {
       const message = e.message || e;
