@@ -38,7 +38,7 @@
       card.onclick = () => openTransactionModal(t.id);
       const top = el('div', card, '', 'display:flex;justify-content:space-between;gap:10px');
       el('strong', top, entryTitle(t));
-      el('div', card, [formatDate(t.date), t.type, t.category, t.subcategory, t.employeeName, t.recordedBy && `by ${t.recordedBy}`].filter(Boolean).join(' · '), 'font-size:12px;color:var(--espresso-soft)');
+      el('div', card, [formatDate(t.date), t.type, ...(window.woflSplit(t).length > 1 ? [window.woflSplitText(t)] : [t.category, t.subcategory]), t.approvalIsNew && ['pending', 'needs_changes'].includes(t.approvalStatus) && 'Unconfirmed', t.employeeName, t.recordedBy && `by ${t.recordedBy}`].filter(Boolean).join(' · '), 'font-size:12px;color:var(--espresso-soft)');
       if (t.notes) el('div', card, t.notes, 'font-size:13px;margin-top:4px');
       const money = el('div', card, '', 'display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 10px;margin-top:8px;padding-top:8px;border-top:1px solid var(--border);font-size:13px;font-variant-numeric:tabular-nums');
       el('span', money, moneyIn ? `In (Dr) ${formatMoney(moneyIn)}` : moneyOut ? `Out (Cr) ${formatMoney(moneyOut)}` : 'Not counted', `color:var(${moneyIn ? '--pine' : moneyOut ? '--clay' : '--espresso-soft'})`);

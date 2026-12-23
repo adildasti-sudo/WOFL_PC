@@ -267,6 +267,51 @@
   .item-decide { display: flex; gap: 8px; }
   #itemCard .adm-table { table-layout: auto; width: 100%; }
   .item-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+
+  /* Approvals: one section at a time */
+  .adm-tabs { grid-column: 1 / -1; flex-wrap: wrap; margin: 0; }
+  #admView-approvals > [data-pane]:not(.pane-on), #admApprovals:not(.hidden) ~ #admNoAccounts { display: none; }
+  .adm-request, .adm-row { min-width: 0; margin: 0 0 12px; border: 1px solid var(--border); border-radius: 17px; }
+  .adm-request { padding: 16px; background: var(--cream); }
+  .adm-row { padding: 12px; }
+  .adm-request > * + * { margin-top: 10px; }
+  .adm-request-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+  .adm-request-head div { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+  .adm-request-amount { font-size: 20px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .adm-muted, .adm-line-note { color: var(--espresso-soft); font-size: 12.5px; line-height: 1.5; }
+  .adm-line-note { display: block; font-weight: 500; }
+  .adm-request h4 { font-size: 13px; }
+  .adm-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+  .adm-between { justify-content: space-between; }
+  .adm-inline > select, .adm-inline > input { flex: 1 1 200px; min-width: 0; min-height: 44px; padding: 8px 11px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); color: var(--espresso); font: inherit; }
+  .adm-decide .btn { flex: 1 1 130px; }
+  .adm-tag { display: inline-block; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--border); background: var(--card); font-size: 11.5px; font-weight: 700; }
+  .adm-tag.is-good { background: var(--pine-bg); color: var(--pine); }
+  .adm-tag.is-bad { background: var(--clay-bg); color: var(--clay); }
+  .adm-tag.is-warn { background: var(--brand-soft); color: var(--brand-strong); }
+  td .adm-tag { display: table; margin-top: 4px; }
+  .adm-facts { display: grid; grid-template-columns: minmax(80px, max-content) minmax(0, 1fr); gap: 5px 14px; margin: 0; font-size: 13px; }
+  .adm-facts dt { color: var(--espresso-soft); }
+  .adm-facts dd { margin: 0; overflow-wrap: anywhere; }
+  .adm-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: 0 10px; align-items: end; }
+  .adm-fields .field, .adm-row .field, .adm-comment { min-width: 0; margin-bottom: 10px; }
+  .adm-wide { grid-column: 1 / -1; }
+  .adm-fold { margin: 12px 0; padding: 0 12px; border: 1px solid var(--border); border-radius: 14px; background: var(--card); }
+  .adm-fold[open] { padding-bottom: 12px; }
+  .adm-fold summary { min-height: 46px; padding: 13px 0; color: var(--brand-strong); font-size: 14px; font-weight: 700; cursor: pointer; }
+  .adm-line-edit { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; margin: 0 0 8px; padding: 0; border: 0; }
+  .adm-line-edit legend { margin-bottom: 6px; font-size: 13px; font-weight: 700; }
+  .adm-missing { padding: 12px; border: 1.5px dashed var(--brand); border-radius: 14px; background: var(--card); }
+  .adm-missing > * + * { margin-top: 8px; }
+  .adm-check { display: inline-flex; align-items: center; gap: 7px; min-height: 40px; margin: 0; font-size: 13px; }
+  .adm-check input, .field .adm-check input { width: 18px; height: 18px; min-height: 0; flex: none; }
+  .adm-cat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 0 12px; }
+  .adm-cat-grid textarea { margin-top: 8px; }
+  .adm-request .adm-table { table-layout: auto; }
+  .adm-tabs .chip { flex: 1 1 100px; }
+  @media (max-width: 760px) {
+    .adm-request .adm-table tbody td:first-child { display: block; text-align: left; }
+  }
 </style>
 </head>
 <body class="admin-page is-guest">
@@ -418,12 +463,13 @@
 <script src="./export.js"></script>
 <script src="./config.js?v=2"></script>
 <script src="./lib/supabase.min.js"></script>
+<script src="./split.js"></script>
 <script src="./admin.js?v=6"></script>
 <script src="./similar.js"></script>
 <script src="./admin-items.js"></script>
 <script src="./admin-cats.js"></script>
 <script src="./admin-audit.js"></script>
-<script src="./admin-reports.js?v=6"></script>
+<script src="./admin-reports.js?v=7"></script>
 <script>
   try {
     const appearance = localStorage.getItem('wofl-appearance');

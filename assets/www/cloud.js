@@ -945,7 +945,7 @@
     const latestRequests = new Map();
     for (let from = 0; ; from += 1000) {
       const { data, error } = await client().from('change_requests')
-        .select('id,uid,status,decision_reason,old_row,new_row,created_at,dismissed_at')
+        .select('*')
         .eq('user_id', userId).order('id', { ascending: false }).range(from, from + 999);
       if (error) throw error;
       for (const request of data) {
@@ -979,13 +979,15 @@
       else delete record.approvalAction;
       if (request.decision_reason) record.approvalReason = request.decision_reason;
       else delete record.approvalReason;
+      if (request.status === 'approved' && request.corrections && request.corrections.length) record.corrections = request.corrections;
+      else delete record.corrections;
       if (['pending', 'needs_changes'].includes(request.status) && request.old_row) {
         record.approvalSnapshot = localTxnFromRow(request.old_row, local, empByUid);
       } else delete record.approvalSnapshot;
       if (local && local.id) record.id = local.id;
       const metadataChanged = !local || local.approvalStatus !== record.approvalStatus ||
         local.approvalIsNew !== record.approvalIsNew || local.approvalAction !== record.approvalAction ||
-        local.approvalReason !== record.approvalReason ||
+        local.approvalReason !== record.approvalReason || JSON.stringify(local.corrections) !== JSON.stringify(record.corrections) ||
         (['pending', 'needs_changes'].includes(request.status) && request.old_row && !localMatchesRow(local.approvalSnapshot, request.old_row, empByUid));
       const contentChanged = applySource && !localMatchesRow(local, source, empByUid);
       if (!metadataChanged && !contentChanged) continue;

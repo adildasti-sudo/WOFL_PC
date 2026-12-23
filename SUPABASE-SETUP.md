@@ -362,6 +362,10 @@ returning user_id, email, approved, is_admin;
 
 Confirm the returned row shows `approved = true` and `is_admin = true`, then sign in to the Admin page.
 
+## Phase 6 migration (run before releasing this version)
+
+Back up first, then run `supabase/phase6.sql` in the **SQL Editor**, after `phase5.sql`. It is safe to run again and changes no existing entries. It makes monthly limits follow item lines, requires a reason when an admin corrects an entry, and lets staff submit a typed missing item for approval. Pushing to `main` publishes the app, so run the SQL first.
+
 ## What this migration changes
 
 - Removes the published example sign-up code, if it is still the active code.
