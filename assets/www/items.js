@@ -1,7 +1,14 @@
 /* Item lines on expenses; staff request UOMs and items, admin approves. */
 (function(){
 const KEY='wofl-items', $=id=>document.getElementById(id);
-let cat=JSON.parse(localStorage.getItem(KEY)||'{"items":[],"uoms":[]}'), lines=[];
+const emptyCat = {items:[],uoms:[]};
+let cat = (() => {
+ try {
+  const saved = JSON.parse(localStorage.getItem(KEY) || 'null');
+  return saved && Array.isArray(saved.items) && Array.isArray(saved.uoms) ? saved : emptyCat;
+ } catch (_) { return emptyCat; }
+})();
+let lines=[];
 const esc=s=>String(s).replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
 const label=i=>i.name+', '+Number(i.pack_size)+' '+((cat.uoms.find(u=>u.id===i.uom_id)||{}).name||'');
 const unit=id=>cat.uoms.find(u=>u.id===id)||{};
@@ -14,11 +21,11 @@ async function pull(){ try{ const [u,i]=await Promise.all(['uoms','items'].map(t
 const fld=(label,ctl)=>`<div class="field"><label>${label}${ctl}</label></div>`;
 const btn=(attr,text,kind='secondary')=>`<button type="button" class="btn btn-${kind} btn-small" ${attr}>${text}</button>`;
 function draw(){ const box=$('itemLines'); if(!box)return;
- const opts=sel=>'<option value="">Select item</option>'+cat.items.map(i=>`<option value="${i.id}"${i.id===sel?' selected':''}>${esc(label(i))}</option>`).join('');
+ const opts=sel=>'<option value="">Select item</option>'+cat.items.map(i=>`<option value="${esc(i.id)}"${i.id===sel?' selected':''}>${esc(label(i))}</option>`).join('');
  box.className='item-box';
- box.innerHTML='<p class="optional-details-title">Item details</p>'+lines.map((l,n)=>`<div class="item-line" data-n="${n}">${fld('Item',`<select data-k="itemId">${opts(l.itemId)}</select>`)}<div class="item-pair">${fld('Quantity (packs)',`<input data-k="qty" type="number" inputmode="decimal" step="any" min="0" value="${l.qty||''}">`)}${fld('Price per pack, excl. VAT',`<input data-k="price" type="number" inputmode="decimal" step="0.01" min="0" value="${l.price??''}">`)}</div><p class="field-hint item-base">${equals(l)}</p><button type="button" class="linkbtn" data-del="${n}">Remove item</button></div>`).join('')+
+ box.innerHTML='<p class="optional-details-title">Item details</p>'+lines.map((l,n)=>`<div class="item-line" data-n="${n}">${fld('Item',`<select data-k="itemId">${opts(l.itemId)}</select>`)}<div class="item-pair">${fld('Quantity (packs)',`<input data-k="qty" type="number" inputmode="decimal" step="any" min="0" value="${esc(l.qty ?? '')}">`)}${fld('Price per pack, excl. VAT',`<input data-k="price" type="number" inputmode="decimal" step="0.01" min="0" value="${esc(l.price ?? '')}">`)}</div><p class="field-hint item-base">${equals(l)}</p><button type="button" class="linkbtn" data-del="${n}">Remove item</button></div>`).join('')+
  '<p class="field-hint">Item totals plus VAT must equal the amount.</p><div class="item-actions">'+btn('data-add','Add item')+btn('data-new="items"','Request new item')+btn('data-new="uoms"','Request new UOM')+'</div><div id="itemReq"></div>'; }
-function reqForm(t){ $('itemReq').innerHTML=fld(t==='uoms'?'UOM (for example kg)':'Item name','<input id="rqName">')+(t==='uoms'?fld('Base unit','<select id="rqBase"><option value="">This is a base unit</option>'+cat.uoms.filter(u=>!u.base_id).map(u=>`<option value="${u.id}">${esc(u.name)}</option>`).join('')+'</select>')+fld('How many base units are in 1 of this unit?','<input id="rqFactor" type="number" inputmode="decimal" step="any" min="0" placeholder="For g with base kg: 0.001">'):'')+(t==='items'?fld('UOM','<select id="rqUom"><option value="">Select UOM</option>'+cat.uoms.map(u=>`<option value="${u.id}">${esc(u.name)}</option>`).join('')+'</select>')+'<div class="item-pair">'+fld('Packing size','<input id="rqPack" type="number" step="any">')+fld('Price per pack','<input id="rqPrice" type="number" step="0.01">')+'</div>':'')+btn(`data-send="${t}"`,'Send for approval','primary'); }
+function reqForm(t){ $('itemReq').innerHTML=fld(t==='uoms'?'UOM (for example kg)':'Item name','<input id="rqName">')+(t==='uoms'?fld('Base unit','<select id="rqBase"><option value="">This is a base unit</option>'+cat.uoms.filter(u=>!u.base_id).map(u=>`<option value="${esc(u.id)}">${esc(u.name)}</option>`).join('')+'</select>')+fld('How many base units are in 1 of this unit?','<input id="rqFactor" type="number" inputmode="decimal" step="any" min="0" placeholder="For g with base kg: 0.001">'):'')+(t==='items'?fld('UOM','<select id="rqUom"><option value="">Select UOM</option>'+cat.uoms.map(u=>`<option value="${esc(u.id)}">${esc(u.name)}</option>`).join('')+'</select>')+'<div class="item-pair">'+fld('Packing size','<input id="rqPack" type="number" step="any">')+fld('Price per pack','<input id="rqPrice" type="number" step="0.01">')+'</div>':'')+btn(`data-send="${t}"`,'Send for approval','primary'); }
 async function send(t){ const row={name:$('rqName').value.trim()};
  if(t==='items')Object.assign(row,{uom_id:$('rqUom').value,pack_size:+$('rqPack').value,price:+$('rqPrice').value});
  if(t==='uoms'&&$('rqBase').value){Object.assign(row,{base_id:$('rqBase').value,factor:+$('rqFactor').value});if(!(row.factor>0))return showToast('Enter the conversion factor');}

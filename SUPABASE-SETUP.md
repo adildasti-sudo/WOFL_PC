@@ -320,6 +320,36 @@ Staging steps (same approach as the earlier migrations):
    - Pay an approved reimbursement claim, and archive a closed month's receipts from **Admin**.
 4. Run it in production only after those checks, with a production backup, and release the matching app version at the same time.
 
+## Item catalogue and kitchen expense enforcement
+
+`supabase/items.sql` creates the unit-of-measure and item catalogue and adds item lines to transactions. It depends on `audit_fixes.sql` and must be run after it. The file is safe to rerun: the current version also enforces kitchen itemization in PostgreSQL, not just in the app form. A staff API request cannot submit a kitchen expense with an empty or malformed item-line array. Item lines must reference approved items and reconcile to the expense amount plus VAT.
+
+If `items.sql` was already installed, rerun the complete current file in staging to install the updated trigger function. Do not run it in production before the staging check and a fresh backup.
+
+1. In the staging project's SQL Editor, run the complete `supabase/items.sql` file after `audit_fixes.sql`. If it errors, stop and keep the full error output.
+2. Confirm the column and trigger exist with this read-only query:
+
+   ```sql
+   select column_name
+   from information_schema.columns
+   where table_schema = 'public' and table_name = 'transactions'
+     and column_name = 'line_items';
+
+   select tgname
+   from pg_trigger
+   where tgrelid = 'public.transactions'::regclass
+     and not tgisinternal and tgname = 'check_line_items';
+
+   select p.proname
+   from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+   where n.nspname = 'public' and p.proname = 'check_line_items';
+   ```
+
+   Each query should return one row.
+3. With disposable staging users, approve a base UOM and an item, then submit a kitchen expense with one or more item lines. Confirm it waits for admin approval and that the lines plus VAT equal the gross amount. Confirm a normal non-kitchen expense without item lines remains allowed.
+4. The database test suite also verifies that a staff kitchen expense with no item lines is rejected by the trigger. Run `bash tests/db/run.sh` before release.
+5. After staging succeeds and a production backup is complete, rerun the complete `supabase/items.sql` file in production before deploying the matching app. The SQL migration and app release should be coordinated.
+
 Password reset from the Android app: the emailed link opens in a browser, so the app uses `webAppUrl` from `config.js` (the public address of the web app, currently `https://adildasti-sudo.github.io/WOFL_PC/`). Make sure it opens your web app, and that the same address (with `**` at the end) is listed under **Authentication → URL Configuration → Redirect URLs**. The Android build now runs the automated tests first, and the web workflow also applies every migration to a temporary Postgres and runs `tests/db` before it deploys. You can run those database tests yourself with `bash tests/db/run.sh` when a local Postgres is available.
 
 ## Backup, restore, MFA, and operational prerequisites
@@ -350,6 +380,7 @@ Run these files in **SQL Editor**, one at a time and in this order:
 7. `supabase/audit_vendor_requests.sql`
 8. `supabase/team_registered.sql`
 9. `supabase/audit_fixes.sql`
+10. `supabase/items.sql`
 
 Then create your first account through the app. In Supabase SQL Editor, replace the example email below with the email you used and run:
 
