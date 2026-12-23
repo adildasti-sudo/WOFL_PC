@@ -20,7 +20,7 @@ create or replace function public.item_uom_check() returns trigger language plpg
 drop trigger if exists item_uom_check on public.items;
 create trigger item_uom_check before insert or update on public.items for each row execute function public.item_uom_check();
 alter table public.transactions add column if not exists line_items jsonb not null default '[]';
-create or replace function public.check_line_items() returns trigger language plpgsql security definer set search_path=public as $
+create or replace function public.check_line_items() returns trigger language plpgsql security definer set search_path=public as $$
 declare line_count integer;
 begin
  -- Existing entries may predate itemization. An update that leaves all
@@ -45,7 +45,7 @@ begin
  if abs((select sum(round((l->>'qty')::numeric*(l->>'price')::numeric,2)) from jsonb_array_elements(new.line_items) l)+coalesce(new.vat_amount,0)-new.amount)>0.01 then
    raise exception 'Item lines plus VAT must equal the amount'; end if;
  return new;
-end $;
+end $$;
 drop trigger if exists check_line_items on public.transactions;
 create trigger check_line_items before insert or update on public.transactions for each row execute function public.check_line_items();
 
