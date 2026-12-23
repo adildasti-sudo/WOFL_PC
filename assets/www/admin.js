@@ -347,7 +347,7 @@
       for (let i = 0; i < paths.length; i += 100) {
         const { error } = await sb.storage.from(BUCKET).remove(paths.slice(i, i + 100));
         if (error) throw error;
-        log('admArchiveLog', `Removing files\\u2026 ${Math.min(i + 100, paths.length)} of ${paths.length}`);
+        log('admArchiveLog', `Removing files\u2026 ${Math.min(i + 100, paths.length)} of ${paths.length}`);
       }
       log('admArchiveLog', `Done. ${items.length} receipts from ${month} were removed from the cloud (${fmtMB(pendingArchive.totalBytes)} freed).`);
       $('admStep2').classList.add('hidden');
