@@ -2439,7 +2439,6 @@ async function handleTxnSubmit(e) {
 
   const date = document.getElementById('txnDate').value || todayISO();
   const notes = document.getElementById('txnNotes').value.trim();
-  if (!notes) { showToast('Notes are required — say what this entry was for'); return; }
   const existing = state.editingTxnId ? state.transactions.find((t) => t.id === state.editingTxnId) : null;
 
   const record = {

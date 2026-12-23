@@ -14,10 +14,18 @@ async function pull(){ try{ const [u,i]=await Promise.all(['uoms','items'].map(t
 const fld=(label,ctl)=>`<div class="field"><label>${label}${ctl}</label></div>`;
 const btn=(attr,text,kind='secondary')=>`<button type="button" class="btn btn-${kind} btn-small" ${attr}>${text}</button>`;
 function draw(){ const box=$('itemLines'); if(!box)return;
- const opts=sel=>'<option value="">Select item</option>'+cat.items.map(i=>`<option value="${i.id}"${i.id===sel?' selected':''}>${esc(label(i))}</option>`).join('');
+ const opts=sel=>'<option value="">Select item</option>'+cat.items.filter(i=>i.active!==false||i.id===sel).map(i=>`<option value="${i.id}"${i.id===sel?' selected':''}>${esc(label(i))}</option>`).join('');
  box.className='item-box';
  box.innerHTML='<p class="optional-details-title">Item details</p>'+lines.map((l,n)=>`<div class="item-line" data-n="${n}">${fld('Item',`<select data-k="itemId">${opts(l.itemId)}</select>`)}<div class="item-pair">${fld('Quantity (packs)',`<input data-k="qty" type="number" inputmode="decimal" step="any" min="0" value="${l.qty||''}">`)}${fld('Price per pack, excl. VAT',`<input data-k="price" type="number" inputmode="decimal" step="0.01" min="0" value="${l.price??''}">`)}</div><p class="field-hint item-base">${equals(l)}</p><button type="button" class="linkbtn" data-del="${n}">Remove item</button></div>`).join('')+
  '<p class="field-hint">Item totals plus VAT must equal the amount.</p><div class="item-actions">'+btn('data-add','Add item')+btn('data-new="items"','Request new item')+btn('data-new="uoms"','Request new UOM')+'</div><div id="itemReq"></div>'; }
+function fill(){ const picked=lines.map(l=>({l,i:cat.items.find(x=>x.id===l.itemId)})).filter(x=>x.i);
+ const top=picked.filter(x=>x.i.category).sort((a,b)=>(b.l.qty||0)*(b.l.price||0)-(a.l.qty||0)*(a.l.price||0))[0];
+ if(top){ populateCategorySelect(top.i.category); populateSubcategories(top.i.category,top.i.subcategory); }
+ ['txnCategory','txnSubcategory'].forEach(id=>$(id).disabled=!!top);
+ const sum=picked.reduce((n,x)=>n+Math.round((x.l.qty||0)*(x.l.price||0)*100)/100,0);
+ if(sum>0)$('txnAmount').value=(sum+(+$('txnVat').value||0)).toFixed(2); }
+document.addEventListener('input',e=>{ if(e.target.id==='txnVat'&&lines.length)fill(); });
+document.addEventListener('keydown',e=>{ if(e.target.id==='txnNotes'&&e.key==='Enter'&&!e.shiftKey){e.preventDefault();$('txnForm').requestSubmit();} });
 function reqForm(t){ $('itemReq').innerHTML=fld(t==='uoms'?'UOM (for example kg)':'Item name','<input id="rqName">')+(t==='uoms'?fld('Base unit','<select id="rqBase"><option value="">This is a base unit</option>'+cat.uoms.filter(u=>!u.base_id).map(u=>`<option value="${u.id}">${esc(u.name)}</option>`).join('')+'</select>')+fld('How many base units are in 1 of this unit?','<input id="rqFactor" type="number" inputmode="decimal" step="any" min="0" placeholder="For g with base kg: 0.001">'):'')+(t==='items'?fld('UOM','<select id="rqUom"><option value="">Select UOM</option>'+cat.uoms.map(u=>`<option value="${u.id}">${esc(u.name)}</option>`).join('')+'</select>')+'<div class="item-pair">'+fld('Packing size','<input id="rqPack" type="number" step="any">')+fld('Price per pack','<input id="rqPrice" type="number" step="0.01">')+'</div>':'')+btn(`data-send="${t}"`,'Send for approval','primary'); }
 async function send(t){ const row={name:$('rqName').value.trim()};
  if(t==='items')Object.assign(row,{uom_id:$('rqUom').value,pack_size:+$('rqPack').value,price:+$('rqPrice').value});
@@ -28,13 +36,13 @@ async function send(t){ const row={name:$('rqName').value.trim()};
  if(error)return showToast(error.code==='23505'?'Already exists or is awaiting approval':error.message);
  $('itemReq').innerHTML=''; showToast('Sent to admin for approval'); }
 document.addEventListener('click',e=>{ const b=e.target.closest('#itemLines button'); if(!b)return;
- if('add' in b.dataset){lines.push({});draw();} else if(b.dataset.del){lines.splice(+b.dataset.del,1);draw();} else if(b.dataset.new)reqForm(b.dataset.new); else if(b.dataset.send)send(b.dataset.send); });
+ if('add' in b.dataset){lines.push({});draw();} else if(b.dataset.del){lines.splice(+b.dataset.del,1);draw();fill();} else if(b.dataset.new)reqForm(b.dataset.new); else if(b.dataset.send)send(b.dataset.send); });
 document.addEventListener('input',e=>{ const k=e.target.dataset.k, row=e.target.closest('#itemLines [data-n]'); if(!k||!row)return;
  const l=lines[row.dataset.n]; l[k]=k==='itemId'?e.target.value:(e.target.value===''?undefined:+e.target.value);
  if(k==='itemId'){const i=cat.items.find(x=>x.id===l.itemId); if(i){l.price=+i.price; row.querySelector('[data-k=price]').value=l.price;}}
- row.querySelector('.item-base').innerHTML=equals(l); });
+ row.querySelector('.item-base').innerHTML=equals(l); fill(); });
 window.WoflItems={
- open(t){ lines=((t&&t.lineItems)||[]).map(l=>({...l})); draw(); pull(); },
+ open(t){ lines=((t&&t.lineItems)||[]).map(l=>({...l})); draw(); ['txnCategory','txnSubcategory'].forEach(id=>$(id).disabled=false); pull(); },
  collect(r){ if(!lines.length){ if(/kitchen/i.test(r.category)){showToast('Add at least one item line');return null;} return []; }
   const out=[]; let sum=0;
   for(const l of lines){ const i=cat.items.find(x=>x.id===l.itemId); if(!i||!(l.qty>0)||!(l.price>=0)){showToast('Complete every item line');return null;}

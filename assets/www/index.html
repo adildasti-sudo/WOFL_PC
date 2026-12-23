@@ -458,10 +458,6 @@
       <input id="txnDate" type="date" required>
     </div>
 
-    <div class="field">
-      <label for="txnNotes">Notes</label>
-      <textarea id="txnNotes" rows="2" placeholder="What was this for? (required)" required></textarea>
-    </div>
 
     <div class="optional-details">
     <div id="itemLines"></div>
@@ -511,6 +507,11 @@
       <input id="txnReceipt" type="file" accept="image/*,application/pdf,.jpg,.jpeg,.png,.pdf" capture="environment" multiple>
       <p class="field-hint">Use your camera or choose JPEG, PNG, or PDF bills. Photos are optimized for secure offline storage on this device.</p>
       <div id="txnReceiptPreview" class="receipt-preview-list" aria-live="polite"></div>
+    </div>
+
+    <div class="field">
+      <label for="txnNotes">Notes (optional)</label>
+      <textarea id="txnNotes" rows="2" placeholder="Press Enter to save, Shift+Enter for a new line"></textarea>
     </div>
 
     <div class="sheet-actions">
