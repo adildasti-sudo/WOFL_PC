@@ -1117,3 +1117,5 @@ button.topbar-brand { appearance: none; border: 0; background: none; padding: 0;
 
 /* Categories are managed by the admin. */
 #btnAddCategory, #categoryList button { display: none !important; }
+
+.item-hits { display: flex; flex-wrap: wrap; gap: 6px; margin: -4px 0 10px; }

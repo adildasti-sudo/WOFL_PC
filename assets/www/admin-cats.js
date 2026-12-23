@@ -4,18 +4,26 @@ const sb=window.woflClient, main=document.getElementById('admView-approvals'); i
 const box=document.createElement('section'); box.className='adm-card'; box.style.gridColumn='1 / -1'; main.append(box);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
 const btn=(a,t)=>`<button class="btn btn-secondary btn-small" ${a}>${t}</button>`;
-let cats=[], limits=null;
+let cats=[], limits=null, extra=[];
 async function load(){ const [c,p,u,q,r,s]=await Promise.all([sb.from('company').select('categories,policies').eq('id',1).maybeSingle(),
  sb.from('profiles').select('user_id,email').eq('approved',true).eq('is_admin',false), sb.from('user_categories').select('*'),
- sb.from('item_requests').select('id,kind,details,items(name)').eq('status','pending'), sb.from('wofl_rules').select('*').maybeSingle(),
+ sb.from('item_requests').select('id,kind,details,proposed,items(name,pack_size,price,category,subcategory,uoms(name))').eq('status','pending'), sb.from('wofl_rules').select('*').maybeSingle(),
  sb.auth.getSession()]);
  if(c.error||p.error||u.error||q.error){box.textContent='Categories unavailable. Check your connection and that supabase/phase3b.sql has been run.';return;}
  cats=(c.data&&c.data.categories)||[]; limits=c.data&&c.data.policies;
  /* Nothing published yet: start from the admin's own list. */
  if(!cats.length&&s.data.session){const own=await sb.from('user_settings').select('categories').eq('user_id',s.data.session.user.id).maybeSingle(); cats=(own.data&&own.data.categories)||[];}
- box.innerHTML='<h2>Item change requests</h2>'+((q.data||[]).map(x=>`<p><b>${esc(x.items&&x.items.name)}</b>: ${esc(x.kind)}. ${esc(x.details)} ${btn(`data-req="${x.id}" data-s="approved"`,x.kind==='edit'?'Mark done':'Make inactive')} ${btn(`data-req="${x.id}" data-s="rejected"`,'Reject')}</p>`).join('')||'<p class="sub">Nothing waiting.</p>')+
- '<h2>Categories</h2><p class="sub">One subcategory per line. To remove a category, clear its name.</p>'+cats.concat({name:'',subcategories:[]}).map((x,n)=>`<div class="field" data-cat="${n}"><input aria-label="Category name" placeholder="New category" value="${esc(x.name)}"><textarea aria-label="Subcategories" rows="3">${esc((x.subcategories||[]).join('\n'))}</textarea></div>`).join('')+btn('data-savecats','Save categories')+
- '<h2>Categories per user</h2><p class="sub">No tick means all categories.</p>'+(p.data||[]).map(x=>{const has=((u.data.find(y=>y.user_id===x.user_id))||{}).categories||[];return `<p data-user="${x.user_id}"><b>${esc(x.email)}</b> ${cats.map(k=>`<label><input type="checkbox" value="${esc(k.name)}"${has.includes(k.name)?' checked':''}> ${esc(k.name)}</label> `).join('')}${btn('data-saveuser','Save')}</p>`;}).join('')+
+ const units=(await sb.from('uoms').select('id,name')).data||[], mineSets=(await sb.from('user_settings').select('categories')).data||[];
+ const have=new Set(cats.map(k=>k.name.toLowerCase())); extra=[];
+ for(const k of mineSets.flatMap(x=>x.categories||[]))if(k&&k.name&&!have.has(k.name.toLowerCase())){have.add(k.name.toLowerCase());extra.push(k);}
+ const diff=x=>{const o=x.items||{}, p=x.proposed||{}, rows=[['Name',o.name,p.name],['UOM',o.uoms&&o.uoms.name,(units.find(y=>y.id===p.uom_id)||{}).name],['Packing',o.pack_size,p.pack_size],['Price',o.price,p.price],['Category',o.category&&o.category+' / '+o.subcategory,p.category&&p.category+' / '+p.subcategory]];
+  return rows.filter(r=>r[2]!==undefined&&r[2]!=='').map(r=>`<br>${r[0]}: ${esc(r[1])} → <b>${esc(r[2])}</b>`).join('');};
+ const live=cats.filter(k=>!k.inactive), opts=live.map(k=>`<option>${esc(k.name)}</option>`).join('');
+ box.innerHTML='<h2>Item change requests</h2>'+((q.data||[]).map(x=>`<p><b>${esc(x.items&&x.items.name)}</b>: ${esc(x.kind)}. ${esc(x.details)}${diff(x)}<br>${btn(`data-req="${x.id}" data-s="approved"`,x.kind==='edit'?'Approve':'Make inactive')} ${btn(`data-req="${x.id}" data-s="rejected"`,'Reject')}</p>`).join('')||'<p class="sub">Nothing waiting.</p>')+
+ '<h2>Categories</h2><p class="sub">One subcategory per line. Untick to make a category inactive; past entries keep it.</p>'+cats.concat({name:'',subcategories:[]}).map((x,n)=>`<div class="field" data-cat="${n}"><input aria-label="Category name" placeholder="New category" value="${esc(x.name)}"><textarea aria-label="Subcategories" rows="3">${esc((x.subcategories||[]).join('\n'))}</textarea><label><input type="checkbox"${x.inactive?'':' checked'}> Active</label></div>`).join('')+btn('data-savecats','Save categories')+
+ (extra.length?`<p class="sub">Created by users, not in the company list: ${esc(extra.map(k=>k.name).join(', '))}</p>`+btn('data-import','Add them'):'')+
+ `<h2>Merge duplicate categories</h2><div class="field"><label>Merge<select id="mFrom">${cats.map(k=>`<option>${esc(k.name)}</option>`).join('')}</select></label></div><div class="field"><label>Into<select id="mInto">${opts}</select></label></div>`+btn('data-merge','Merge')+
+ '<h2>Categories per user</h2><p class="sub">No tick means all categories.</p>'+(p.data||[]).map(x=>{const has=((u.data.find(y=>y.user_id===x.user_id))||{}).categories||[];return `<p data-user="${x.user_id}"><b>${esc(x.email)}</b> ${live.map(k=>`<label><input type="checkbox" value="${esc(k.name)}"${has.includes(k.name)?' checked':''}> ${esc(k.name)}</label> `).join('')}${btn('data-saveuser','Save')}</p>`;}).join('')+
  `<h2>Rules</h2><p><label><input type="checkbox" data-rule${r.data&&r.data.items_required?' checked':''}> Every new expense needs an item</label></p>`; }
 const must=async q=>{const {error}=await q; if(error){alert(error.message);throw error;}};
 async function saveCats(){ const next=[], renames=[];
@@ -24,11 +32,13 @@ async function saveCats(){ const next=[], renames=[];
  for(const d of box.querySelectorAll('[data-cat]')){ const n=+d.dataset.cat, name=d.querySelector('input').value.trim(), old=cats[n]&&cats[n].name;
   const subs=d.querySelector('textarea').value.split('\n').map(s=>s.trim()).filter(Boolean);
   const linked=items.filter(i=>old&&i.category===old);
-  if(!name){ if(linked.length)return alert(`Move the ${linked.length} items in ${old} first`); continue; }
+  if(!name){ if(old)return alert(`Keep the name of ${old} and untick Active instead`); continue; }
+  const inactive=!d.querySelector('input[type=checkbox]').checked;
+  if(inactive&&linked.length)return alert(`Move the ${linked.length} items in ${old} first`);
   const lost=linked.find(i=>i.subcategory&&!subs.includes(i.subcategory));
   if(lost)return alert(`Items still use the subcategory "${lost.subcategory}". Add the new name, move the items, then remove the old one.`);
   if(next.some(x=>x.name.toLowerCase()===name.toLowerCase()))return alert('Duplicate category: '+name);
-  if(old&&old!==name)renames.push([old,name]); next.push({name,subcategories:subs}); }
+  if(old&&old!==name)renames.push([old,name]); next.push({name,subcategories:subs,...(inactive&&{inactive})}); }
  const patch={id:1,categories:next,updated_at:new Date().toISOString()};
  if(limits&&limits.category_monthly_limits){const m={...limits.category_monthly_limits};
   for(const [a,b] of renames)if(a in m){m[b]=m[a];delete m[a];}
@@ -41,6 +51,9 @@ box.addEventListener('click',async e=>{ const b=e.target.closest('button'); if(!
  if(b.dataset.req){ const reason=b.dataset.s==='rejected'?prompt('Reason for rejecting'):null; if(b.dataset.s==='rejected'&&!reason)return;
   await must(sb.from('item_requests').update({status:b.dataset.s,reason}).eq('id',b.dataset.req)); }
  else if('savecats' in b.dataset)await saveCats();
+ else if('import' in b.dataset)await must(sb.from('company').upsert({id:1,categories:[...cats,...extra],updated_at:new Date().toISOString()}));
+ else if('merge' in b.dataset){const a=box.querySelector('#mFrom').value, z=box.querySelector('#mInto').value;
+  if(!confirm(`Merge ${a} into ${z}?`))return; await must(sb.rpc('merge_categories',{p_from:a,p_into:z}));}
  else if('saveuser' in b.dataset){const p=b.closest('[data-user]'); await must(sb.from('user_categories').upsert({user_id:p.dataset.user,categories:[...p.querySelectorAll('input:checked')].map(i=>i.value)}));}
  load(); });
 box.addEventListener('change',e=>{ if('rule' in e.target.dataset)must(sb.from('wofl_rules').update({items_required:e.target.checked}).eq('id',1)); });

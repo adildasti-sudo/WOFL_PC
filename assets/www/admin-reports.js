@@ -880,7 +880,7 @@
       const label = el('label', `${member.name} · float limit (AED)`, field);
       label.htmlFor = input.id;
     });
-    (publishedCompany.categories || []).forEach((category, index) => {
+    (publishedCompany.categories || []).filter((c) => !c.inactive).forEach((category, index) => {
       const field = el('div', null, categoryLimitList, 'field adm-policy-row');
       const input = el('input', null, field);
       input.type = 'number';
