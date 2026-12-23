@@ -6,7 +6,7 @@ const esc=s=>String(s??'').replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
 const btn=(a,t)=>`<button class="btn btn-secondary btn-small" ${a}>${t}</button>`;
 let cats=[], limits=null, extra=[];
 async function load(){ const [c,p,u,q,r,s]=await Promise.all([sb.from('company').select('categories,policies').eq('id',1).maybeSingle(),
- sb.from('profiles').select('user_id,email').eq('approved',true).eq('is_admin',false), sb.from('user_categories').select('*'),
+ sb.from('profiles').select('user_id,email,approved,is_admin').order('email'), sb.from('user_categories').select('*'),
  sb.from('item_requests').select('id,kind,details,proposed,items(name,pack_size,price,category,subcategory,uoms(name))').eq('status','pending'), sb.from('wofl_rules').select('*').maybeSingle(),
  sb.auth.getSession()]);
  if(c.error||p.error||u.error||q.error){box.textContent='Categories unavailable. Check your connection and that supabase/phase3b.sql has been run.';return;}
@@ -23,8 +23,8 @@ async function load(){ const [c,p,u,q,r,s]=await Promise.all([sb.from('company')
  '<h2>Categories</h2><p class="sub">One subcategory per line. Untick to make a category inactive; past entries keep it.</p>'+cats.concat({name:'',subcategories:[]}).map((x,n)=>`<div class="field" data-cat="${n}"><input aria-label="Category name" placeholder="New category" value="${esc(x.name)}"><textarea aria-label="Subcategories" rows="3">${esc((x.subcategories||[]).join('\n'))}</textarea><label><input type="checkbox"${x.inactive?'':' checked'}> Active</label></div>`).join('')+btn('data-savecats','Save categories')+
  (extra.length?`<p class="sub">Created by users, not in the company list: ${esc(extra.map(k=>k.name).join(', '))}</p>`+btn('data-import','Add them'):'')+
  `<h2>Merge duplicate categories</h2><div class="field"><label>Merge<select id="mFrom">${cats.map(k=>`<option>${esc(k.name)}</option>`).join('')}</select></label></div><div class="field"><label>Into<select id="mInto">${opts}</select></label></div>`+btn('data-merge','Merge')+
- '<h2>Categories per user</h2><p class="sub">No tick means all categories.</p>'+(p.data||[]).map(x=>{const has=((u.data.find(y=>y.user_id===x.user_id))||{}).categories||[];return `<p data-user="${x.user_id}"><b>${esc(x.email)}</b> ${live.map(k=>`<label><input type="checkbox" value="${esc(k.name)}"${has.includes(k.name)?' checked':''}> ${esc(k.name)}</label> `).join('')}${btn('data-saveuser','Save')}</p>`;}).join('')+
- `<h2>Rules</h2><p><label><input type="checkbox" data-rule${r.data&&r.data.items_required?' checked':''}> Every new expense needs an item</label></p>`; }
+ '<h2>Categories per user</h2><p class="sub">Every account that has signed up. No tick means all categories. For admins, ticks only shorten the lists on their phone.</p>'+(p.data||[]).map(x=>{const has=((u.data.find(y=>y.user_id===x.user_id))||{}).categories||[];return `<p data-user="${x.user_id}"><b>${esc(x.email)}</b>${x.is_admin?' (admin)':x.approved?'':' (not approved yet)'} ${live.map(k=>`<label><input type="checkbox" value="${esc(k.name)}"${has.includes(k.name)?' checked':''}> ${esc(k.name)}</label> `).join('')}${btn('data-saveuser','Save')}</p>`;}).join('')+
+ `<h2>Rules</h2><p><label><input type="checkbox" data-rule${r.data&&r.data.items_required?' checked':''}> Every new expense needs an item</label></p><div class="field"><label>Flag a price rise above (%)<input data-pct type="number" min="1" step="any" value="${r.data&&r.data.price_jump_pct||10}"></label></div>`; }
 const must=async q=>{const {error}=await q; if(error){alert(error.message);throw error;}};
 async function saveCats(){ const next=[], renames=[];
  const {data:items,error}=await sb.from('items').select('category,subcategory').eq('active',true).neq('status','rejected');
@@ -56,6 +56,7 @@ box.addEventListener('click',async e=>{ const b=e.target.closest('button'); if(!
   if(!confirm(`Merge ${a} into ${z}?`))return; await must(sb.rpc('merge_categories',{p_from:a,p_into:z}));}
  else if('saveuser' in b.dataset){const p=b.closest('[data-user]'); await must(sb.from('user_categories').upsert({user_id:p.dataset.user,categories:[...p.querySelectorAll('input:checked')].map(i=>i.value)}));}
  load(); });
-box.addEventListener('change',e=>{ if('rule' in e.target.dataset)must(sb.from('wofl_rules').update({items_required:e.target.checked}).eq('id',1)); });
+box.addEventListener('change',e=>{ if('pct' in e.target.dataset&&+e.target.value>0)must(sb.from('wofl_rules').update({price_jump_pct:+e.target.value}).eq('id',1));
+ if('rule' in e.target.dataset)must(sb.from('wofl_rules').update({items_required:e.target.checked}).eq('id',1)); });
 sb.auth.onAuthStateChange(()=>setTimeout(load,0));
 })();

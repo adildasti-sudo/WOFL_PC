@@ -72,6 +72,14 @@
   const vendorForm = el('form', null, vendorsCard, 'adm-vendor-form');
   const vendorName = el('input', null, vendorForm); vendorName.required = true; vendorName.maxLength = 160; vendorName.placeholder = 'Vendor name'; vendorName.setAttribute('aria-label', 'Vendor name');
   const vendorTrn = el('input', null, vendorForm); vendorTrn.required = true; vendorTrn.maxLength = 40; vendorTrn.placeholder = 'Vendor TRN'; vendorTrn.setAttribute('aria-label', 'Vendor TRN');
+  const extraFields = (form, v = {}) => {
+    const box = el('label', null, form); const notVat = el('input', null, box); notVat.type = 'checkbox'; notVat.checked = !!v.not_vat; box.append(' Not VAT registered');
+    const [contact_name, phone, address] = [['contact_name', 'Contact person'], ['phone', 'Phone'], ['address', 'Address']].map(([key, text]) => {
+      const input = el('input', null, form); input.value = v[key] || ''; input.placeholder = `${text} (optional)`; input.setAttribute('aria-label', text); return input; });
+    return { notVat, values: () => ({ not_vat: notVat.checked, contact_name: contact_name.value.trim() || null, phone: phone.value.trim() || null, address: address.value.trim() || null }) };
+  };
+  const addExtra = extraFields(vendorForm);
+  addExtra.notVat.onchange = () => { vendorTrn.disabled = addExtra.notVat.checked; vendorTrn.required = !addExtra.notVat.checked; };
   const addVendorButton = el('button', 'Add vendor', vendorForm, 'btn btn-primary'); addVendorButton.type = 'submit';
   const vendorStatus = el('p', '', vendorsCard, 'adm-log');
   const vendorList = el('div', 'Loading vendors…', vendorsCard, 'adm-log');
@@ -86,10 +94,11 @@
     vendorStatus.textContent = '';
     try {
       const name = vendorName.value.trim(), trn = vendorTrn.value.trim();
-      if (!name || !trn) throw new Error('Enter both the vendor name and TRN.');
-      const { error } = await sb.from('vendors').insert({ name, vendor_trn: trn });
+      const extra = addExtra.values();
+      if (!name || (!trn && !extra.not_vat)) throw new Error('Enter the vendor name, and a TRN or tick Not VAT registered.');
+      const { error } = await sb.from('vendors').insert({ name, vendor_trn: extra.not_vat ? null : trn, ...extra });
       if (error) throw error;
-      vendorForm.reset();
+      vendorForm.reset(); vendorTrn.disabled = false; vendorTrn.required = true;
       await load();
     } catch (error) {
       vendorStatus.textContent = `Could not add vendor: ${error.message || error}`;
@@ -532,23 +541,25 @@
     vendors.forEach((vendor) => {
       const item = el('div', null, vendorList, 'adm-step2');
       el('strong', vendor.name, item);
-      el('p', `${vendor.vendor_trn} · ${vendor.active ? 'Active' : 'Archived'}`, item, 'sub');
+      el('p', [vendor.not_vat ? 'Not VAT registered' : vendor.vendor_trn + (/^\d{15}$/.test(String(vendor.vendor_trn).replace(/\s/g, '')) ? '' : ' (not 15 digits: please correct)'), vendor.active ? 'Active' : 'Archived', vendor.contact_name, vendor.phone, vendor.address].filter(Boolean).join(' · '), item, 'sub');
       const editButton = el('button', 'Edit vendor', item, 'btn btn-small btn-secondary');
       editButton.onclick = () => {
         const editor = el('div', null, item, 'adm-vendor-form');
         const name = el('input', null, editor); name.value = vendor.name; name.required = true; name.maxLength = 160; name.setAttribute('aria-label', 'Edit vendor name');
-        const trn = el('input', null, editor); trn.value = vendor.vendor_trn; trn.required = true; trn.maxLength = 40; trn.setAttribute('aria-label', 'Edit vendor TRN');
+        const trn = el('input', null, editor); trn.value = vendor.vendor_trn || ''; trn.maxLength = 40; trn.setAttribute('aria-label', 'Edit vendor TRN');
+        const editExtra = extraFields(editor, vendor);
         const save = el('button', 'Save vendor', editor, 'btn btn-primary'); save.type = 'button';
         const status = el('p', '', editor, 'adm-log');
         save.onclick = async () => {
           save.disabled = true;
-          if (!name.value.trim() || !trn.value.trim()) {
-            status.textContent = 'Enter both the vendor name and TRN.';
+          const extra = editExtra.values();
+          if (!name.value.trim() || (!trn.value.trim() && !extra.not_vat)) {
+            status.textContent = 'Enter the vendor name, and a TRN or tick Not VAT registered.';
             status.classList.add('bad');
             save.disabled = false;
             return;
           }
-          const { error } = await sb.from('vendors').update({ name: name.value.trim(), vendor_trn: trn.value.trim() }).eq('id', vendor.id);
+          const { error } = await sb.from('vendors').update({ name: name.value.trim(), vendor_trn: extra.not_vat ? null : trn.value.trim(), ...extra }).eq('id', vendor.id);
           if (error) {
             status.textContent = `Could not save vendor: ${error.message}`;
             status.classList.add('bad');
@@ -647,8 +658,8 @@
       edit.addEventListener('click', () => editForm.classList.toggle('hidden'));
       saveEdit.addEventListener('click', () => {
         const name = nameInput.value.trim(), vendorTrn = trnInput.value.trim();
-        if (!name || !vendorTrn) {
-          rowStatus.textContent = 'Enter both the approved vendor name and TRN.';
+        if (!name) {
+          rowStatus.textContent = 'Enter the approved vendor name. Leave the TRN empty if not VAT registered.';
           rowStatus.classList.add('bad');
           return;
         }
@@ -1262,7 +1273,7 @@
         sb.from('user_settings').select('user_id,profile'),
         sb.from('company').select('team,categories,policies').eq('id', 1).maybeSingle(),
         sb.rpc('admin_ledger_totals'),
-        sb.from('vendors').select('id,name,vendor_trn,active').order('name'),
+        sb.from('vendors').select('id,name,vendor_trn,active,not_vat,contact_name,phone,address').order('name'),
         sb.from('vendor_requests').select('*').order('created_at', { ascending: false }).limit(100)
       ]);
       if (profiles.error || settings.error || company.error || totalsResult.error || vendorResult.error || vendorRequestsResult.error) throw (profiles.error || settings.error || company.error || totalsResult.error || vendorResult.error || vendorRequestsResult.error);

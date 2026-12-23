@@ -62,7 +62,7 @@ begin
     (t.A(), 'admin@x.test'), (t.S(), 'staff@x.test'), (t.R(), 'recv@x.test'), (t.S2(), 'staff2@x.test');
   update public.profiles set approved = true, approval_status = 'approved';
   update public.profiles set is_admin = true where user_id = t.A();
-  insert into public.vendors(id, name, vendor_trn) values (t.V(), 'Acme', 'TRN1');
+  insert into public.vendors(id, name, vendor_trn) values (t.V(), 'Acme', '100000000000003');
   insert into public.company(id, team, categories) values
     (1, jsonb_build_array(jsonb_build_object('uid', t.RE(), 'name', 'Recv')),
      '[{"name":"Food","subcategories":["Lunch"]}]');
@@ -76,7 +76,7 @@ begin
   insert into public.transactions(user_id, uid, type, amount, txn_date, notes, category, subcategory,
       vendor_id, vendor, invoice_number, vat_amount, vendor_trn, recorded_by, attachments, deleted_at)
   values (p_user, p_uid, 'expense', p_amount, p_date, 'lunch', 'Food', 'Lunch',
-      t.V(), 'Acme', 'INV-' || p_uid, null, 'TRN1', 'Tester', p_attachments, null)
+      t.V(), 'Acme', 'INV-' || p_uid, null, '100000000000003', 'Tester', p_attachments, null)
   on conflict (user_id, uid) do update set
       type = excluded.type, amount = excluded.amount, txn_date = excluded.txn_date, notes = excluded.notes,
       category = excluded.category, subcategory = excluded.subcategory, vendor_id = excluded.vendor_id,

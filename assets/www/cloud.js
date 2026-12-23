@@ -836,10 +836,10 @@
   }
 
   async function pullVendors() {
-    const { data, error } = await client().from('vendors').select('id,name,vendor_trn').eq('active', true).order('name');
+    const { data, error } = await client().from('vendors').select('id,name,vendor_trn,not_vat').eq('active', true).order('name');
     if (error) throw error;
     const vendors = (data || []).map((vendor) => ({
-      id: vendor.id, name: vendor.name, vendorTrn: vendor.vendor_trn
+      id: vendor.id, name: vendor.name, vendorTrn: vendor.vendor_trn || '', notVat: !!vendor.not_vat
     }));
     const saved = await host.dbGet('settings', 'companyVendors');
     if (JSON.stringify(saved && saved.vendors || []) === JSON.stringify(vendors)) return false;

@@ -2293,7 +2293,8 @@ async function submitVendorRequest() {
     status.classList.add('bad');
     return;
   }
-  if (!name || !vendorTrn) {
+  const notVat = document.getElementById('vendorRequestNotVat').checked;
+  if (!name || (!vendorTrn && !notVat)) {
     status.textContent = 'Enter both the vendor name and TRN.';
     status.classList.add('bad');
     return;
@@ -2304,7 +2305,7 @@ async function submitVendorRequest() {
   let submittedRequestId = null;
   try {
     await saveVendorExpenseDraft();
-    submittedRequestId = await Cloud.requestVendor(name, vendorTrn);
+    submittedRequestId = await Cloud.requestVendor(name, notVat ? '' : vendorTrn);
     if (submittedRequestId == null) throw new Error('The server did not return a vendor request ID.');
     const request = {
       id: submittedRequestId, requestedName: name, requestedTrn: vendorTrn, status: 'pending',
