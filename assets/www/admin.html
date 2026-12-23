@@ -313,6 +313,7 @@
     .adm-request .adm-table tbody td:first-child { display: block; text-align: left; }
   }
 </style>
+<link rel="stylesheet" href="./admin.css">
 </head>
 <body class="admin-page is-guest">
 <div class="adm-shell">
@@ -325,11 +326,13 @@
       <button type="button" data-adm-view="approvals">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 4h14v16H5z"/><path d="m8 12 2.5 2.5L16 9"/></svg><span>Approvals</span>
       </button>
-      <button type="button" data-adm-view="people">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="9" cy="8" r="3"/><path d="M3.5 19c0-3 2.5-5 5.5-5s5.5 2 5.5 5"/><circle cx="17" cy="8.5" r="2.3"/><path d="M15.5 13.3c2.4.2 4 1.9 4.2 4.4"/></svg><span>People</span>
-      </button>
+      <button type="button" data-adm-view="vendors"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 10v10h16V10M3 10l2-6h14l2 6a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0M10 20v-5h4v5"/></svg><span>Vendors</span></button>
+      <button type="button" data-adm-view="items"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></svg><span>Items</span></button>
       <button type="button" data-adm-view="reports">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 20V4m0 16h17"/><path d="m7 15 4-4 3 2 5-7"/></svg><span>Reports</span>
+      </button>
+      <button type="button" data-adm-view="people">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="9" cy="8" r="3"/><path d="M3.5 19c0-3 2.5-5 5.5-5s5.5 2 5.5 5"/><circle cx="17" cy="8.5" r="2.3"/><path d="M15.5 13.3c2.4.2 4 1.9 4.2 4.4"/></svg><span>People</span>
       </button>
       <button type="button" data-adm-view="settings">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="m19.4 15 .1.1 1.2 1-1.2 2-1.5-.5a7.5 7.5 0 0 1-1.7 1l-.3 1.6h-2.4l-.3-1.6a7.5 7.5 0 0 1-1.7-1l-1.5.5-1.2-2 1.2-1a7.7 7.7 0 0 1 0-2l-1.2-1 1.2-2 1.5.5a7.5 7.5 0 0 1 1.7-1l.3-1.6h2.4l.3 1.6a7.5 7.5 0 0 1 1.7 1l1.5-.5 1.2 2-1.2 1a7.7 7.7 0 0 1 0 2Z" transform="translate(-1 -1)"/></svg><span>Settings</span>
@@ -410,7 +413,15 @@
       </section>
 
       <section class="adm-view" id="admView-reports" aria-labelledby="admPageTitle" hidden>
-        <p class="adm-view-title">Review activity and totals by person and category.</p>
+        <p class="adm-view-title">Cash, spending, purchases, people and controls.</p>
+      </section>
+
+      <section class="adm-view" id="admView-vendors" aria-labelledby="admPageTitle" hidden>
+        <p class="adm-view-title">Every cash vendor, what you paid them and what you bought.</p>
+      </section>
+
+      <section class="adm-view" id="admView-items" aria-labelledby="admPageTitle" hidden>
+        <p class="adm-view-title">Catalogue, prices, units, requests and item rules.</p>
       </section>
 
       <section class="adm-view" id="admView-settings" aria-labelledby="admPageTitle" hidden>
@@ -447,9 +458,14 @@
 <nav class="adm-nav adm-bottom-nav hidden" aria-label="Administrator navigation">
   <button type="button" data-adm-view="overview" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="5" rx="2"/><rect x="13" y="10" width="8" height="11" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/></svg><span>Home</span></button>
   <button type="button" data-adm-view="approvals"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 4h14v16H5z"/><path d="m8 12 2.5 2.5L16 9"/></svg><span>Approvals</span></button>
-  <button type="button" data-adm-view="people"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="9" cy="8" r="3"/><path d="M3.5 19c0-3 2.5-5 5.5-5s5.5 2 5.5 5"/><circle cx="17" cy="8.5" r="2.3"/><path d="M15.5 13.3c2.4.2 4 1.9 4.2 4.4"/></svg><span>People</span></button>
+  <button type="button" data-adm-view="vendors"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 10v10h16V10M3 10l2-6h14l2 6a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0M10 20v-5h4v5"/></svg><span>Vendors</span></button>
+  <button type="button" data-adm-view="items"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></svg><span>Items</span></button>
   <button type="button" data-adm-view="reports"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 20V4m0 16h17"/><path d="m7 15 4-4 3 2 5-7"/></svg><span>Reports</span></button>
-  <button type="button" data-adm-view="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="m19.4 15 .1.1 1.2 1-1.2 2-1.5-.5a7.5 7.5 0 0 1-1.7 1l-.3 1.6h-2.4l-.3-1.6a7.5 7.5 0 0 1-1.7-1l-1.5.5-1.2-2 1.2-1a7.7 7.7 0 0 1 0-2l-1.2-1 1.2-2 1.5.5a7.5 7.5 0 0 1 1.7-1l.3-1.6h2.4l.3 1.6a7.5 7.5 0 0 1 1.7 1l1.5-.5 1.2 2-1.2 1a7.7 7.7 0 0 1 0 2Z" transform="translate(-1 -1)"/></svg><span>Settings</span></button>
+  <button type="button" id="admMore" aria-expanded="false" aria-controls="admMoreMenu"><svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg><span>More</span></button>
+  <div id="admMoreMenu" class="adm-more" hidden>
+    <button type="button" data-adm-view="people"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="9" cy="8" r="3"/><path d="M3.5 19c0-3 2.5-5 5.5-5s5.5 2 5.5 5"/><circle cx="17" cy="8.5" r="2.3"/><path d="M15.5 13.3c2.4.2 4 1.9 4.2 4.4"/></svg><span>People</span></button>
+    <button type="button" data-adm-view="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="m19.4 15 .1.1 1.2 1-1.2 2-1.5-.5a7.5 7.5 0 0 1-1.7 1l-.3 1.6h-2.4l-.3-1.6a7.5 7.5 0 0 1-1.7-1l-1.5.5-1.2-2 1.2-1a7.7 7.7 0 0 1 0-2l-1.2-1 1.2-2 1.5.5a7.5 7.5 0 0 1 1.7-1l.3-1.6h2.4l.3 1.6a7.5 7.5 0 0 1 1.7 1l1.5-.5 1.2 2-1.2 1a7.7 7.7 0 0 1 0 2Z" transform="translate(-1 -1)"/></svg><span>Settings</span></button>
+  </div>
 </nav>
 <dialog class="adm-confirm" id="admConfirmDialog">
   <form method="dialog">
@@ -466,11 +482,14 @@
 <script src="./split.js"></script>
 <script src="./admin.js?v=7"></script>
 <script src="./similar.js"></script>
+<script src="./admin-ui.js"></script>
+<script src="./admin-vendors.js"></script>
 <script src="./admin-items.js"></script>
 <script src="./admin-cats.js"></script>
 <script src="./admin-audit.js"></script>
 <script src="./publish.js"></script>
-<script src="./admin-reports.js?v=10"></script>
+<script src="./admin-report-center.js"></script>
+<script src="./admin-reports.js?v=11"></script>
 <script>
   try {
     const appearance = localStorage.getItem('wofl-appearance');
@@ -485,6 +504,11 @@
       dialog.showModal();
     });
   };
+  const moreMenu = (open) => {
+    document.getElementById('admMoreMenu').hidden = !open;
+    document.getElementById('admMore').setAttribute('aria-expanded', open);
+  };
+  document.getElementById('admMore').addEventListener('click', () => moreMenu(document.getElementById('admMoreMenu').hidden));
   document.querySelectorAll('[data-adm-view]').forEach((button) => {
     button.addEventListener('click', () => {
       const target = button.dataset.admView;
@@ -496,6 +520,7 @@
       const title = document.querySelector(`[data-adm-view="${target}"] span`).textContent;
       document.getElementById('admPageTitle').textContent = title;
       window.scrollTo(0, 0);
+      moreMenu(false);
     });
   });
 </script>

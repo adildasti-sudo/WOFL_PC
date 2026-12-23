@@ -1,7 +1,7 @@
 /* Admin: audit trail of master data changes, one line per changed field. */
 (function(){
 const sb=window.woflClient, main=document.getElementById('admView-reports'); if(!sb||!main)return;
-const box=document.createElement('section'); box.className='adm-card'; box.style.gridColumn='1 / -1'; main.append(box);
+const box=document.createElement('section'); box.id='auditBox'; box.className='adm-audit'; box.hidden=true; main.append(box);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
 const TYPES={vendors:'Vendor',vendor_requests:'Vendor request',items:'Item',uoms:'Unit',item_requests:'Item request',company:'Company settings',profiles:'User account',user_categories:'User categories',wofl_rules:'Rules'};
 const SKIP=['id','updated_at','last_synced_at','created_at','created_by','decided_at','decided_by'];
@@ -9,12 +9,11 @@ const HEAD=['Date and time','Changed by','Record type','Record','Action','Field'
 const day=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 const field=(l,c)=>`<div class="field"><label>${l}${c}</label></div>`;
 const options=o=>'<option value="">All</option>'+Object.entries(o).map(([v,t])=>`<option value="${esc(v)}">${esc(t)}</option>`).join('');
-box.innerHTML='<h2>Audit trail</h2><p class="sub">Who changed items, units, vendors, categories, users and rules.</p>'+
- field('From',`<input type="date" data-f="from" value="${day(new Date(Date.now()-30*864e5))}">`)+field('To',`<input type="date" data-f="to" value="${day(new Date())}">`)+
+box.innerHTML='<div class="adm-toolbar">'+field('From',`<input type="date" data-f="from" value="${day(new Date(Date.now()-30*864e5))}">`)+field('To',`<input type="date" data-f="to" value="${day(new Date())}">`)+
  field('Record type',`<select data-f="type">${options(TYPES)}</select>`)+
  field('Action',`<select data-f="action">${options({Created:'Created',Edited:'Edited',Approved:'Approved',Rejected:'Rejected',Deleted:'Deleted','Starting record':'Starting record'})}</select>`)+
  field('Changed by','<select data-f="who"></select>')+field('Search','<input type="search" data-f="q" placeholder="Name, field or value">')+
- '<button type="button" class="btn btn-secondary btn-small" data-go>Refresh</button><div data-export></div><p class="sub" data-status></p><div class="adm-table-wrap" data-out></div>';
+ '<button type="button" class="btn btn-secondary btn-small" data-go>Refresh</button></div><div data-export></div><p class="sub" data-status></p><div class="adm-table-wrap" data-out></div>';
 const $=s=>box.querySelector(s), val=k=>$(`[data-f="${k}"]`).value;
 let all=[], shown=[], capped=false, turn=0;
 
@@ -39,7 +38,7 @@ function draw(){
  const q=val('q').trim().toLowerCase(), action=val('action');
  shown=all.filter(r=>(!action||r[4]===action)&&(action==='Starting record'||r[4]!=='Starting record')&&(!q||r.join(' ').toLowerCase().includes(q)));
  $('[data-status]').textContent=(shown.length?`${shown.length} changed field(s).`:'No changes match.')+(shown.length>200?' The first 200 are on screen; downloads include all.':'')+(capped?' Only the newest 5,000 records were loaded. Narrow the dates to see older ones.':'');
- $('[data-out]').innerHTML=shown.length?`<table class="adm-table"><thead><tr>${HEAD.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${shown.slice(0,200).map(r=>`<tr>${r.map(c=>`<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>`:'';
+ $('[data-out]').innerHTML=shown.length?`<table class="adm-table adm-grid-table"><thead><tr>${HEAD.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${shown.slice(0,200).map(r=>`<tr>${r.map((c,n)=>`<td data-label="${HEAD[n]}">${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>`:'';
 }
 async function load(){
  const mine=++turn, status=$('[data-status]'); status.textContent='Loading…';

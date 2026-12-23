@@ -32,7 +32,7 @@
     view.querySelectorAll(':scope > [data-pane]').forEach((section) => section.classList.toggle('pane-on', section.dataset.pane === name));
     tabButtons.forEach((button, key) => { button.classList.toggle('chip-active', key === name); button.setAttribute('aria-pressed', key === name); });
   };
-  [['expenses', 'Expenses'], ['claims', 'Claims'], ['items', 'Items'], ['categories', 'Categories'], ['accounts', 'Accounts']].forEach(([name, text]) => {
+  [['expenses', 'Expenses'], ['claims', 'Claims'], ['categories', 'Categories'], ['accounts', 'Accounts']].forEach(([name, text]) => {
     const button = el('button', text, tabs, 'chip');
     button.type = 'button';
     button.onclick = () => showPane(name);
@@ -67,77 +67,16 @@
   const savePolicies = el('button', 'Save spending policies', policyCard, 'btn btn-primary btn-block');
   let publishedCompany = null;
   const users = card('Users', 'admView-people'), userList = el('div', 'Loading users…', users, 'adm-log');
-  const vendorsCard = card('Vendor directory', 'admView-people');
-  el('p', 'Register vendors once to prevent duplicate names and TRNs. Expenses must use a registered vendor and include an invoice number.', vendorsCard, 'sub');
-  const vendorForm = el('form', null, vendorsCard, 'adm-vendor-form');
-  const vendorName = el('input', null, vendorForm); vendorName.required = true; vendorName.maxLength = 160; vendorName.placeholder = 'Vendor name'; vendorName.setAttribute('aria-label', 'Vendor name');
-  const vendorTrn = el('input', null, vendorForm); vendorTrn.required = true; vendorTrn.maxLength = 40; vendorTrn.placeholder = 'Vendor TRN'; vendorTrn.setAttribute('aria-label', 'Vendor TRN');
-  const extraFields = (form, v = {}) => {
-    const box = el('label', null, form); const notVat = el('input', null, box); notVat.type = 'checkbox'; notVat.checked = !!v.not_vat; box.append(' Not VAT registered');
-    const [contact_name, phone, address] = [['contact_name', 'Contact person'], ['phone', 'Phone'], ['address', 'Address']].map(([key, text]) => {
-      const input = el('input', null, form); input.value = v[key] || ''; input.placeholder = `${text} (optional)`; input.setAttribute('aria-label', text); return input; });
-    return { notVat, values: () => ({ not_vat: notVat.checked, contact_name: contact_name.value.trim() || null, phone: phone.value.trim() || null, address: address.value.trim() || null }) };
-  };
-  const addExtra = extraFields(vendorForm);
-  addExtra.notVat.onchange = () => { vendorTrn.disabled = addExtra.notVat.checked; vendorTrn.required = !addExtra.notVat.checked; };
-  const addVendorButton = el('button', 'Add vendor', vendorForm, 'btn btn-primary'); addVendorButton.type = 'submit';
-  const vendorStatus = el('p', '', vendorsCard, 'adm-log');
-  const vendorList = el('div', 'Loading vendors…', vendorsCard, 'adm-log');
-  el('h3', 'Vendor requests', vendorsCard);
-  el('p', 'Staff proposals stay unavailable for expenses until approved. You can approve as submitted, correct the details before approval, or reject with a reason.', vendorsCard, 'sub');
-  const vendorRequestStatus = el('p', '', vendorsCard, 'adm-log');
-  const vendorRequestList = el('div', 'Loading vendor requests…', vendorsCard, 'adm-log');
   let vendors = [];
-  vendorForm.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    addVendorButton.disabled = true;
-    vendorStatus.textContent = '';
-    try {
-      const name = vendorName.value.trim(), trn = vendorTrn.value.trim();
-      const extra = addExtra.values();
-      if (!name || (!trn && !extra.not_vat)) throw new Error('Enter the vendor name, and a TRN or tick Not VAT registered.');
-      const { error } = await sb.from('vendors').insert({ name, vendor_trn: extra.not_vat ? null : trn, ...extra });
-      if (error) throw error;
-      vendorForm.reset(); vendorTrn.disabled = false; vendorTrn.required = true;
-      await load();
-    } catch (error) {
-      vendorStatus.textContent = `Could not add vendor: ${error.message || error}`;
-      vendorStatus.classList.add('bad');
-    } finally { addVendorButton.disabled = false; }
-  });
-  const rep = card('Reports', 'admView-reports');
-  const periodBox = el('div', null, rep, 'adm-period');
-  const periodSelect = el('select', null, periodBox); periodSelect.setAttribute('aria-label', 'Report period');
-  ['This month', 'Last month', 'This year', 'Last year', 'All time', 'Custom dates'].forEach((name) => el('option', name, periodSelect));
-  const dateInput = (label) => { const wrap = el('label', label, periodBox, 'adm-date'); const input = el('input', null, wrap); input.type = 'date'; wrap.hidden = true; return input; };
-  const fromInput = dateInput('From'), toInput = dateInput('To');
-  const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  const span = (name) => {
-    const d = new Date(), y = d.getFullYear(), m = d.getMonth();
-    if (name === 'This month') return { from: iso(new Date(y, m, 1)), to: iso(new Date(y, m + 1, 0)) };
-    if (name === 'Last month') return { from: iso(new Date(y, m - 1, 1)), to: iso(new Date(y, m, 0)) };
-    if (name === 'This year') return { from: `${y}-01-01`, to: `${y}-12-31` };
-    if (name === 'Last year') return { from: `${y - 1}-01-01`, to: `${y - 1}-12-31` };
-    if (name === 'Custom dates') return { from: fromInput.value, to: toInput.value };
-    return { from: '', to: '' };
-  };
-  const within = (t, r) => (!r.from || t.txn_date >= r.from) && (!r.to || t.txn_date <= r.to);
-  const out = el('div', 'Loading reports…', rep, 'adm-log');
-  const closeCard = card('Month close', 'admView-reports');
-  el('p', 'Closing a month records the company balance and locks transaction dates through that month. Resolve pending approvals and transfer confirmations first; closed periods cannot be reopened here.', closeCard, 'sub');
-  const closeMonth = el('input', null, closeCard); closeMonth.type = 'month';
-  const closeButton = el('button', 'Close month', closeCard, 'btn btn-primary');
-  const closeStatus = el('p', '', closeCard, 'adm-log');
-  const closures = el('div', 'Loading month closes…', closeCard, 'adm-log');
-  const now = new Date();
-  let staff = [], txns = [], names = new Map(), companyTotals = { received: 0, expenses: 0, transferred: 0 };
+  let txns = [], names = new Map(), companyTotals = { received: 0, expenses: 0, transferred: 0 };
+  const thisMonth = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; };
   // Transfers the recipient confirmed stay inside the company: the receiving account holds that cash.
   let internalTransfers = new Set();
   const topCategoriesCard = card('Top spending categories', 'admView-overview');
-  el('p', 'Approved expenses in the selected report period.', topCategoriesCard, 'sub');
+  el('p', 'Approved expenses this month.', topCategoriesCard, 'sub');
   const topCategoriesList = el('div', null, topCategoriesCard, 'adm-overview-list');
   const recentEntriesCard = card('Latest entries', 'admView-overview');
-  el('p', 'Most recent approved activity in the selected report period.', recentEntriesCard, 'sub');
+  el('p', 'Most recent approved activity this month.', recentEntriesCard, 'sub');
   const recentEntriesList = el('div', null, recentEntriesCard, 'adm-overview-list');
   const viewAllRecent = el('button', 'View all entries', recentEntriesCard, 'linkbtn adm-viewall');
   viewAllRecent.type = 'button';
@@ -302,14 +241,6 @@
     } finally { publishButton.disabled = false; }
   };
 
-  function previousMonthValue() {
-    const date = new Date();
-    date.setDate(1);
-    date.setMonth(date.getMonth() - 1);
-    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
-  }
-  closeMonth.value = previousMonthValue();
-
   async function all(table) {
     const rows = [];
     for (let i = 0; ; i += 1000) {
@@ -344,15 +275,9 @@
     const counts = await Promise.all([['change_requests', 'status', 'pending'], ['vendor_requests', 'status', 'pending'],
       ['reimbursement_claims', 'status', 'submitted'], ['profiles', 'approval_status', 'pending']]
       .map(async ([name, column, value]) => (await sb.from(name).select('*', { count: 'exact', head: true }).eq(column, value)).count || 0));
-    const waiting = await Promise.all(['items', 'uoms', 'item_requests'].map(async (name) => (await sb.from(name).select('*', { count: 'exact', head: true }).eq('status', 'pending')).count || 0));
-    const itemCount = waiting.reduce((a, b) => a + b, 0);
-    [['expenses', 'Expenses', counts[0]], ['claims', 'Claims', counts[2]], ['items', 'Items', itemCount], ['accounts', 'Accounts', counts[3]]]
+    [['expenses', 'Expenses', counts[0]], ['claims', 'Claims', counts[2]], ['accounts', 'Accounts', counts[3]]]
       .forEach(([key, text, n]) => { tabButtons.get(key).textContent = n ? `${text} (${n})` : text; });
-    const total = counts.reduce((a, b) => a + b, 0) + itemCount;
-    document.querySelectorAll('[data-adm-view="approvals"] span:first-of-type').forEach((label) => {
-      label.parentElement.querySelector('.adm-badge')?.remove();
-      if (total) label.after(el('b', String(total), null, 'adm-badge'));
-    });
+    window.woflUI.badge('approvals', counts[0] + counts[2] + counts[3]);
   }
 
   // ---- Drill-down: touch a category or an entry on Home to see what is behind it.
@@ -360,14 +285,14 @@
   drill.setAttribute('aria-labelledby', 'admDrillTitle');
   const trail = [];
   let skipPop = false;
-  const currentEntries = () => txns.filter((x) => !x.deleted_at && within(x, span(periodSelect.value)));
+  const currentEntries = () => txns.filter((x) => !x.deleted_at && x.txn_date.startsWith(thisMonth()));
   const sortNewest = (items) => [...items].sort((a, b) => b.txn_date.localeCompare(a.txn_date) || String(b.created_at || '').localeCompare(String(a.created_at || '')));
   const sum = (items) => items.reduce((total, x) => total + Number(x.amount), 0);
   // One row per category share of each expense; `full` is the entry it came from.
   const shares = (items) => items.flatMap((x) => window.woflSplit(x).map((s) => ({ ...x, category: s.category, subcategory: s.subcategory, amount: s.amount, vat_amount: s.vat, full: x })));
   const categoryName = (x) => (x.type === 'expense' && window.woflMixed(x) ? 'Mixed' : x.category);
   const label = (x) => x.vendor || categoryName(x) || (x.type === 'received' ? 'Cash received' : x.employee_name ? `Transfer to ${x.employee_name}` : 'Cash transfer');
-  const periodText = () => (periodSelect.value === 'All time' ? 'All time' : `${periodSelect.value} (${span(periodSelect.value).from || 'start'} to ${span(periodSelect.value).to || 'today'})`);
+  const periodText = () => 'This month';
 
   function paintDrill() {
     const view = trail[trail.length - 1];
@@ -508,7 +433,7 @@
     card.classList.toggle('is-negative', balance < 0);
     card.classList.toggle('is-positive', balance >= 0);
 
-    const periodEntries = txns.filter((entry) => !entry.deleted_at && within(entry, span(periodSelect.value)));
+    const periodEntries = currentEntries();
     const categories = new Map();
     shares(periodEntries.filter((entry) => entry.type === 'expense')).forEach((entry) => {
       const category = entry.category || 'Other';
@@ -628,150 +553,6 @@
     });
   }
   const userStatus = el('p', '', users, 'adm-log');
-
-  async function renderVendors(rows) {
-    vendors = rows || [];
-    vendorList.replaceChildren();
-    if (!vendors.length) { vendorList.textContent = 'No vendors registered yet.'; return; }
-    vendors.forEach((vendor) => {
-      const item = el('div', null, vendorList, 'adm-step2');
-      el('strong', vendor.name, item);
-      el('p', [vendor.not_vat ? 'Not VAT registered' : vendor.vendor_trn + (/^\d{15}$/.test(String(vendor.vendor_trn).replace(/\s/g, '')) ? '' : ' (not 15 digits: please correct)'), vendor.active ? 'Active' : 'Archived', vendor.contact_name, vendor.phone, vendor.address].filter(Boolean).join(' · '), item, 'sub');
-      const editButton = el('button', 'Edit vendor', item, 'btn btn-small btn-secondary');
-      editButton.onclick = () => {
-        const editor = el('div', null, item, 'adm-vendor-form');
-        const name = el('input', null, editor); name.value = vendor.name; name.required = true; name.maxLength = 160; name.setAttribute('aria-label', 'Edit vendor name');
-        const trn = el('input', null, editor); trn.value = vendor.vendor_trn || ''; trn.maxLength = 40; trn.setAttribute('aria-label', 'Edit vendor TRN');
-        const editExtra = extraFields(editor, vendor);
-        const save = el('button', 'Save vendor', editor, 'btn btn-primary'); save.type = 'button';
-        const status = el('p', '', editor, 'adm-log');
-        save.onclick = async () => {
-          save.disabled = true;
-          const extra = editExtra.values();
-          if (!name.value.trim() || (!trn.value.trim() && !extra.not_vat)) {
-            status.textContent = 'Enter the vendor name, and a TRN or tick Not VAT registered.';
-            status.classList.add('bad');
-            save.disabled = false;
-            return;
-          }
-          const { error } = await sb.from('vendors').update({ name: name.value.trim(), vendor_trn: extra.not_vat ? null : trn.value.trim(), ...extra }).eq('id', vendor.id);
-          if (error) {
-            status.textContent = `Could not save vendor: ${error.message}`;
-            status.classList.add('bad');
-            save.disabled = false;
-            return;
-          }
-          await load();
-        };
-        editButton.disabled = true;
-      };
-      el('button', vendor.active ? 'Archive vendor' : 'Reactivate vendor', item, 'btn btn-small btn-secondary').onclick = async (event) => {
-        const button = event.currentTarget; button.disabled = true;
-        const { error } = await sb.from('vendors').update({ active: !vendor.active }).eq('id', vendor.id);
-        if (error) {
-          button.disabled = false;
-          vendorStatus.textContent = `Could not update vendor: ${error.message}`;
-          vendorStatus.classList.add('bad');
-          return;
-        }
-        await load();
-      };
-    });
-  }
-
-  async function renderVendorRequests(rows) {
-    vendorRequestList.replaceChildren();
-    if (!rows.length) {
-      vendorRequestList.textContent = 'No vendor requests yet.';
-      return;
-    }
-    rows.forEach((request) => {
-      const item = el('div', null, vendorRequestList, 'adm-step2');
-      const requester = names.get(request.user_id) || request.user_id;
-      el('strong', request.requested_name, item);
-      el('p', `${request.requested_trn} · ${request.status} · requested by ${requester}`, item, 'sub');
-      if (request.status !== 'pending') {
-        const detail = request.status === 'approved'
-          ? `${request.decision_action === 'approve_modified' ? 'Approved with changes' : 'Approved'} as ${request.approved_name || request.requested_name} · TRN ${request.approved_trn || request.requested_trn}`
-          : `Rejected${request.decision_reason ? `: ${request.decision_reason}` : ''}`;
-        el('p', detail, item, 'sub');
-        return;
-      }
-
-      const actions = el('div', null, item, 'adm-actions');
-      const approve = el('button', 'Approve as submitted', actions, 'btn btn-small btn-primary');
-      approve.type = 'button';
-      const edit = el('button', 'Approve with changes', actions, 'btn btn-small btn-secondary');
-      edit.type = 'button';
-      const editForm = el('div', null, item, 'adm-vendor-form hidden');
-      const nameInput = el('input', null, editForm);
-      nameInput.value = request.requested_name;
-      nameInput.required = true;
-      nameInput.maxLength = 160;
-      nameInput.placeholder = 'Approved vendor name';
-      nameInput.setAttribute('aria-label', 'Approved vendor name');
-      const trnInput = el('input', null, editForm);
-      trnInput.value = request.requested_trn;
-      trnInput.required = true;
-      trnInput.maxLength = 40;
-      trnInput.placeholder = 'Approved vendor TRN';
-      trnInput.setAttribute('aria-label', 'Approved vendor TRN');
-      const saveEdit = el('button', 'Save changes and approve', editForm, 'btn btn-small btn-primary');
-      saveEdit.type = 'button';
-      const reasonInput = el('textarea', null, item);
-      reasonInput.placeholder = 'Required reason if rejecting';
-      reasonInput.setAttribute('aria-label', `Rejection reason for ${request.requested_name}`);
-      const reject = el('button', 'Reject request', item, 'btn btn-small btn-danger');
-      reject.type = 'button';
-      const rowStatus = el('p', '', item, 'adm-log');
-
-      async function decide(action, details) {
-        const labels = {
-          approve: `Approve ${request.requested_name} as submitted?`,
-          approve_modified: `Approve ${details.name} with the modified vendor details?`,
-          reject: `Reject ${request.requested_name}?`
-        };
-        if (!await window.confirmAdminAction(labels[action])) return;
-        [approve, edit, saveEdit, reject].forEach((button) => { button.disabled = true; });
-        rowStatus.textContent = 'Saving decision…';
-        try {
-          const { error } = await sb.rpc('decide_vendor_request', {
-            p_request_id: request.id, p_action: action,
-            p_name: details.name || null, p_vendor_trn: details.vendorTrn || null, p_reason: details.reason || null
-          });
-          if (error) throw error;
-          vendorRequestStatus.textContent = 'Vendor request decision saved.';
-          await load();
-        } catch (error) {
-          rowStatus.textContent = `Could not save decision: ${error.message || error}`;
-          rowStatus.classList.add('bad');
-          [approve, edit, saveEdit, reject].forEach((button) => { button.disabled = false; });
-        }
-      }
-
-      approve.addEventListener('click', () => decide('approve', {}));
-      edit.addEventListener('click', () => editForm.classList.toggle('hidden'));
-      saveEdit.addEventListener('click', () => {
-        const name = nameInput.value.trim(), vendorTrn = trnInput.value.trim();
-        if (!name) {
-          rowStatus.textContent = 'Enter the approved vendor name. Leave the TRN empty if not VAT registered.';
-          rowStatus.classList.add('bad');
-          return;
-        }
-        decide('approve_modified', { name, vendorTrn });
-      });
-      reject.addEventListener('click', () => {
-        const reason = reasonInput.value.trim();
-        if (!reason) {
-          rowStatus.textContent = 'Enter a reason before rejecting this vendor request.';
-          rowStatus.classList.add('bad');
-          reasonInput.focus();
-          return;
-        }
-        decide('reject', { reason });
-      });
-    });
-  }
 
   const FIELDS = [['amount', 'Amount', true], ['txn_date', 'Date'], ['notes', 'Notes'], ['category', 'Category'], ['subcategory', 'Subcategory'],
     ['vendor_id', 'Vendor'], ['invoice_number', 'Invoice number'], ['vat_amount', 'VAT', true]];
@@ -1286,198 +1067,6 @@
     });
   }
 
-  async function loadClosures() {
-    closures.textContent = '';
-    const { data, error } = await sb.from('month_closures').select('closed_month,closing_balance,closed_at')
-      .order('closed_month', { ascending: false });
-    if (error) {
-      closures.textContent = `Could not load month closes: ${error.message}`;
-      closures.classList.add('bad');
-      return;
-    }
-    if (!data.length) {
-      closures.textContent = 'No months have been closed yet.';
-      return;
-    }
-    data.forEach((closure) => {
-      const item = el('div', null, closures, 'adm-step2');
-      const closedMonth = closure.closed_month.slice(0, 7);
-      el('strong', `${closedMonth}: AED ${money(closure.closing_balance)}`, item);
-      el('p', `Closed ${new Date(closure.closed_at).toLocaleString()}`, item, 'sub');
-    });
-  }
-
-  closeButton.onclick = async () => {
-    if (!closeMonth.value) {
-      closeStatus.textContent = 'Choose a month to close.';
-      closeStatus.classList.add('bad');
-      return;
-    }
-    const monthStart = `${closeMonth.value}-01`;
-    if (!await window.confirmAdminAction(`Close ${closeMonth.value}? This permanently locks transaction dates through the end of that month.`)) return;
-    closeButton.disabled = true;
-    closeStatus.textContent = 'Closing month…';
-    closeStatus.classList.remove('bad');
-    try {
-      const { data, error } = await sb.rpc('close_month', { p_month: monthStart });
-      if (error) throw error;
-      const closure = Array.isArray(data) ? data[0] : data;
-      if (!closure) throw new Error('The database did not return the month close result.');
-      closeStatus.textContent = `Closed ${closeMonth.value}. Closing balance: AED ${money(closure.closing_balance)}.`;
-      await loadClosures();
-    } catch (error) {
-      closeStatus.textContent = `Could not close the month: ${error.message || error}`;
-      closeStatus.classList.add('bad');
-    } finally { closeButton.disabled = false; }
-  };
-
-  function render() {
-    renderOverview();
-    out.textContent = '';
-    addReports();
-  }
-
-  // Every report: heading row, rows, then a totals row. All download as Excel, PDF or JPEG.
-  let chosen = 'Cash statement';
-  function addReports() {
-    const range = span(periodSelect.value);
-    const all = txns.filter((t) => !t.deleted_at).sort((a, b) => `${a.txn_date}${a.created_at || ''}`.localeCompare(`${b.txn_date}${b.created_at || ''}`));
-    const list = all.filter((t) => within(t, range));
-    const who = (x) => names.get(x.user_id) || 'Staff';
-    const what = (x) => `${x.txn_date} · ${who(x)} · ${x.vendor || categoryName(x) || x.employee_name || x.type}`;
-    const company = (items) => items.filter((x) => !(x.type === 'received' && x.source === 'transfer')
-      && !(x.type === 'transfer' && internalTransfers.has(`${x.user_id}|${x.uid}`)));
-    const inOf = (x) => (x.type === 'received' ? +x.amount : 0);
-    const outOf = (x) => (x.type === 'received' ? 0 : +x.amount);
-    const round = (n) => Math.round(n * 100) / 100;
-    const add = (items, value) => round(items.reduce((sum, x) => sum + value(x), 0));
-    const spent = list.filter((x) => x.type === 'expense');
-    const opening = range.from ? add(company(all.filter((x) => x.txn_date < range.from)), (x) => inOf(x) - outOf(x)) : 0;
-    const groups = (items, key) => {
-      const map = new Map();
-      items.forEach((x) => { const k = key(x); if (!map.has(k)) map.set(k, []); map.get(k).push(x); });
-      return [...map];
-    };
-    // Sum every number column for the totals row.
-    const totals = (head, data) => ['TOTAL', ...head.slice(1).map((_, i) => round(data.reduce((sum, r) => sum + r[i + 1], 0)))];
-    const simple = (head, data) => [head, data, totals(head, data)];
-    const running = (items, key) => {
-      let balance = opening;
-      const data = groups(company(items), key).map(([name, g]) => {
-        const moneyIn = add(g, inOf), moneyOut = add(g, outOf);
-        balance = round(balance + moneyIn - moneyOut);
-        return [name, moneyIn, moneyOut, round(moneyIn - moneyOut), balance];
-      });
-      const moneyIn = add(company(items), inOf), moneyOut = add(company(items), outOf);
-      return [['Details', 'Money in (Dr)', 'Money out (Cr)', 'Difference', 'Balance'],
-        [['Opening balance', '', '', '', opening], ...data], ['TOTAL', moneyIn, moneyOut, round(moneyIn - moneyOut), balance]];
-    };
-    const compare = (nowName, beforeName) => {
-      const a = all.filter((x) => within(x, span(nowName))), b = all.filter((x) => within(x, span(beforeName)));
-      const line = (label, pick) => { const x = pick(a), y = pick(b); return [label, x, y, round(x - y), y ? `${((x - y) / Math.abs(y) * 100).toFixed(1)}%` : '—']; };
-      const cats = [...new Set(shares([...a, ...b].filter((x) => x.type === 'expense')).map((x) => x.category || 'Other'))];
-      return [['Measure', nowName, beforeName, 'Difference', 'Change'], [
-        line('Money in', (items) => add(company(items), inOf)),
-        line('Money out', (items) => add(company(items), outOf)),
-        line('Net (in less out)', (items) => add(company(items), (x) => inOf(x) - outOf(x))),
-        ...cats.map((c) => line(`Expense: ${c}`, (items) => add(shares(items.filter((x) => x.type === 'expense')).filter((x) => x.category === c), (x) => +x.amount)))
-      ], null];
-    };
-    let runningExpense = 0;
-    const reports = {
-      'Cash statement': () => running(list, what),
-      'Expenses': () => {
-        const head = ['Details', 'Net', 'VAT', 'Gross', 'Running total'];
-        const data = spent.map((x) => { runningExpense = round(runningExpense + +x.amount); return [`${what(x)}${x.invoice_number ? ` · Invoice ${x.invoice_number}` : ''}`, round(x.amount - (x.vat_amount || 0)), +(x.vat_amount || 0), +x.amount, runningExpense]; });
-        const foot = totals(head, data); foot[4] = runningExpense;
-        return [head, data, foot];
-      },
-      'Month vs last month': () => compare('This month', 'Last month'),
-      'Year vs last year': () => compare('This year', 'Last year'),
-      'Monthly totals': () => running(list, (x) => x.txn_date.slice(0, 7)),
-      'Daily totals': () => running(list, (x) => x.txn_date),
-      'Staff summary': () => simple(['Person', 'Money in', 'Money out', 'Difference'],
-        groups(list, who).map(([name, g]) => [name, add(g, inOf), add(g, outOf), add(g, (x) => inOf(x) - outOf(x))])),
-      'By category': () => simple(['Category', 'AED'], groups(shares(spent), (x) => [x.category || 'Other', x.subcategory].filter(Boolean).join(' / ')).map(([k, g]) => [k, add(g, (x) => +x.amount)])),
-      'Vendor and VAT': () => simple(['Vendor', 'Gross', 'VAT'], groups(spent, (x) => [x.vendor || 'No vendor', x.vendor_trn && `TRN ${x.vendor_trn}`].filter(Boolean).join(' · ')).map(([k, g]) => [k, add(g, (x) => +x.amount), add(g, (x) => +(x.vat_amount || 0))])),
-      'Transfers': () => simple(['Details', 'AED'], list.filter((x) => x.type === 'transfer').map((x) => [`${x.txn_date} · ${who(x)} to ${x.employee_name || 'employee'}`, +x.amount])),
-      'Missing receipts': () => simple(['Details', 'AED'], spent.filter((x) => !(x.attachments || []).length).map((x) => [what(x), +x.amount]))
-    };
-    const picker = el('div', null, out, 'filter-row');
-    const body = el('div', null, out);
-    const show = () => {
-      [...picker.children].forEach((b) => { b.classList.toggle('chip-active', b.textContent === chosen); b.setAttribute('aria-pressed', b.textContent === chosen); });
-      body.replaceChildren();
-      runningExpense = 0;
-      const [head, data, foot] = reports[chosen]();
-      const comparing = chosen.includes(' vs ');
-      el('p', comparing ? 'Uses its own dates, not the period above. The current period is still running.' : `${periodSelect.value}: ${range.from || 'start'} to ${range.to || 'today'}`, body, 'sub');
-      if (!data.length) el('p', 'Nothing to show for this period.', body, 'adm-empty');
-      else {
-        const t = table(body, head);
-        const show2 = (r) => r.map((v) => (typeof v === 'number' ? money(v) : v));
-        data.forEach((r) => row(t, show2(r)));
-        if (foot) row(t, show2(foot)).classList.add('adm-total');
-        // Tap a person to see their entries and receipts.
-        if (chosen === 'Staff summary') {
-          const detail = el('div', null, body);
-          groups(list, who).forEach(([name, g], i) => {
-            const tr = t.tBodies[0].rows[i];
-            tr.tabIndex = 0;
-            tr.setAttribute('role', 'button');
-            tr.setAttribute('aria-label', `View entries for ${name}`);
-            tr.onclick = () => showStaff(detail, name, Object.assign([...g], { uid: g[0].user_id }));
-            tr.onkeydown = (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); tr.click(); } };
-          });
-        }
-      }
-      el('p', `Download ${chosen}`, body, 'sub');
-      woflExportButtons(body, () => ({
-        title: `${chosen}${comparing ? '' : ` · ${periodSelect.value}`}`,
-        name: `wofl-${chosen.toLowerCase().replace(/ /g, '-')}-${comparing ? 'comparison' : `${range.from || 'start'}-${range.to || 'today'}`}`,
-        head, rows: data, total: foot
-      }), !data.length);
-    };
-    Object.keys(reports).forEach((name) => {
-      const chip = el('button', name, picker, 'chip');
-      chip.type = 'button';
-      chip.onclick = () => { chosen = name; show(); };
-    });
-    show();
-  }
-
-  function showStaff(parent, name, list) {
-    parent.textContent = '';
-    el('h2', `${name}: ${list.length} entries`, parent);
-    const team = staff.filter((e) => e.user_id === list.uid && !e.deleted_at).map((e) => e.role ? `${e.name} (${e.role})` : e.name);
-    el('p', `Team: ${team.join(', ') || 'none'}`, parent);
-    const entries = el('div', null, parent);
-    list.sort((a, b) => b.txn_date.localeCompare(a.txn_date)).forEach((x) => {
-      const cell = el('div', null, entries, 'adm-step2');
-      const heading = el('div', null, cell);
-      heading.style.display = 'flex';
-      heading.style.justifyContent = 'space-between';
-      heading.style.gap = '12px';
-      el('strong', `${x.txn_date} · ${x.type}`, heading);
-      el('strong', `AED ${money(x.amount)}`, heading);
-      el('p', [window.woflSplit(x).length > 1 ? window.woflSplitText(x) : [x.category, x.subcategory].filter(Boolean).join(' / '), x.employee_name, x.vendor && `Vendor: ${x.vendor}`,
-        x.invoice_number && `Invoice: ${x.invoice_number}`, x.vat_amount != null && `VAT: AED ${money(x.vat_amount)}`,
-        x.vendor_trn && `TRN: ${x.vendor_trn}`, x.notes].filter(Boolean).join(' · ') || 'No details', cell);
-      (x.attachments || []).filter((a) => a.path && !a.archived).forEach((a, i) => {
-        const b = el('button', `View receipt ${i + 1}`, cell, 'linkbtn');
-        b.onclick = async () => {
-          const { data, error } = await sb.storage.from('receipts').createSignedUrl(a.path, 300);
-          if (error) {
-            b.textContent = `Could not open receipt: ${error.message}`;
-            return;
-          }
-          location.href = data.signedUrl;
-        };
-      });
-    });
-    parent.scrollIntoView();
-  }
-
   async function load() {
     try {
       const [t, internal, profiles, settings, company, totalsResult, vendorResult, vendorRequestsResult] = await Promise.all([
@@ -1487,7 +1076,7 @@
         sb.from('user_settings').select('user_id,profile'),
         sb.from('company').select('team,categories,policies').eq('id', 1).maybeSingle(),
         sb.rpc('admin_ledger_totals'),
-        sb.from('vendors').select('id,name,vendor_trn,active,not_vat,contact_name,phone,address').order('name'),
+        sb.from('vendors').select('id,name,vendor_trn,active,not_vat,contact_name,phone,address,created_at').order('name'),
         sb.from('vendor_requests').select('*').order('created_at', { ascending: false }).limit(100)
       ]);
       if (profiles.error || settings.error || company.error || totalsResult.error || vendorResult.error || vendorRequestsResult.error) throw (profiles.error || settings.error || company.error || totalsResult.error || vendorResult.error || vendorRequestsResult.error);
@@ -1501,11 +1090,12 @@
       renderPolicyFields(company.data);
       names = new Map((profiles.data || []).map((p) => [p.user_id, p.email]));
       (settings.data || []).forEach((s) => { if (s.profile && s.profile.fullName) names.set(s.user_id, s.profile.fullName); });
-      await renderVendors(vendorResult.data || []);
-      await renderVendorRequests(vendorRequestsResult.data || []);
-      render(); await loadUsers(profiles.data || []); await loadRequests(); await loadClaims(); await loadClosures();
+      vendors = vendorResult.data || [];
+      renderOverview();
+      window.dispatchEvent(new CustomEvent('wofl-admin-data', { detail: { txns, names, vendors, profiles: profiles.data || [], company: company.data || {},
+        vendorRequests: vendorRequestsResult.data || [], internal: internalTransfers } }));
+      await loadUsers(profiles.data || []); await loadRequests(); await loadClaims();
       await loadPublish(profiles.data || []);
-      staff = await all('employees');
     } catch (e) {
       const message = e.message || e;
       document.getElementById('admBalanceValue').textContent = 'Unavailable';
@@ -1514,14 +1104,15 @@
       el('p', `Could not load spending categories: ${message}`, topCategoriesList, 'adm-empty is-error');
       recentEntriesList.replaceChildren();
       el('p', `Could not load recent entries: ${message}`, recentEntriesList, 'adm-empty is-error');
-      out.textContent = `Could not load report data: ${message}`;
+      window.dispatchEvent(new CustomEvent('wofl-admin-error', { detail: message }));
       userList.textContent = `Could not load users: ${message}`;
       reqList.textContent = `Could not load approvals: ${message}`;
-      vendorRequestList.textContent = `Could not load vendor requests: ${message}`;
     }
   }
-  periodSelect.onchange = () => { fromInput.parentElement.hidden = toInput.parentElement.hidden = periodSelect.value !== 'Custom dates'; render(); };
-  fromInput.onchange = toInput.onchange = () => render();
+  // Other screens reuse the entry pop-up and reload after a change.
+  window.woflReload = load;
+  window.woflOpenEntry = (entry) => openDrill(entryView(entry));
+  window.woflOpenList = (title, items) => openDrill({ ...listView(title, items), sub: '' });
   requestFilter.addEventListener('change', loadRequests);
   const start = () => { if (!main.classList.contains('hidden')) load(); };
   new MutationObserver(start).observe(main, { attributes: true, attributeFilter: ['class'] });

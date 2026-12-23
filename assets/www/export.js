@@ -1,5 +1,6 @@
 /* One export for every report: Excel, PDF or JPEG.
-   report = { title, name, head, rows, total?, print?: { head, rows } } — numbers stay numbers. */
+   report = { title, name, head, rows, total?, print?: { head, rows } } — numbers stay numbers.
+   counts = column indexes holding whole numbers. */
 (() => {
   const money = (v) => (typeof v === 'number' ? v.toLocaleString('en', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : String(v ?? ''));
   const bytes = (dataUrl) => Uint8Array.from(atob(dataUrl.split(',')[1]), (c) => c.charCodeAt(0));
@@ -12,7 +13,7 @@
 
   function excel(r) {
     const sheet = XLSX.utils.aoa_to_sheet([r.head, ...r.rows, ...(r.total ? [r.total] : [])]);
-    Object.values(sheet).forEach((cell) => { if (cell && cell.t === 'n') cell.z = '#,##0.00'; });
+    Object.entries(sheet).forEach(([at, cell]) => { if (cell && cell.t === 'n') cell.z = (r.counts || []).includes(XLSX.utils.decode_cell(at).c) ? '0' : '#,##0.00'; });
     sheet['!cols'] = r.head.map((h, i) => ({ wch: Math.min(48, Math.max(12, ...[h, ...r.rows.map((row) => row[i])].map((v) => money(v).length + 2))) }));
     const book = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(book, sheet, 'Report');
@@ -41,7 +42,7 @@
     };
     const draw = (row, bold) => {
       font(bold);
-      const cells = row.map((v, i) => wrap(money(v), weights[i] * unit - 16));
+      const cells = row.map((v, i) => wrap((r.counts || []).includes(i) && !r.print ? String(v ?? '') : money(v), weights[i] * unit - 16));
       const height = Math.max(...cells.map((c) => c.length)) * 27 + 16;
       if (y + height > 1180) return false;
       ctx.fillStyle = '#291C22';
