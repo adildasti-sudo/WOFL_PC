@@ -23,6 +23,12 @@ alter table public.transactions add column if not exists line_items jsonb not nu
 create or replace function public.check_line_items() returns trigger language plpgsql security definer set search_path=public as $
 declare line_count integer;
 begin
+ -- Existing entries may predate itemization. An update that leaves all
+ -- itemization-driving fields unchanged must not block unrelated admin edits.
+ if tg_op='UPDATE' and (new.type,new.category,new.line_items,new.amount,new.vat_amount)
+    is not distinct from (old.type,old.category,old.line_items,old.amount,old.vat_amount) then
+   return new;
+ end if;
  if jsonb_typeof(coalesce(new.line_items, '[]'::jsonb)) is distinct from 'array' then
    raise exception 'Item lines must be an array';
  end if;
@@ -34,7 +40,6 @@ begin
    raise exception 'Kitchen expenses require item lines';
  end if;
  if line_count = 0 then return new; end if;
- if tg_op='UPDATE' and (new.line_items,new.amount,new.vat_amount) is not distinct from (old.line_items,old.amount,old.vat_amount) then return new; end if;
  if exists(select 1 from jsonb_array_elements(new.line_items) l where coalesce((l->>'qty')::numeric,0)<=0 or coalesce((l->>'price')::numeric,-1)<0
    or not exists(select 1 from items i where i.id=(l->>'itemId')::uuid and i.status='approved')) then raise exception 'Item lines need an approved item, quantity and price'; end if;
  if abs((select sum(round((l->>'qty')::numeric*(l->>'price')::numeric,2)) from jsonb_array_elements(new.line_items) l)+coalesce(new.vat_amount,0)-new.amount)>0.01 then
