@@ -1332,6 +1332,6 @@
     queueTxn, queueTxnDelete, queueClaim, queueClaimDelete, queueEmp, queueEmpDelete, queueSettings, afterRestore, pendingCount, pendingDetails, retryPending, legacyInfo, dismissMigration,
     imageUrl, hydrate, exportDataUrl, companyTotals, incomingTransfers, decideCashTransfer,
     requestVendor,
-    _test: { processTxn, pullAll, forEachPage, putOutbox, compressImageBlob, dataUrlToBlob, blobToDataUrl, txnRow, localTxnFromRow, supportsWebp, uploadAttachment, processClaim, requestVendor, pullVendorRequests }
+    _test: { processTxn, pullAll, forEachPage, overlapCursor, putOutbox, compressImageBlob, dataUrlToBlob, blobToDataUrl, txnRow, localTxnFromRow, supportsWebp, uploadAttachment, processClaim, requestVendor, pullVendorRequests }
   };
 }());
