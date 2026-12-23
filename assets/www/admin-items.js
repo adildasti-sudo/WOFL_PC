@@ -7,13 +7,13 @@ async function load(){ const [u,i]=await Promise.all(['uoms','items'].map(t=>sb.
  if(u.error||i.error){box.textContent='Items unavailable: run supabase/items.sql';return;}
  const uom=id=>(u.data.find(x=>x.id===id)||{}).name;
  const btn=(t,id)=>`<button class="btn btn-primary btn-small" data-t="${t}" data-id="${id}" data-s="approved">Approve</button> <button class="btn btn-secondary btn-small" data-t="${t}" data-id="${id}" data-s="rejected">Reject</button>`;
- const num=(f,v)=>`<div class="field field-inline"><input data-f="${f}" aria-label="${f.replace('_',' ')}" type="number" step="any" value="${v}"></div>`;
  const conv=x=>`<div class="item-decide field field-inline"><select data-f="base_id" aria-label="Base unit"><option value="">Base unit</option>${u.data.filter(b=>b.status==='approved'&&!b.base_id&&b.id!==x.id).map(b=>`<option value="${b.id}"${b.id===x.base_id?' selected':''}>${esc(b.name)}</option>`).join('')}</select><input data-f="factor" aria-label="Base units in 1" type="number" step="any" min="0" value="${+(x.factor||1)}"></div>`;
+ const num=(f,v)=>`<div class="field field-inline"><input data-f="${f}" aria-label="${f.replace('_',' ')}" type="number" step="any" value="${v}"></div>`;
  const units=u.data.filter(x=>x.status==='approved').map(x=>`<tr><td>${esc(x.name)}</td><td>${conv(x)}</td><td><button class="btn btn-secondary btn-small" data-t="uoms" data-id="${x.id}" data-s="approved">Save</button></td></tr>`);
  const co=await sb.from('company').select('categories').eq('id',1).maybeSingle();
  const cats=(co.data&&co.data.categories)||[];
  const catSel=x=>`<div class="field field-inline"><select data-f="cat" aria-label="Category"><option value="">Choose category</option>${cats.map(c=>`<optgroup label="${esc(c.name)}">${(c.subcategories||[]).map(s=>`<option value="${esc(c.name+'|||'+s)}"${x.category===c.name&&x.subcategory===s?' selected':''}>${esc(c.name+' › '+s)}</option>`).join('')}</optgroup>`).join('')}</select></div>`;
- const all=i.data.filter(x=>x.status==='approved').sort((a,b)=>a.name.localeCompare(b.name)).map(x=>`<tr><td>${esc(x.name)}</td><td>${catSel(x)}</td><td><input type="checkbox" data-f="active" aria-label="Active"${x.active===false?'':' checked'}></td><td><button class="btn btn-secondary btn-small" data-t="items" data-id="${x.id}" data-s="approved">Save</button></td></tr>`);
+ const all=i.data.filter(x=>x.status==='approved').sort((a,b)=>a.name.localeCompare(b.name)).map(x=>`<tr><td><div class="field field-inline"><input data-f="name" aria-label="Name" value="${esc(x.name)}"></div>${num('price',x.price)}</td><td>${catSel(x)}</td><td><input type="checkbox" data-f="active" aria-label="Active"${x.active===false?'':' checked'}></td><td><button class="btn btn-secondary btn-small" data-t="items" data-id="${x.id}" data-s="approved">Save</button></td></tr>`);
  const rows=u.data.filter(x=>x.status==='pending').map(x=>`<tr><td>UOM</td><td>${esc(x.name)}</td><td>${conv(x)}</td><td></td><td></td><td><div class="item-decide">${btn('uoms',x.id)}</div></td></tr>`)
  .concat(i.data.filter(x=>x.status==='pending').map(x=>`<tr><td>Item</td><td>${esc(x.name)}</td><td>${esc(uom(x.uom_id))}${catSel(x)}</td><td>${num('pack_size',x.pack_size)}</td><td>${num('price',x.price)}</td><td><div class="item-decide">${btn('items',x.id)}</div></td></tr>`));
  const table=(heads,body)=>`<div class="adm-table-wrap"><table class="adm-table"><thead><tr>${heads.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table></div>`;
@@ -27,7 +27,8 @@ async function xl(){ const out=[]; for(let from=0;;from+=1000){ const {data,erro
  const wb=XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(out),'Item Lines'); XLSX.writeFile(wb,'item-lines.xlsx'); }
 box.addEventListener('click',async e=>{ const b=e.target.closest('button'); if(!b)return;
  if('x' in b.dataset)return xl();
- if(b.dataset.t){ const patch={status:b.dataset.s}; b.closest('tr').querySelectorAll('[data-f]').forEach(f=>{ const k=f.dataset.f; if(k==='cat'){const [c,s]=f.value.split('|||');patch.category=c||null;patch.subcategory=s||null;} else patch[k]=k==='active'?f.checked:k==='base_id'?f.value||null:+f.value; });
+ if(b.dataset.t){ const patch={status:b.dataset.s}; b.closest('tr').querySelectorAll('[data-f]').forEach(f=>{ const k=f.dataset.f; if(k==='cat'){const [c,s]=f.value.split('|||');patch.category=c||null;patch.subcategory=s||null;} else patch[k]=k==='active'?f.checked:k==='base_id'?f.value||null:k==='name'?f.value.trim():+f.value; });
+  if(b.dataset.s==='rejected'){patch.reason=prompt('Reason for rejecting');if(!patch.reason)return;}
   const {error}=await sb.from(b.dataset.t).update(patch).eq('id',b.dataset.id); if(error)alert(error.message); }
  load(); });
 sb.auth.onAuthStateChange(()=>setTimeout(load,0));
