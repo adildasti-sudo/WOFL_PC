@@ -313,7 +313,7 @@
   async function all(table) {
     const rows = [];
     for (let i = 0; ; i += 1000) {
-      const { data, error } = await sb.from(table).select('*').order('user_id').range(i, i + 999).order(table === 'transactions' ? 'uid' : 'user_id');
+      const { data, error } = await sb.from(table).select('*').order('user_id').order('uid').range(i, i + 999);
       if (error) throw error;
       rows.push(...data);
       if (data.length < 1000) return rows;
@@ -1175,7 +1175,7 @@
     const claims = [];
     for (let from = 0; ; from += 1000) {
       const { data, error } = await sb.from('reimbursement_claims').select('*')
-        .order('created_at', { ascending: false }).range(from, from + 999);
+        .order('created_at', { ascending: false }).order('id', { ascending: false }).range(from, from + 999);
       if (error) {
         claimList.textContent = `Could not load reimbursement claims: ${error.message}`;
         claimList.classList.add('bad');

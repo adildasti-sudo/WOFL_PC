@@ -350,6 +350,18 @@ Run these files in **SQL Editor**, one at a time and in this order:
 7. `supabase/audit_vendor_requests.sql`
 8. `supabase/team_registered.sql`
 9. `supabase/audit_fixes.sql`
+10. `supabase/items.sql`
+11. `supabase/history.sql`
+12. `supabase/controls.sql`
+13. `supabase/phase3.sql`
+14. `supabase/phase3b.sql`
+15. `supabase/phase3c.sql`
+16. `supabase/phase4.sql`
+17. `supabase/phase5.sql`
+18. `supabase/phase6.sql`
+19. `supabase/phase7.sql`
+
+If you rerun an older file, rerun every file after it too. Older files put back older triggers and functions.
 
 Then create your first account through the app. In Supabase SQL Editor, replace the example email below with the email you used and run:
 
@@ -365,6 +377,10 @@ Confirm the returned row shows `approved = true` and `is_admin = true`, then sig
 ## Phase 6 migration (run before releasing this version)
 
 Back up first, then run `supabase/phase6.sql` in the **SQL Editor**, after `phase5.sql`. It is safe to run again and changes no existing entries. It makes monthly limits follow item lines, requires a reason when an admin corrects an entry, and lets staff submit a typed missing item for approval. Pushing to `main` publishes the app, so run the SQL first.
+
+## Phase 7 migration (run before releasing this version)
+
+For an existing project: back up, run `supabase/phase7.sql` in the **SQL Editor** after `phase6.sql`, then publish the app. It changes no existing entries. It lets receipts be archived after spending rules change, keeps archived receipts marked, and requires item lines on staff kitchen expenses.
 
 ## What this migration changes
 

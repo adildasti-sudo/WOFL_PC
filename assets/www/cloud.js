@@ -28,6 +28,13 @@
   const PDF_FALLBACK_MAX_BYTES = 480 * 1024; // bucket limit is 512 KB
   const PDF_MAX_PAGES = 6;
   const PAGE_SIZE = 500;
+  // A row can be committed just after a sync has read past its timestamp, so each
+  // sync starts a little before the last row it saw.
+  const SYNC_OVERLAP_MS = 5000;
+  const since = (cursor) => {
+    const ms = Date.parse(cursor);
+    return Number.isFinite(ms) ? new Date(ms - SYNC_OVERLAP_MS).toISOString() : cursor;
+  };
 
   let sb = null;
   let host = null;
@@ -922,9 +929,10 @@
     }
 
     // employees
+    let employeesFrom = since(cursors.employees);
     for (;;) {
       let q = client().from('employees').select('*').eq('user_id', userId).order('updated_at', { ascending: true }).limit(PAGE_SIZE);
-      if (cursors.employees) q = q.gte('updated_at', cursors.employees);
+      if (employeesFrom) q = q.gte('updated_at', employeesFrom);
       const { data, error } = await q;
       if (error) throw error;
       for (const r of data) {
@@ -935,7 +943,7 @@
             company: local && local.company, companyUid: local && local.companyUid, registered: local && local.registered })); }
           touched = true;
         }
-        cursors.employees = r.updated_at;
+        cursors.employees = employeesFrom = r.updated_at;
       }
       if (data.length < PAGE_SIZE) break;
     }
@@ -943,9 +951,10 @@
     // transactions
     const people = await host.dbGetAll('employees');
     const empByUid = new Map([...people.filter((e) => e.companyUid).map((e) => [e.companyUid, e.id]), ...people.map((e) => [e.uid, e.id])]);
+    let transactionsFrom = since(cursors.transactions);
     for (;;) {
       let q = client().from('transactions').select('*').eq('user_id', userId).order('updated_at', { ascending: true }).limit(PAGE_SIZE);
-      if (cursors.transactions) q = q.gte('updated_at', cursors.transactions);
+      if (transactionsFrom) q = q.gte('updated_at', transactionsFrom);
       const { data, error } = await q;
       if (error) throw error;
       for (const r of data) {
@@ -955,7 +964,7 @@
           else await host.dbPut('transactions', localTxnFromRow(r, local, empByUid));
           touched = true;
         }
-        cursors.transactions = r.updated_at;
+        cursors.transactions = transactionsFrom = r.updated_at;
       }
       if (data.length < PAGE_SIZE) break;
     }
