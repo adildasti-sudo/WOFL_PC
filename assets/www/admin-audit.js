@@ -3,7 +3,7 @@
 const sb=window.woflClient, main=document.getElementById('admView-reports'); if(!sb||!main)return;
 const box=document.createElement('section'); box.id='auditBox'; box.className='adm-audit'; box.hidden=true; main.append(box);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
-const TYPES={vendors:'Vendor',vendor_requests:'Vendor request',items:'Item',uoms:'Unit',item_requests:'Item request',company:'Company settings',profiles:'User account',user_categories:'User categories',wofl_rules:'Rules'};
+const TYPES={company_payments:'Company payment',vendors:'Vendor',vendor_requests:'Vendor request',items:'Item',uoms:'Unit',item_requests:'Item request',company:'Company settings',profiles:'User account',user_categories:'User categories',wofl_rules:'Rules'};
 const SKIP=['id','updated_at','last_synced_at','created_at','created_by','decided_at','decided_by'];
 const HEAD=['Date and time','Changed by','Record type','Record','Action','Field','Old value','New value'];
 const day=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;

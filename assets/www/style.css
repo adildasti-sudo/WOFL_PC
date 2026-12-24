@@ -1161,3 +1161,36 @@ button.topbar-brand { appearance: none; border: 0; background: none; padding: 0;
 .txn-actions .btn-danger { flex: none; }
 .txn-actions .btn-primary { flex: 1; }
 @media (max-width: 380px) { #modalTransaction { padding-bottom: 0; } .txn-actions { margin: 0 -16px; padding-left: 16px; padding-right: 16px; } .invoice-pair { grid-template-columns: 1fr; gap: 0; } }
+
+/* Company payments */
+#admView-people > #coPay { grid-column: 1 / -1; }
+.pay-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 12px; }
+#coPay .pay-head p.sub { margin: 0; }
+#coPay .adm-log:empty { display: none; }
+.pay-list { list-style: none; margin: 14px 0 0; padding: 0; }
+.pay-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 13px 0; border-top: 1px solid var(--border); }
+.pay-who { flex: 1 1 160px; min-width: 0; display: grid; gap: 2px; font-size: 14px; }
+.pay-who strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pay-who span { color: var(--espresso-soft); font-size: 12.5px; overflow-wrap: anywhere; }
+.pay-sum { display: grid; justify-items: end; gap: 4px; font-size: 14px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pay-do { width: 52px; text-align: right; }
+.pay-list .is-off strong { color: var(--espresso-soft); }
+.pay-list .is-off .pay-sum strong { text-decoration: line-through; }
+.pay-cancel { flex: 1 1 100%; display: flex; flex-wrap: wrap; gap: 8px; }
+.pay-cancel input, .pay-dialog .field input, .pay-dialog .field select { width: 100%; min-height: 46px; padding: 9px 12px; border: 1px solid var(--border); border-radius: 13px; background: var(--card); color: var(--espresso); font: inherit; }
+.pay-cancel input { flex: 1 1 200px; width: auto; }
+.pay-dialog { width: min(520px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow: auto; margin: auto; padding: 22px; border: 1px solid var(--border); border-radius: 22px; background: var(--card); color: var(--espresso); }
+.pay-dialog::backdrop { background: rgba(20, 12, 16, .55); }
+.pay-dialog h2 { font-size: 19px; margin: 0 0 6px; }
+.pay-dialog p.sub { font-size: 13px; line-height: 1.5; color: var(--espresso-soft); margin: 0 0 16px; }
+.pay-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
+.pay-wide { grid-column: 1 / -1; }
+.pay-error { color: var(--danger); font-size: 13px; min-height: 18px; margin: 0 0 8px; }
+.pay-actions { display: flex; gap: 10px; margin-top: 4px; }
+.pay-actions .btn { flex: 1; }
+.pay-actions .btn[type="submit"] { flex: 2; white-space: nowrap; }
+.pay-bar { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 12px; padding: 12px 16px; border: 1px solid var(--brand); border-radius: 14px; background: var(--brand-soft); color: var(--espresso); font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
+.pay-bar[hidden] { display: none; }
+.pay-bar b { color: var(--brand-strong); }
+@media (prefers-color-scheme: dark) { .pay-bar { background: var(--card); } }
+@media (max-width: 480px) { .pay-grid { grid-template-columns: minmax(0, 1fr); } #coPay .pay-who { flex-basis: 100%; } #coPay .pay-sum { display: flex; align-items: center; gap: 8px; } .pay-do { margin-left: auto; } #coPay .pay-head .btn { width: 100%; } }
