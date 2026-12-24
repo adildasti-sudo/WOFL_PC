@@ -355,18 +355,28 @@
     });
     if (items.length > 200) el('p', `Showing the newest 200 of ${items.length}. Download the list for all of them.`, parent, 'sub');
   }
-  function downloads(parent, title, items) {
+  function downloads(parent, title, items, period) {
     woflExportButtons(parent, () => {
       const rows = sortNewest(items).map((x) => [x.txn_date, names.get(x.user_id) || 'Staff', label(x), x.invoice_number || '', x.type, +(x.amount - (x.vat_amount || 0)).toFixed(2), +(x.vat_amount || 0), +x.amount]);
       const total = (i) => Math.round(rows.reduce((t, r) => t + r[i], 0) * 100) / 100;
-      return { title, name: `wofl-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`, head: ['Date', 'Person', 'Details', 'Invoice', 'Type', 'Net', 'VAT', 'Gross'], rows, total: ['TOTAL', '', '', '', '', total(5), total(6), total(7)] };
+      return { title: [title, period].filter(Boolean).join(' · '), name: `wofl-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`, head: ['Date', 'Person', 'Details', 'Invoice', 'Type', 'Net', 'VAT', 'Gross'], rows, total: ['TOTAL', '', '', '', '', total(5), total(6), total(7)] };
     }, !items.length);
   }
-  function listView(title, items) {
-    return { title, sub: periodText(), render(body) {
-      tile(el('div', null, body, 'adm-drill-tiles'), 'Total', `AED ${money(sum(items))}`);
+  function listView(title, items, period = periodText(), action) {
+    return { title, sub: period, render(body) {
+      const tiles = el('div', null, body, 'adm-drill-tiles');
+      const moneyIn = items.filter((x) => x.type === 'received'), moneyOut = items.filter((x) => x.type !== 'received');
+      // Money in and out are never added together.
+      if (moneyIn.length && moneyOut.length) { tile(tiles, 'Money in', `AED ${money(sum(moneyIn))}`); tile(tiles, 'Money out', `AED ${money(sum(moneyOut))}`); }
+      else tile(tiles, 'Total', `AED ${money(sum(items))}`);
+      tile(tiles, 'Transactions', String(items.length));
+      if (action) {
+        const go = el('button', action.label, body, 'btn btn-secondary btn-small');
+        go.type = 'button';
+        go.onclick = () => { drill.close(); action.run(); };
+      }
       entryRows(body, items);
-      downloads(body, title, items);
+      downloads(body, title, items, period);
     } };
   }
   function categoryView(category, subcategory) {
@@ -385,7 +395,7 @@
         el('h3', 'Entries', body);
       }
       entryRows(body, items);
-      downloads(body, `${category}${subcategory === undefined ? '' : ` ${subcategory}`} expenses`, items);
+      downloads(body, `${category}${subcategory === undefined ? '' : ` ${subcategory}`} expenses`, items, periodText());
     } };
   }
   function categoriesView() {
@@ -397,6 +407,28 @@
       [...totals].sort((a, b) => b[1] - a[1]).forEach(([name, amount]) => bar(body, name, amount, amount / sum(items), () => openDrill(categoryView(name))));
     } };
   }
+  function receipts(body, files) {
+    el('h3', 'Receipts', body);
+    if (!files.length) el('p', 'No receipt attached.', body, 'adm-empty');
+    files.forEach((file, i) => {
+      if (!file.path || file.archived) { el('p', `Receipt ${i + 1} has been archived.`, body, 'sub'); return; }
+      const button = el('button', `View receipt ${i + 1}`, body, 'btn btn-secondary btn-block');
+      button.type = 'button';
+      button.onclick = async () => {
+        const { data, error } = await sb.storage.from('receipts').createSignedUrl(file.path, 300);
+        if (error) { button.textContent = `Could not open receipt: ${error.message}`; return; }
+        location.href = data.signedUrl;
+      };
+    });
+  }
+  // A record that is not itself a transaction, such as a claim or a request.
+  function factsView(title, pairs, files) {
+    return { title, sub: '', render(body) {
+      const list = el('dl', null, body, 'adm-drill-facts');
+      pairs.filter(([, v]) => v !== '' && v != null).forEach(([name, value]) => { el('dt', name, list); el('dd', String(value), list); });
+      if (files) receipts(body, files);
+    } };
+  }
   function entryView(x) {
     return { title: label(x), sub: `${x.type || 'expense'} · ${x.txn_date}`, render(body) {
       const rows = [['Amount', `AED ${money(x.amount)}`], ['Type', x.type], ['Date', x.txn_date], ['Person', names.get(x.user_id) || 'Staff'],
@@ -405,19 +437,16 @@
         ['Notes', x.notes], ['Recorded by', x.recorded_by], ['Saved', x.created_at && x.created_at.slice(0, 16).replace('T', ' ')]].filter(([, v]) => v);
       const list = el('dl', null, body, 'adm-drill-facts');
       rows.forEach(([name, value]) => { el('dt', name, list); el('dd', String(value), list); });
-      const files = x.attachments || [];
-      el('h3', 'Receipts', body);
-      if (!files.length) el('p', 'No receipt attached.', body, 'adm-empty');
-      files.forEach((file, i) => {
-        if (!file.path || file.archived) { el('p', `Receipt ${i + 1} has been archived.`, body, 'sub'); return; }
-        const button = el('button', `View receipt ${i + 1}`, body, 'btn btn-secondary btn-block');
-        button.type = 'button';
-        button.onclick = async () => {
-          const { data, error } = await sb.storage.from('receipts').createSignedUrl(file.path, 300);
-          if (error) { button.textContent = `Could not open receipt: ${error.message}`; return; }
-          location.href = data.signedUrl;
-        };
-      });
+      const lines = x.line_items || [];
+      if (lines.length) {
+        el('h3', 'Items', body);
+        const items = el('dl', null, body, 'adm-drill-facts');
+        lines.forEach((l) => {
+          el('dt', `${l.name || 'Item'}${l.qty ? ` × ${l.qty}` : ''}`, items);
+          el('dd', `AED ${money(l.total ?? l.qty * l.price)}`, items);
+        });
+      }
+      receipts(body, x.attachments || []);
     } };
   }
 
@@ -1114,7 +1143,8 @@
   // Other screens reuse the entry pop-up and reload after a change.
   window.woflReload = load;
   window.woflOpenEntry = (entry) => openDrill(entryView(entry));
-  window.woflOpenList = (title, items) => openDrill({ ...listView(title, items), sub: '' });
+  window.woflOpenList = (title, items, period = '', action) => openDrill(listView(title, items, period, action));
+  window.woflOpenFacts = (title, pairs, files) => openDrill(factsView(title, pairs, files));
   requestFilter.addEventListener('change', loadRequests);
   const start = () => { if (!main.classList.contains('hidden')) load(); };
   new MutationObserver(start).observe(main, { attributes: true, attributeFilter: ['class'] });

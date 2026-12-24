@@ -120,7 +120,8 @@
     const actions = el('div', null, root, 'adm-toolbar');
     button(actions, 'Download item lines (Excel)', () => {
       const rows = lines().map((l) => ({ Date: l.t.txn_date, Vendor: l.t.vendor, Invoice: l.t.invoice_number, Category: l.category || l.t.category, Subcategory: l.subcategory || l.t.subcategory, Item: l.name, UOM: l.uom, Packing: l.packSize, Qty: l.qty, 'Price excl. VAT': l.price, Total: l.total, 'Recorded by': l.t.recorded_by }));
-      const book = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(rows), 'Item Lines'); XLSX.writeFile(book, 'item-lines.xlsx');
+      const head = ['Date', 'Vendor', 'Invoice', 'Category', 'Subcategory', 'Item', 'UOM', 'Packing', 'Qty', 'Price excl. VAT', 'Total', 'Recorded by'];
+      window.woflExcel({ title: 'Item lines', name: 'wofl-item-lines', head, rows: rows.map((row) => head.map((h) => row[h] ?? '')) }).catch((error) => alert(`Could not create the file: ${error.message || error}`));
     });
     el('p', 'Item list', actions, 'adm-muted');
     window.woflExportButtons(actions, () => ({ title: 'Item list', name: 'wofl-items', head: ['Item', 'Type', 'Pack', 'Category', 'Subcategory', 'Price', 'Status'],

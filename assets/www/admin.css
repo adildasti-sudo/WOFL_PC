@@ -92,3 +92,13 @@
 /* Download buttons under lists match the compact ones in report headers. */
 .adm-page .export-row, .adm-audit .export-row { display: flex; justify-content: flex-end; }
 .adm-page .export-row .btn, .adm-audit .export-row .btn { flex: 0 0 auto; width: auto; }
+
+/* Report drill-down: anything that opens a list looks and behaves like it can be pressed. */
+button.adm-tile, button.adm-bar { font: inherit; color: inherit; text-align: left; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+button.adm-tile { position: relative; padding-right: 28px; }
+button.adm-tile::after { content: "›"; position: absolute; top: 8px; right: 12px; font-size: 18px; color: var(--espresso-soft); }
+button.adm-tile:hover, button.adm-tile:focus-visible { border-color: var(--brand); outline: none; }
+button.adm-bar { width: 100%; min-height: 32px; margin: 0; padding: 2px 6px; border: 0; border-radius: 8px; background: none; }
+button.adm-bar:hover, button.adm-bar:focus-visible { background: var(--brand-soft); outline: none; }
+.adm-cell-link { padding: 4px 0; min-height: 28px; border: 0; background: none; color: var(--brand-strong); font: inherit; font-weight: 700; text-align: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.adm-drill > div > .btn-small { margin-bottom: 8px; }

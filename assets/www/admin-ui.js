@@ -22,27 +22,34 @@
   };
 
   // Numbers are shown with 2 decimals and aligned right; columns in `counts` are whole numbers.
-  function table(parent, { head, rows, total, counts = [], onRow, limit = 200, empty = 'Nothing to show for this period.' }) {
+  function table(parent, { head, rows, total, counts = [], onRow, cells = {}, limit = 200, empty = 'Nothing to show for this period.' }) {
     if (!rows.length) { el('p', empty, parent, 'adm-empty'); return; }
     const numeric = head.map((_, i) => rows.some((r) => typeof r[i] === 'number'));
     const t = el('table', null, el('div', null, parent, 'adm-table-wrap'), 'adm-table adm-grid-table');
     const tr = el('tr', null, el('thead', null, t));
     head.forEach((h, i) => el('th', h, tr, numeric[i] ? 'num' : ''));
     const body = el('tbody', null, t);
-    const draw = (values, cls) => {
+    const draw = (values, cls, index = -1) => {
       const r = el('tr', null, body, cls);
       values.forEach((v, i) => {
         const cell = el('td', typeof v === 'number' ? (counts.includes(i) ? String(v) : money(v)) : v, r, numeric[i] ? 'num' : '');
         cell.dataset.label = head[i];
+        // A cell with its own list, such as a category name or a money column.
+        const open = index >= 0 && cells[i] && v !== '' && v !== 0 && cells[i](index);
+        if (open) {
+          const b = button(cell, cell.firstChild.textContent, (e) => { e.stopPropagation(); open(); }, 'adm-cell-link');
+          b.setAttribute('aria-label', `${head[i]}: ${b.textContent}. Show transactions`);
+          cell.firstChild.remove();
+        }
       });
       return r;
     };
     rows.slice(0, limit).forEach((values, i) => {
-      const r = draw(values);
+      const r = draw(values, undefined, i);
       if (!onRow) return;
       r.tabIndex = 0; r.setAttribute('role', 'button');
       r.onclick = () => onRow(i);
-      r.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onRow(i); } };
+      r.onkeydown = (e) => { if (e.target !== r) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onRow(i); } };
     });
     if (total) draw(total, 'adm-total');
     if (rows.length > limit) el('p', `Showing ${limit} of ${rows.length} rows. Downloads include all of them.`, parent, 'adm-muted');
@@ -50,8 +57,9 @@
 
   function tiles(parent, list) {
     const box = el('div', null, parent, 'adm-tiles');
-    list.forEach(([name, value, tone]) => {
-      const t = el('div', null, box, `adm-tile${tone ? ` is-${tone}` : ''}`);
+    list.forEach(([name, value, tone, onclick]) => {
+      const t = el(onclick ? 'button' : 'div', null, box, `adm-tile${tone ? ` is-${tone}` : ''}`);
+      if (onclick) { t.type = 'button'; t.onclick = onclick; }
       el('span', name, t);
       el('strong', typeof value === 'number' ? money(value) : value, t);
     });
@@ -62,8 +70,9 @@
     const top = Math.max(0, ...list.map(([, v]) => v));
     if (!(top > 0)) return;
     const box = el('div', null, parent, 'adm-bars');
-    list.forEach(([name, value]) => {
-      const row = el('div', null, box, 'adm-bar');
+    list.forEach(([name, value, onclick]) => {
+      const row = el(onclick ? 'button' : 'div', null, box, 'adm-bar');
+      if (onclick) { row.type = 'button'; row.onclick = onclick; }
       el('span', name, row);
       el('i', null, el('div', null, row)).style.width = `${Math.max(1, value / top * 100)}%`;
       el('b', money(value), row);

@@ -38,7 +38,7 @@ function draw(){
  const q=val('q').trim().toLowerCase(), action=val('action');
  shown=all.filter(r=>(!action||r[4]===action)&&(action==='Starting record'||r[4]!=='Starting record')&&(!q||r.join(' ').toLowerCase().includes(q)));
  $('[data-status]').textContent=(shown.length?`${shown.length} changed field(s).`:'No changes match.')+(shown.length>200?' The first 200 are on screen; downloads include all.':'')+(capped?' Only the newest 5,000 records were loaded. Narrow the dates to see older ones.':'');
- $('[data-out]').innerHTML=shown.length?`<table class="adm-table adm-grid-table"><thead><tr>${HEAD.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${shown.slice(0,200).map(r=>`<tr>${r.map((c,n)=>`<td data-label="${HEAD[n]}">${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>`:'';
+ $('[data-out]').innerHTML=shown.length?`<table class="adm-table adm-grid-table"><thead><tr>${HEAD.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${shown.slice(0,200).map((r,n)=>`<tr tabindex="0" role="button" data-row="${n}">${r.map((c,n)=>`<td data-label="${HEAD[n]}">${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>`:'';
 }
 async function load(){
  const mine=++turn, status=$('[data-status]'); status.textContent='Loading…';
@@ -60,6 +60,9 @@ async function load(){
 }
 if(window.woflExportButtons)window.woflExportButtons($('[data-export]'),()=>{ if(!shown.length)throw new Error('Nothing to download');
  return {title:`Audit trail ${val('from')} to ${val('to')}`,name:`audit-trail-${val('from')}-to-${val('to')}`,head:HEAD,rows:shown}; });
+const openRow=e=>{ const tr=e.target.closest('tr[data-row]'); if(!tr||!window.woflOpenFacts)return false; const r=shown[+tr.dataset.row]; window.woflOpenFacts(`${r[2]} · ${r[3]}`,HEAD.map((h,i)=>[h,r[i]])); return true; };
+box.addEventListener('click',openRow);
+box.addEventListener('keydown',e=>{ if((e.key==='Enter'||e.key===' ')&&openRow(e))e.preventDefault(); });
 box.addEventListener('input',e=>{ if(e.target.dataset.f==='q')draw(); });
 box.addEventListener('change',e=>{ const k=e.target.dataset.f; if(k==='action')draw(); else if(k&&k!=='q')load(); });
 $('[data-go]').onclick=load;
