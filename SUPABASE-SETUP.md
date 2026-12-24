@@ -362,6 +362,7 @@ Run these files in **SQL Editor**, one at a time and in this order:
 19. `supabase/phase7.sql`
 20. `supabase/phase8.sql`
 21. `supabase/all_users_team.sql` (every approved account joins the team; run it again if you rerun `team_registered.sql` or `audit_followup.sql`)
+22. `supabase/phase9.sql` (company payments; run before publishing the matching app)
 
 If you rerun an older file, rerun every file after it too. Older files put back older triggers and functions.
 
