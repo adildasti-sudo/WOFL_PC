@@ -376,6 +376,7 @@ function typeLabel(type) {
 }
 
 function sourceLabel(t) {
+  if (t.source === 'company') return 'Company';
   return t.source === 'employee' ? `WOFL Employee \u2014 ${t.sourceEmployeeName || 'Unknown'}` : 'WOFL Bank Account';
 }
 
@@ -616,6 +617,7 @@ async function handleReceiptInput(e) {
 
 function entryTitle(t) {
   if (t.type === 'received') {
+    if (t.source === 'company') return 'Payment from company';
     if (t.source === 'transfer') return `Transfer received from ${t.sourceEmployeeName || 'team member'}`;
     return t.source === 'employee' ? `Cash received from ${t.sourceEmployeeName || 'employee'}` : 'Cash received';
   }
@@ -2418,6 +2420,7 @@ function openTransactionModal(id) {
 
   if (id) {
     const t = state.transactions.find((x) => x.id === id);
+    if (t.source === 'company') { showToast('Company payments can only be changed by the administrator'); return; }
     document.getElementById('txnModalTitle').textContent = 'Edit entry';
     document.getElementById('btnDeleteTxn').classList.remove('hidden');
     document.getElementById('txnAmount').value = t.amount;
