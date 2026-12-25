@@ -403,3 +403,7 @@ This migration does not create float limits, top-up requests, cash counts, or sp
 ## Phase 8
 
 Back up, run `supabase/phase8.sql` in the **SQL Editor** after `phase7.sql`, then publish the app. It changes no existing entries. Pending and returned expenses now count in the float limit and the company balance, and staff cannot use an inactive category.
+
+## Payslips
+
+Run `supabase/phase10.sql` once, after `phase9.sql`, before releasing the app with Admin > Payslips.

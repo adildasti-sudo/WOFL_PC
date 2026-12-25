@@ -10,7 +10,7 @@ export PGHOST=${PGHOST:-/tmp/pg} PGPORT=${PGPORT:-5544} PGUSER=${PGUSER:-postgre
 db=wofl_test_$$
 P="psql -X -q -v ON_ERROR_STOP=1"
 files=(schema approvals company security_hardening audit_followup audit_workflow audit_vendor_requests team_registered)
-[ "${1:-}" = "--no-fixes" ] || files+=(audit_fixes items history controls phase3 phase3b phase3c phase4 phase5 phase6 phase7 phase8 phase9)
+[ "${1:-}" = "--no-fixes" ] || files+=(audit_fixes items history controls phase3 phase3b phase3c phase4 phase5 phase6 phase7 phase8 phase9 phase10)
 $P -d postgres -c "create database $db" || exit 2
 trap '$P -d postgres -c "drop database if exists $db" >/dev/null 2>&1' EXIT
 $P -d "$db" -f "$here/supabase_stub.sql" >/dev/null 2>&1 || { echo "stub failed"; exit 2; }
@@ -33,7 +33,7 @@ if [ "${1:-}" != "--no-fixes" ]; then
   $P -d postgres -c "create database $udb" || exit 2
   trap '$P -d postgres -c "drop database if exists $db" -c "drop database if exists '$udb'" >/dev/null 2>&1' EXIT
   $P -d "$udb" -f "$here/supabase_stub.sql" >/dev/null 2>&1
-  for f in "${files[@]}"; do [ "$f" = audit_fixes ] || [ "$f" = items ] || [ "$f" = history ] || [ "$f" = controls ] || [ "$f" = phase3 ] || [ "$f" = phase3b ] || [ "$f" = phase3c ] || [ "$f" = phase4 ] || [ "$f" = phase5 ] || [ "$f" = phase6 ] || [ "$f" = phase7 ] || [ "$f" = phase8 ] || [ "$f" = phase9 ] || $P -d "$udb" -f "$sql/$f.sql" >/dev/null 2>&1 || { echo "migration $f.sql failed on the upgrade database"; exit 2; }; done
+  for f in "${files[@]}"; do [ "$f" = audit_fixes ] || [ "$f" = items ] || [ "$f" = history ] || [ "$f" = controls ] || [ "$f" = phase3 ] || [ "$f" = phase3b ] || [ "$f" = phase3c ] || [ "$f" = phase4 ] || [ "$f" = phase5 ] || [ "$f" = phase6 ] || [ "$f" = phase7 ] || [ "$f" = phase8 ] || [ "$f" = phase9 ] || [ "$f" = phase10 ] || $P -d "$udb" -f "$sql/$f.sql" >/dev/null 2>&1 || { echo "migration $f.sql failed on the upgrade database"; exit 2; }; done
   $P -d "$udb" -f "$here/lib.sql" >/dev/null && $P -d "$udb" -f "$here/upgrade_before.sql" >/dev/null || { echo "upgrade setup failed"; exit 2; }
   for i in 1 2; do $P -d "$udb" -f "$sql/audit_fixes.sql" >/dev/null 2>"$here/.err" || { echo "audit_fixes.sql failed on run $i:"; cat "$here/.err"; exit 2; }; done
   rm -f "$here/.err"

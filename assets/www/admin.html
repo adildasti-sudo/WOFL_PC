@@ -331,6 +331,7 @@
       <button type="button" data-adm-view="reports">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 20V4m0 16h17"/><path d="m7 15 4-4 3 2 5-7"/></svg><span>Reports</span>
       </button>
+      <button type="button" data-adm-view="payslips"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6"/></svg><span>Payslips</span></button>
       <button type="button" data-adm-view="people">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="9" cy="8" r="3"/><path d="M3.5 19c0-3 2.5-5 5.5-5s5.5 2 5.5 5"/><circle cx="17" cy="8.5" r="2.3"/><path d="M15.5 13.3c2.4.2 4 1.9 4.2 4.4"/></svg><span>People</span>
       </button>
@@ -412,6 +413,10 @@
         <p class="adm-view-title">Manage app access and the shared team directory.</p>
       </section>
 
+      <section class="adm-view" id="admView-payslips" aria-labelledby="admPageTitle" hidden>
+        <p class="adm-view-title">Create monthly payslips, download them and send them to staff.</p>
+      </section>
+
       <section class="adm-view" id="admView-reports" aria-labelledby="admPageTitle" hidden>
         <p class="adm-view-title">Cash, spending, purchases, people and controls.</p>
       </section>
@@ -463,7 +468,8 @@
   <button type="button" data-adm-view="reports"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 20V4m0 16h17"/><path d="m7 15 4-4 3 2 5-7"/></svg><span>Reports</span></button>
   <button type="button" id="admMore" aria-expanded="false" aria-controls="admMoreMenu"><svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg><span>More</span></button>
   <div id="admMoreMenu" class="adm-more" hidden>
-    <button type="button" data-adm-view="people"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="9" cy="8" r="3"/><path d="M3.5 19c0-3 2.5-5 5.5-5s5.5 2 5.5 5"/><circle cx="17" cy="8.5" r="2.3"/><path d="M15.5 13.3c2.4.2 4 1.9 4.2 4.4"/></svg><span>People</span></button>
+    <button type="button" data-adm-view="payslips"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6"/></svg><span>Payslips</span></button>
+      <button type="button" data-adm-view="people"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="9" cy="8" r="3"/><path d="M3.5 19c0-3 2.5-5 5.5-5s5.5 2 5.5 5"/><circle cx="17" cy="8.5" r="2.3"/><path d="M15.5 13.3c2.4.2 4 1.9 4.2 4.4"/></svg><span>People</span></button>
     <button type="button" data-adm-view="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="m19.4 15 .1.1 1.2 1-1.2 2-1.5-.5a7.5 7.5 0 0 1-1.7 1l-.3 1.6h-2.4l-.3-1.6a7.5 7.5 0 0 1-1.7-1l-1.5.5-1.2-2 1.2-1a7.7 7.7 0 0 1 0-2l-1.2-1 1.2-2 1.5.5a7.5 7.5 0 0 1 1.7-1l.3-1.6h2.4l.3 1.6a7.5 7.5 0 0 1 1.7 1l1.5-.5 1.2 2-1.2 1a7.7 7.7 0 0 1 0 2Z" transform="translate(-1 -1)"/></svg><span>Settings</span></button>
   </div>
 </nav>
@@ -489,6 +495,8 @@
 <script src="./admin-cats.js"></script>
 <script src="./admin-payments.js"></script>
 <script src="./admin-audit.js"></script>
+<script src="./payslip-pdf.js"></script>
+<script src="./admin-payslips.js"></script>
 <script src="./publish.js"></script>
 <script src="./admin-report-center.js"></script>
 <script src="./admin-reports.js?v=13"></script>

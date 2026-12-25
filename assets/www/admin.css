@@ -102,3 +102,30 @@ button.adm-bar { width: 100%; min-height: 32px; margin: 0; padding: 2px 6px; bor
 button.adm-bar:hover, button.adm-bar:focus-visible { background: var(--brand-soft); outline: none; }
 .adm-cell-link { padding: 4px 0; min-height: 28px; border: 0; background: none; color: var(--brand-strong); font: inherit; font-weight: 700; text-align: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .adm-drill > div > .btn-small { margin-bottom: 8px; }
+
+/* Payslips: register beside the entry form; stacked on phones. */
+#admView-payslips { grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); align-items: start; }
+.ps-head, .ps-bulk, .ps-actions { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 10px; }
+.ps-bulk { justify-content: flex-start; margin-top: 10px; }
+.ps-sum { margin-top: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.ps-list { list-style: none; margin: 8px 0 0; padding: 0; }
+.ps-list li { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--border); }
+.ps-row { display: flex; flex: 1; min-width: 0; justify-content: space-between; gap: 10px; padding: 11px 4px; border: 0; background: none; color: var(--espresso); font: inherit; text-align: left; cursor: pointer; }
+.ps-row span { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+.ps-row span + span { justify-items: end; white-space: nowrap; }
+.ps-row small { color: var(--espresso-soft); }
+.ps-row em { font-style: normal; }
+.ps-form { display: grid; gap: 12px; }
+.ps-form[hidden] { display: none; }
+.ps-form .adm-f { min-width: 0; flex: none; }
+.ps-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.ps-wide { grid-column: 1 / -1; }
+.ps-form fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
+.ps-form legend { margin-bottom: 6px; font-weight: 700; }
+.ps-line { display: grid; grid-template-columns: minmax(0, 1fr) 120px 40px; gap: 8px; margin-bottom: 8px; }
+.ps-line input, .ps-line button { min-width: 0; min-height: 44px; padding: 8px 11px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); color: var(--espresso); font: inherit; }
+.ps-line input[type="number"] { text-align: right; }
+.ps-net { position: sticky; bottom: 90px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; padding: 14px 18px; border-radius: 18px; background: var(--hero-bg); color: var(--hero-fg); }
+.ps-net span { color: var(--hero-muted); font-size: 12.5px; }
+.ps-net strong { font-size: 26px; font-variant-numeric: tabular-nums; }
+@media (min-width: 761px) { .ps-net { bottom: 12px; } }

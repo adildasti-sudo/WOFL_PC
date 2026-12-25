@@ -1194,3 +1194,11 @@ button.topbar-brand { appearance: none; border: 0; background: none; padding: 0;
 .pay-bar b { color: var(--brand-strong); }
 @media (prefers-color-scheme: dark) { .pay-bar { background: var(--card); } }
 @media (max-width: 480px) { .pay-grid { grid-template-columns: minmax(0, 1fr); } #coPay .pay-who { flex-basis: 100%; } #coPay .pay-sum { display: flex; align-items: center; gap: 8px; } .pay-do { margin-left: auto; } #coPay .pay-head .btn { width: 100%; } }
+
+/* My payslips */
+.ps-mine { margin-bottom: 16px; padding: 18px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--card); box-shadow: var(--shadow-card); }
+.ps-mine h2 { font-size: 18px; }
+.ps-mine-row { display: flex; align-items: center; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+.ps-mine-row:last-child { border-bottom: 0; }
+.ps-mine-row span { display: grid; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ps-mine-row small { color: var(--espresso-soft); }
