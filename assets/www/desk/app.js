@@ -9,6 +9,7 @@ const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).
 const nice = d => new Date(d + 'T00:00').toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit' });
 const sum = a => a.reduce((t, x) => t + (+x || 0), 0);
 let owed, plan, dayPick = '', setup, sales, bank, suppliers, bills, cheques, statements, month = '', channelPick = '', checkAccount = '', report = 'Profit and loss', budget, planMonth = '', planView = 'Summary', tab = 'Home';
+let moved = null; // last drag on the Monthly tab, kept for Undo
 
 // Petty Cash project: reuses the admin sign-in made on the Admin page
 const pc = window.supabase.createClient(window.WOFL_CLOUD.url, window.WOFL_CLOUD.anonKey, { auth: { storageKey: 'wofl-petty-cash-auth', detectSessionInUrl: false } });
@@ -576,8 +577,32 @@ const screens = {
     const todayDue = sum(plan.filter(p => p.day === today() && p.day.startsWith(m) && p.kind !== 'in' && p.status === 'Scheduled').map(p => p.amount));
     const show = v => v ? money(v) : '';
     const chip = (text, go) => h('button', { type: 'button', className: 'chip', onclick: e => { e.stopPropagation(); go(); } }, text);
-    const remarks = x => [...x.planned.filter(p => p.status === 'Scheduled').map(p => chip(`${money(p.amount)} ${p.payee}`, () => draw(p))),
-      ...x.cheques.map(c => chip(`${money(c.amount)} Cheque ${c.payee}`, () => { tab = 'Cheques'; draw(c); }))];
+    // drag a chip to another day (mouse only, so touch scrolling is not disturbed); clicking still opens it
+    const mouse = matchMedia('(pointer: fine)').matches;
+    let held = null;
+    const drag = (el, item) => {
+      if (!mouse) return el;
+      el.draggable = true; el.title = 'Click to open, or drag to another day';
+      el.ondragstart = e => { held = item; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', el.textContent); };
+      el.ondragend = () => { held = null; };
+      return el;
+    };
+    // only payments with nothing paid yet can be dragged; receipts and cheques are changed by clicking
+    const remarks = x => [...x.planned.filter(p => p.status === 'Scheduled').map(p => {
+      const el = chip(`${money(p.amount)} ${p.payee}`, () => draw(p));
+      return p.kind !== 'in' && unpaidNow.get(p) >= p.amount - 0.005 ? drag(el, { id: p.id, from: x.day, was: p.day, text: `${p.payee} ${money(p.amount)}` }) : el;
+    }), ...x.cheques.map(c => chip(`${money(c.amount)} Cheque ${c.payee}`, () => { tab = 'Cheques'; draw(c); }))];
+    const drop = async (item, to) => {
+      try {
+        await write('cd_plan', { day: to }, item.id);
+        moved = { ...item, to, month: m }; dayPick = to; await reload(); draw();
+      } catch (e) { alert(e.message); }
+    };
+    const undoMove = async () => {
+      const x = moved;
+      try { await write('cd_plan', { day: x.was }, x.id); moved = null; dayPick = x.from; await reload(); draw(); }
+      catch (e) { alert(e.message); }
+    };
     const fresh = on => ({ day: on, kind: 'out', status: 'Scheduled' });
     // entry for the chosen day
     const [dl, date] = field('Date', 'date'), [kl, kind] = field('Type', '', ['out', 'in']), [pl, payee] = field('Payee / description'), [al, amount] = field('Amount', 'number');
@@ -630,6 +655,11 @@ const screens = {
         const d = r.days[i].day;
         if (['Sat', 'Sun'].includes(weekday(d))) tr.classList.add('weekend');
         if (d === today()) tr.classList.add('today');
+        // only today or later accepts a drop, the same rule as Reschedule
+        const fits = () => held && held.from !== d && d >= today();
+        tr.ondragover = e => { if (fits()) { e.preventDefault(); tr.classList.add('drop'); } };
+        tr.ondragleave = e => { if (!tr.contains(e.relatedTarget)) tr.classList.remove('drop'); };
+        tr.ondrop = e => { e.preventDefault(); tr.classList.remove('drop'); if (fits()) { const item = held; held = null; drop(item, d); } };
       });
       const tot = f => h('td', { className: 'n' }, money(sum(r.days.map(f)))), end = k => h('td', { className: 'n' }, amt(r.days.at(-1)[k]));
       el.firstChild.append(h('tfoot', {}, h('tr', {}, h('td', { className: 'first' }, 'Total'), tot(planIn), tot(planOut), end('forecast'), tot(moneyIn), tot(moneyOut), end('live'), h('td'))));
@@ -740,7 +770,8 @@ const screens = {
     return [h('div', { className: 'month' }, panel || [], typed ? editBalance() : [],
       h('div', { className: 'tools' }, ml, h('button', { type: 'button', className: 'main', onclick: () => draw(fresh(day)) }, '+ Add payment or receipt')),
       h('div', { className: 'top' }, summary, facts),
-      section('Daily balance', h('p', { className: 'hint' }, 'Live shows the bank up to today and expected figures after it. Weekends are shaded. Tap a day to add to it.'), dayTable()),
+      moved?.month === m ? h('div', { className: 'bar', role: 'status' }, h('span', {}, `Moved ${moved.text} from ${nice(moved.from)} to ${nice(moved.to)}.`), chip('Undo', undoMove), chip('Dismiss', () => { moved = null; draw(); })) : [],
+      section('Daily balance', h('p', { className: 'hint' }, 'Live shows the bank up to today and expected figures after it. Weekends are shaded. Tap a day to add to it.' + (mouse ? ' Drag an unpaid payment to today or a later day to move it.' : '')), dayTable()),
       h('div', { className: 'pair' },
         section('Who we owe (tap to schedule)',
           table([['Payee', x => x.payee], ['Ref', x => x.ref], ['Owed', x => money(x.owe), 1], ['Scheduled', x => show(x.set), 1], ['Not scheduled', x => money(Math.max(0, x.owe - x.set)), 1]], owe,
@@ -1088,7 +1119,7 @@ function draw(row) {
   cache = null;
   const kept = [...main.querySelectorAll('.scroll')].map(e => e.scrollTop);
   const nav = h('nav', {}, h('button', { onclick: () => { location.href = '../admin.html'; } }, 'Admin'),
-    Object.keys(screens).filter(n => (bills || !['Cheques', 'Vendors'].includes(n)) && (statements || n !== 'Aggregators') && (bills || n !== 'Accounts') && ((bills && budget && plan) || n !== 'Monthly') && ((bills && budget) || n !== 'Plan')).map(n => h('button', { className: n === tab ? 'on' : '', onclick: () => { tab = n; openVendor = ''; mode = ''; itemEdit = null; if (phone()) document.body.classList.remove('side'); draw(); } }, n)));
+    Object.keys(screens).filter(n => (bills || !['Cheques', 'Vendors'].includes(n)) && (statements || n !== 'Aggregators') && (bills || n !== 'Accounts') && ((bills && budget && plan) || n !== 'Monthly') && ((bills && budget) || n !== 'Plan')).map(n => h('button', { className: n === tab ? 'on' : '', onclick: () => { tab = n; moved = null; openVendor = ''; mode = ''; itemEdit = null; if (phone()) document.body.classList.remove('side'); draw(); } }, n)));
   main.replaceChildren(menu, nav, ...screens[tab](row), h('p', {}, h('a', { href: '../cashdesk/index.html' }, 'Open the old workbook view')));
   if (row && tab !== 'Monthly') scrollTo(0, 0);
   if (tab === 'Monthly') main.querySelectorAll('.scroll').forEach((e, i) => { e.scrollTop = kept[i] || 0; });
