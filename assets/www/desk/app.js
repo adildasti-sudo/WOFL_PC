@@ -136,7 +136,46 @@ const screens = {
       const save = async change => { try { ok(await sb.from('cd_plan').update(change).eq('id', p.id)); await reload(); draw(); } catch (e) { msg.textContent = e.message; } };
       return h('div', { className: 'bar' }, h('span', {}, `${nice(p.day)} · ${p.payee} · ${money(p.left)}`), to,
         h('button', { type: 'button', onclick: () => { if (to.value >= today()) save({ day: to.value }); } }, 'Reschedule'),
-        h('button', { type: 'button', onclick: e => { if (e.target.textContent === 'Cancel it') e.target.textContent = 'Tap again'; else save({ status: 'Cancelled' }); } }, 'Cancel it'), msg);
+        h('button', { type: 'button', onclick: e => { if (e.target.textContent === 'Cancel it') e.target.textContent = 'Tap again'; else save({ status: 'Cancelled' }); } }, 'Cancel it'), msg, matchPlan(p));
+    };
+    // match a lapsed entry or a late cheque to money already out of the bank
+    const lc = v => String(v || '').trim().toLowerCase(), keyOf = p => lc(p.ref || 'P' + p.id);
+    const keys = new Set(sched.map(keyOf)), invoices = new Set(bills.map(b => lc(b.invoice_no)));
+    const free = bank.filter(b => +b.money_out && !b.plan_id && !['Cheque cleared', 'Inter-account transfer'].includes(b.type));
+    const matcher = (label, amount, lines, change) => {
+      const gap = b => Math.abs(b.money_out - amount);
+      const pick = h('select', {}, new Option('Match with bank entry…', ''), [...lines].sort((a, b) => gap(a) - gap(b) || b.day.localeCompare(a.day)).slice(0, 40)
+        .map(b => new Option(`${nice(b.day)} · ${money(b.money_out)} · ${b.payee || b.category || b.type}${b.ref ? ' · ' + b.ref : ''}`, b.id)));
+      const msg = h('span', { className: 'msg' });
+      const go = h('button', { type: 'button', onclick: async () => {
+        const b = lines.find(x => String(x.id) === pick.value); if (!b) return;
+        try { await write('cd_bank', change(b), b.id); await reload(); draw(); } catch (e) { msg.textContent = e.message; }
+      } }, 'Match');
+      return h('div', { className: 'bar' }, label ? h('span', {}, label) : [], pick, go, msg);
+    };
+    // keep any reference that gets replaced
+    const reref = (b, ref) => ({ ref, notes: b.ref && b.ref !== ref ? `${b.notes || ''} (was ref ${b.ref})`.trim() : b.notes });
+    const matchPlan = p => matcher('', p.left, free.filter(b => !keys.has(lc(b.ref))), b => ({ plan_id: p.id, ...(p.ref ? reref(b, p.ref) : {}) }));
+    const late = cheques.filter(c => chequeStatus(c) === 'Pending' && (c.revised || c.day) <= today());
+    const matchCheque = c => c.cheque_no
+      ? matcher(`${nice(c.revised || c.day)} · ${c.payee} · no. ${c.cheque_no} · ${money(c.amount)}`, c.amount,
+        free.filter(b => !keys.has(lc(b.ref)) && (!invoices.has(lc(b.ref)) || lc(c.bill_refs).includes(lc(b.ref)))), b => ({ type: 'Cheque cleared', ...reref(b, c.cheque_no) }))
+      : h('p', {}, `${c.payee} ${money(c.amount)}: add a cheque number in Cheques to match it.`);
+    // paid: matched or referenced entries, and cleared cheques
+    const unpaidNow = books.remaining(sched, bank, p => p.ref || 'P' + p.id);
+    const linesFor = p => bank.filter(b => +b.money_out && (b.plan_id ? b.plan_id === p.id : b.type !== 'Cheque cleared' && lc(b.ref) === keyOf(p)));
+    const done = [
+      ...sched.filter(p => unpaidNow.get(p) <= 0).map(p => ({ on: linesFor(p).map(b => b.day).sort().at(-1) || p.day, payee: p.payee, amount: +p.amount, how: 'Payment', p })),
+      ...bank.filter(b => b.type === 'Cheque cleared' && +b.money_out).map(b => ({ on: b.day, payee: cheques.find(c => c.cheque_no && lc(c.cheque_no) === lc(b.ref))?.payee || b.payee, amount: +b.money_out, how: 'Cheque ' + (b.ref || '') })),
+    ].filter(x => x.on.startsWith(m)).sort((a, b) => b.on.localeCompare(a.on));
+    const undo = h('div');
+    const unmatch = x => {
+      const hand = x.p ? bank.filter(b => b.plan_id === x.p.id) : [];
+      if (!hand.length) return undo.replaceChildren(h('p', {}, 'Paid through its reference. Change it in Bank.'));
+      undo.replaceChildren(h('button', { type: 'button', onclick: async () => {
+        try { for (const b of hand) await write('cd_bank', { plan_id: null, ...(x.p.ref && b.ref === x.p.ref ? { ref: null } : {}) }, b.id); await reload(); draw(); }
+        catch (e) { undo.textContent = e.message; }
+      } }, `Unmatch ${x.payee} ${money(x.amount)}`));
     };
     const typed = row?.typed ? row : null;
     const [ol, who] = field('Who we owe'), [ml2, much] = field('Total amount', 'number'), [xl, why] = field('Notes');
@@ -149,15 +188,18 @@ const screens = {
       table([['AED', x => x[0]], ['Forecast', x => money(r.forecast[x[1]]), 1], ['Actual to date', x => money(r.actual[x[1]]), 1], ['Live month-end', x => money(r.live[x[1]]), 1], ['Live - forecast', x => money(r.live[x[1]] - r.forecast[x[1]]), 1]], glance),
       note(`Lowest live balance ${money(low.live)} on ${nice(low.day)}. Lapsed, not in the balance: ${money(sum(r.lapsed.map(p => p.left)))}.`),
       ...(r.lapsed.length ? [h('div', { className: 'card' }, h('b', {}, 'Lapsed payments'), r.lapsed.map(move))] : []),
+      ...(late.length ? [h('div', { className: 'card' }, h('b', {}, 'Cheques not yet cleared'), late.map(matchCheque))] : []),
       table([['Date', x => nice(x.day)], ['Remarks', remarks], ['Plan sales', x => money(x.sales), 1], ['Plan in', x => show(x.other), 1], ['Plan out', x => show(x.day >= today() ? x.dueSched + x.dueChq : x.sched + x.chq), 1], ['Forecast bal.', x => money(x.forecast), 1],
         ['Actual in', x => show(x.receipts + x.otherIn), 1], ['Actual out', x => show(x.paid + x.paidChq), 1], ['Live bal.', x => money(x.live), 1]], r.days, x => { dayPick = x.day; draw(); }),
       h('h3', {}, nice(day)),
-      d.planned.length ? table([['Payee', p => p.payee], ['Type', p => p.kind], ['Amount', p => money(p.amount), 1], ['Status', p => p.status]], d.planned, draw) : note('No entries for this day. Tap a date to change day.'),
+      d.planned.length ? table([['Payee', p => p.payee], ['Type', p => p.kind], ['Amount', p => money(p.amount), 1], ['Status', p => unpaidNow.get(p) <= 0 ? 'Paid' : p.status]], d.planned, draw) : note('No entries for this day. Tap a date to change day.'),
       ...d.cheques.map(c => note(`Cheque: ${c.payee} ${money(c.amount)} (edit in Cheques)`)), f,
       h('h3', {}, 'Who we owe (tap to schedule)'),
       table([['Payee', x => x.payee], ['Ref', x => x.ref], ['Owed', x => money(x.owe), 1], ['Scheduled', x => show(x.set), 1], ['Not scheduled', x => money(Math.max(0, x.owe - x.set)), 1]], owe,
         x => draw({ day: today(), kind: 'out', payee: x.payee, amount: Math.max(0, Math.round((x.owe - x.set) * 100) / 100) || '', ref: x.ref, site: x.site, category: x.category, status: 'Scheduled' })),
-      balanceForm, ...(owed.length ? [table([['Typed balance', o => o.payee], ['Total', o => money(o.amount), 1], ['Still owed', o => money(balances.get(o)), 1]], owed, o => draw({ ...o, typed: true, day }))] : [])];
+      balanceForm, ...(owed.length ? [table([['Typed balance', o => o.payee], ['Total', o => money(o.amount), 1], ['Still owed', o => money(balances.get(o)), 1]], owed, o => draw({ ...o, typed: true, day }))] : []),
+      h('h3', {}, 'Paid this month'),
+      done.length ? table([['Paid on', x => nice(x.on)], ['Payee', x => x.payee], ['Amount', x => money(x.amount), 1], ['How', x => x.how], ['Status', () => 'Paid']], done, unmatch) : note('Nothing paid yet.'), undo];
   },
   Sales(row) {
     const [dl, day] = field('Date', 'date'), [bl, branch] = field('Branch', '', setup.branches);

@@ -138,9 +138,13 @@ books.forecast = (data, budget, today) => {
 // what is still unpaid on each entry; entries sharing a reference are filled oldest first
 books.remaining = (items, bank, key) => {
   const pot = new Map(), out = new Map();
-  for (const b of bank) if (n(b.money_out) && b.ref && !['cheque cleared', 'inter-account transfer'].includes(low(b.type))) pot.set(low(b.ref), n(pot.get(low(b.ref))) + n(b.money_out));
+  // a bank entry matched by hand counts for that entry only
+  const linked = new Map();
+  for (const b of bank) if (b.plan_id) linked.set(b.plan_id, n(linked.get(b.plan_id)) + n(b.money_out));
+  for (const b of bank) if (!b.plan_id && n(b.money_out) && b.ref && !['cheque cleared', 'inter-account transfer'].includes(low(b.type))) pot.set(low(b.ref), n(pot.get(low(b.ref))) + n(b.money_out));
   for (const p of [...items].sort((a, b) => a.day.localeCompare(b.day) || a.id - b.id)) {
-    const k = low(key(p)), x = Math.min(n(pot.get(k)), n(p.amount)); pot.set(k, n(pot.get(k)) - x); out.set(p, Math.round((n(p.amount) - x) * 100) / 100);
+    // typed balances have no kind, so hand matches apply to planned entries only
+    const k = low(key(p)), own = p.kind ? n(linked.get(p.id)) : 0, rest = Math.max(0, n(p.amount) - own), x = Math.min(n(pot.get(k)), rest); pot.set(k, n(pot.get(k)) - x); out.set(p, Math.round((rest - x) * 100) / 100);
   }
   return out;
 };

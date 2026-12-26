@@ -58,3 +58,9 @@ test('live cash: lapsed stays out, cheques never lapse, instalments share a refe
   assert.deepEqual(r.lapsed.map(x => [x.id, x.left]), [[2, 300]]);
   assert.equal(r.live.closing, 100000 - 100 - 500 - 200);
 });
+
+test('a hand-matched bank entry pays only its own planned entry', () => {
+  const a = { id: 1, day: '2026-10-02', amount: 100, kind: 'out' }, b = { id: 2, day: '2026-10-03', amount: 100, kind: 'out' };
+  const left = books.remaining([a, b], [{ money_out: 100, plan_id: 2 }], p => 'P' + p.id);
+  assert.deepEqual([left.get(a), left.get(b)], [100, 0]);
+});
