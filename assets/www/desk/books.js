@@ -72,6 +72,33 @@ function books({ setup, sales, bank, bills, cheques, statements }, to) {
   t.totalFunds = t.payables + t.vat + t.capital + t.profit;
   return t;
 }
+// month-by-month cash forecast: cash today, then dated cheques and bills plus the budget for everything else
+books.forecast = (data, budget, today) => {
+  const now = today.slice(0, 7), t = books(data, today);
+  const before = books(data, new Date(Date.parse(now + '-01') - DAY).toISOString().slice(0, 10));
+  const cleared = new Set(data.bank.filter(b => low(b.type) === 'cheque cleared' && n(b.money_out) && b.ref).map(b => b.ref));
+  const pending = data.cheques.filter(c => c.status === 'Pending' && !cleared.has(c.cheque_no));
+  let cash = t.cash;
+  return [...new Set(budget.map(b => b.day.slice(0, 7)))].filter(m => m >= now).sort().map(m => {
+    const current = m === now, plan = Object.fromEntries(budget.filter(b => b.day.startsWith(m)).map(b => [b.line, n(b.amount)]));
+    // in the current month only the part of the budget not yet used is still to come
+    const left = (line, done) => Math.max(0, n(plan[line]) - (current ? done : 0));
+    const sold = left('Sales', t.revenue - before.revenue), fees = plan.Sales ? sold * n(plan.Commission) / plan.Sales : 0;
+    const sales = sold - fees + (current ? Math.max(0, t.receivables) : 0);
+    const due = pending.filter(c => { const d = (c.revised || c.day).slice(0, 7); return d === m || (current && d < m); });
+    const cheques = due.reduce((a, c) => a + n(c.amount), 0), bills = current ? t.payables : 0;
+    let other = 0;
+    for (const line of Object.keys(plan)) {
+      if (['Sales', 'Commission', 'Rent & Lease', 'Capex', 'Owner funding', 'Loans (net in)'].includes(line)) continue;
+      const onCheque = due.filter(c => c.category === line).reduce((a, c) => a + n(c.amount), 0);
+      other += Math.max(0, left(line, n(t.costs[line]) - n(before.costs[line])) - onCheque);
+    }
+    const funding = left('Owner funding', t.funding - before.funding) + n(plan['Loans (net in)']), capex = left('Capex', t.assets - before.assets);
+    const opening = cash;
+    cash = opening + sales + funding - cheques - bills - other - capex;
+    return { month: m, opening, sales, funding, cheques, bills, other: other + capex, closing: cash };
+  });
+};
 root.books = books;
 if (typeof module !== 'undefined') module.exports = books;
 })(typeof window === 'undefined' ? {} : window);

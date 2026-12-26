@@ -16,8 +16,8 @@ Replace `WOFL_Cashflow_Tracker.xlsx` with an app on its own Supabase tables. Exc
 | 1. Daily work | Sales Input, Bank Ledger, cash deposits | In GitHub |
 | 2. Payables | Bills, Supplier Ledger, Cheque Tracker | In GitHub |
 | 3. Reconciliation | Aggregator Statements, Aggregator Recon, Supplier Statement, bank statement matching | In GitHub |
-| 4. Accounting | Accruals, P&L, Balance Sheet, Cash Flow Statement, Branch Alloc | Built, to install (actuals) |
-| 5. Management | Summary, Branch Report and branch P&Ls, 5-Minute Brief, monthly forecast and budget, Feasibility, Owner Contributions | Planned |
+| 4. Accounting | Accruals, P&L, Balance Sheet, Cash Flow Statement, Branch Alloc | In GitHub (actuals) |
+| 5. Management | Summary, Branch Report and branch P&Ls, 5-Minute Brief, monthly forecast and budget, Feasibility, Owner Contributions | Built, to install |
 | 6. Switch off Excel | Settings screens, Excel/PDF export, backups, month-end lock, activity log | Planned |
 
 ## Stage 1: daily work
@@ -45,7 +45,7 @@ Done when: commission differences and supplier balances agree with Excel for the
 Actuals only: rent cheques spread over their service period, then monthly P&L, Balance Sheet, Cash Flow and profit by branch. The remaining-plan part of the Excel "Live" columns moves to stage 5. Depreciation, loans and release of opening prepayments are not yet handled.
 
 ## Stage 5: management
-Dashboards, branch profitability, budget against actual, forecast, feasibility and owner contributions.
+Summary with alerts, budget against actual, cash forecast and budget editing. Branch profit is under Accounts. Still to do: feasibility, owner contributions register, branch budgets.
 
 ## Not in scope unless you ask
 Payroll processing, VAT filing, UAE e-invoicing, QuickBooks sync, and staff petty cash changes (that app already works).

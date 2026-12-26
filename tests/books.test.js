@@ -16,3 +16,9 @@ test('balance sheet balances and rent is spread by day', () => {
   assert.equal(t.payables, 30);
   assert.equal(t.receivables, 90);
 });
+test('forecast uses dated cheques and the unused budget', () => {
+  const d = { ...data, bank: [], bills: [], sales: [], cheques: [{ day: '2026-11-05', amount: 300, status: 'Pending' }] };
+  const [first, second] = books.forecast(d, [{ day: '2026-10-01', line: 'Sales', amount: 100 }, { day: '2026-11-01', line: 'Utilities', amount: 50 }], '2026-10-10');
+  assert.equal(first.closing, 1100);
+  assert.equal(second.closing, 750);
+});

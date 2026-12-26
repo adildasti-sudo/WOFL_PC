@@ -8,7 +8,7 @@ const money = n => (+n || 0).toLocaleString('en-US', { minimumFractionDigits: 2,
 const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
 const nice = d => new Date(d + 'T00:00').toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit' });
 const sum = a => a.reduce((t, x) => t + (+x || 0), 0);
-let setup, sales, bank, suppliers, bills, cheques, statements, month = '', channelPick = '', checkAccount = '', report = 'Profit and loss', tab = 'Home';
+let setup, sales, bank, suppliers, bills, cheques, statements, month = '', channelPick = '', checkAccount = '', report = 'Profit and loss', budget, planMonth = '', planView = 'Summary', tab = 'Home';
 
 async function all(table) {
   const out = [];
@@ -24,6 +24,8 @@ async function reload() {
   // stage 2 tables; the other screens keep working if app2.sql has not been run yet
   try { [suppliers, bills, cheques] = await Promise.all([all('cd_suppliers'), all('cd_bills'), all('cd_cheques')]); }
   catch (e) { if (!/cd_(suppliers|bills|cheques)/.test(e.message)) throw e; suppliers = bills = cheques = null; }
+  try { budget = await all('cd_budget'); }
+  catch (e) { if (!/cd_budget/.test(e.message)) throw e; budget = null; }
   try { statements = await all('cd_statements'); }
   catch (e) { if (!/cd_statements/.test(e.message)) throw e; statements = null; }
 }
@@ -309,6 +311,64 @@ const screens = {
     out.push(h('p', {}, 'Actuals only: what has been entered up to today. Budget and forecast come in stage 5.'));
     return out;
   },
+  Plan() {
+    const data = { setup: { ...setup, suppliers }, sales, bank, bills, cheques, statements };
+    const [vl, view] = field('Report', '', ['Summary', 'Budget vs actual', 'Cash forecast', 'Edit budget']);
+    view.value = planView; view.onchange = () => { planView = view.value; draw(); };
+    const head = h('div', { className: 'card grid' }, vl), out = [head];
+    const now = today().slice(0, 7), months = [...new Set(budget.map(b => b.day.slice(0, 7)))].sort();
+    if (!months.length) return [...out, h('p', { className: 'msg' }, 'No budget loaded yet. Run the budget import file in Supabase.')];
+    const plan = (m, line) => sum(budget.filter(b => b.day.startsWith(m) && b.line === line).map(b => b.amount));
+    const ahead = books.forecast(data, budget, today());
+    const monthEnd = m => new Date(Date.UTC(+m.slice(0, 4), +m.slice(5), 0)).toISOString().slice(0, 10);
+    const chooser = () => { const [ml, pick] = field('Month', '', months); planMonth = months.includes(planMonth) ? planMonth : months.includes(now) ? now : months[0]; pick.value = planMonth; pick.onchange = () => { planMonth = pick.value; draw(); }; head.append(ml); };
+    if (planView === 'Summary') {
+      const t = books(data, today()), before = books(data, new Date(Date.parse(now + '-01') - 864e5).toISOString().slice(0, 10));
+      const card = (label, value) => h('div', { className: 'card' }, h('div', {}, label), h('div', { className: 'big' }, value));
+      const low = ahead.reduce((a, r) => !a || r.closing < a.closing ? r : a, null);
+      const cleared = c => chequeStatus(c) === 'Cleared', open = cheques.filter(c => c.status === 'Pending' && !cleared(c));
+      const soon = open.filter(c => (c.revised || c.day) <= later(90));
+      const share = +today().slice(8) / +monthEnd(now).slice(8);
+      out.push(h('div', { className: 'grid' }, card('Cash and bank today', money(t.cash)), card('Profit to date (actual)', money(t.profit)),
+        card('Sales this month', money(t.revenue - before.revenue)), card('Budget to today', money(plan(now, 'Sales') * share)),
+        card('Cheques due in 90 days', money(sum(soon.map(c => c.amount)))), card('Bills unpaid', money(t.payables)),
+        low ? card('Lowest forecast cash, ' + low.month, money(low.closing)) : []));
+      const alerts = [
+        ahead.find(r => r.closing < 0) && `Cash is forecast to go below zero in ${ahead.find(r => r.closing < 0).month}.`,
+        open.some(c => (c.revised || c.day) < today()) && `${open.filter(c => (c.revised || c.day) < today()).length} cheque(s) past their date are still pending.`,
+        bills.some(b => billStatus(b) === 'OVERDUE') && `${bills.filter(b => billStatus(b) === 'OVERDUE').length} bill(s) are overdue.`,
+        bills.some(b => billStatus(b) === 'NO AMOUNT') && `${bills.filter(b => billStatus(b) === 'NO AMOUNT').length} bill(s) have no amount, so the forecast leaves them out.`,
+      ].filter(Boolean);
+      out.push(h('div', { className: 'card' }, h('b', {}, 'Needs attention'), alerts.length ? alerts.map(a => h('p', {}, a)) : h('p', {}, 'Nothing flagged.')));
+    } else if (planView === 'Budget vs actual') {
+      chooser();
+      const t = books(data, monthEnd(planMonth) > today() ? today() : monthEnd(planMonth));
+      const before = books(data, planMonth === months[0] ? '1900-01-01' : new Date(Date.parse(planMonth + '-01') - 864e5).toISOString().slice(0, 10));
+      const started = planMonth <= now, actual = get => started ? get(t) - get(before) : 0;
+      const costs = [...new Set([...budget.map(b => b.line).filter(l => !['Sales', 'Commission', 'Capex', 'Owner funding', 'Loans (net in)'].includes(l)), ...Object.keys(t.costs)])];
+      const row = (label, b, a, costLine) => ({ label, b, a, diff: costLine ? b - a : a - b });
+      const rows = [row('Sales', plan(planMonth, 'Sales'), actual(x => x.revenue)), row('Commission', plan(planMonth, 'Commission'), actual(x => x.commission), true),
+        ...costs.map(c => row(c, plan(planMonth, c), actual(x => x.costs[c] || 0), true)).filter(r => r.a || r.b)];
+      const net = k => rows[0][k] - sum(rows.slice(1).map(r => r[k]));
+      rows.push(row('NET PROFIT', net('b'), net('a')));
+      out.push(table([['AED', r => r.label], ['Budget', r => money(r.b), 1], ['Actual', r => started ? money(r.a) : '', 1], ['Better / worse', r => started ? money(r.diff) : '', 1]], rows));
+      if (planMonth === now) out.push(h('p', {}, 'This month is not finished: actuals are up to today, the budget is for the whole month.'));
+    } else if (planView === 'Cash forecast') {
+      out.push(table([['Month', r => r.month], ['Opening', r => money(r.opening), 1], ['From sales', r => money(r.sales), 1], ['Funding', r => money(r.funding), 1], ['Cheques', r => money(r.cheques), 1],
+        ['Unpaid bills', r => money(r.bills), 1], ['Other costs', r => money(r.other), 1], ['Closing', r => money(r.closing), 1]], ahead));
+      out.push(h('p', {}, 'Starts from today’s cash. Cheques and bills use their real dates; sales and other costs follow the budget. Rent is counted only from cheques entered.'));
+    } else {
+      chooser();
+      const lines = [...new Set(budget.map(b => b.line))];
+      const inputs = lines.map(l => { const [el, i] = field(l); i.inputMode = 'decimal'; i.value = plan(planMonth, l); return [l, el, i]; });
+      out.push(form(h('div', { className: 'grid' }, inputs.map(x => x[1])), async () => {
+        const rows = inputs.map(([line, , i]) => ({ day: planMonth + '-01', line, amount: Number(i.value.replace(/,/g, '') || 0) }));
+        if (rows.some(r => Number.isNaN(r.amount))) throw new Error('Use numbers only.');
+        ok(await sb.from('cd_budget').upsert(rows, { onConflict: 'day,line' }));
+      }));
+    }
+    return out;
+  },
 };
 
 // supplier statement: invoices and payments with a running balance
@@ -324,7 +384,7 @@ function statement(s) {
 function draw(row) {
   if (row instanceof Event) row = undefined;
   const nav = h('nav', {}, h('button', { onclick: () => { location.href = '../admin.html'; } }, 'Admin'),
-    Object.keys(screens).filter(n => (bills || !['Bills', 'Cheques', 'Suppliers'].includes(n)) && (statements || n !== 'Aggregators') && (bills || n !== 'Accounts')).map(n => h('button', { className: n === tab ? 'on' : '', onclick: () => { tab = n; draw(); } }, n)));
+    Object.keys(screens).filter(n => (bills || !['Bills', 'Cheques', 'Suppliers'].includes(n)) && (statements || n !== 'Aggregators') && (bills || n !== 'Accounts') && ((bills && budget) || n !== 'Plan')).map(n => h('button', { className: n === tab ? 'on' : '', onclick: () => { tab = n; draw(); } }, n)));
   main.replaceChildren(nav, ...screens[tab](row), h('p', {}, h('a', { href: '../cashdesk/index.html' }, 'Open the old workbook view')));
   if (row) scrollTo(0, 0);
 }
