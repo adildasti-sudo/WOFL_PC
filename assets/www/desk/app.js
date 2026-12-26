@@ -573,6 +573,7 @@ const screens = {
     const day = row ? row.day : dayPick.startsWith(m) ? dayPick : today().startsWith(m) ? today() : m + '-01', d = r.days.find(x => x.day === day);
     const glance = [['Opening balance', 'opening'], ['Sales receipts', 'receipts'], ['Other money in', 'other'], ['Total money in', 'inflows'], ['Payments and bills', 'pay'], ['Cheques', 'chq'], ['Commission', 'fee'], ['Total money out', 'outflows'], ['Closing balance', 'closing']];
     const low = r.days.reduce((a, x) => x.live < a.live ? x : a);
+    const todayDue = sum(plan.filter(p => p.day === today() && p.day.startsWith(m) && p.kind !== 'in' && p.status === 'Scheduled').map(p => p.amount));
     const show = v => v ? money(v) : '';
     const chip = (text, go) => h('button', { type: 'button', className: 'chip', onclick: e => { e.stopPropagation(); go(); } }, text);
     const remarks = x => [...x.planned.filter(p => p.status === 'Scheduled').map(p => chip(`${money(p.amount)} ${p.payee}`, () => draw(p))),
@@ -612,11 +613,14 @@ const screens = {
     if (edit && row.kind !== 'in') f.lastChild.append(h('button', { type: 'button', onclick: () => { tab = 'Bank'; draw({ day: today(), account: setup.accounts[0].name, type: 'Supplier payment', category: row.category, site: row.site, payee: row.payee, ref: row.ref || 'P' + row.id, money_out: row.amount }); } }, 'Record as paid'));
     const note = x => h('p', {}, x);
     const amt = v => h('span', { className: v < -0.005 ? 'neg' : '' }, money(v));
-    // one money-in, money-out and balance column: actual for past days, actual plus expected from today
+    // forecast is the plan; live is the bank up to today and the expected figures after it
+    const planIn = x => x.sales + x.other, planOut = x => x.sched + x.chq + x.fee;
     const moneyIn = x => x.receipts + x.otherIn + x.expSales - x.expFee + x.expIn, moneyOut = x => x.paid + x.paidChq + x.dueSched + x.dueChq;
     const weekday = d => new Date(d + 'T00:00').toLocaleDateString('en-GB', { weekday: 'short' });
     const dayTable = () => {
-      const el = table([['Date and items', x => [h('div', {}, `${weekday(x.day)} ${+x.day.slice(8)}`), x.day === today() ? h('div', {}, 'Today') : '', ...remarks(x)]], ['Money in', x => show(moneyIn(x)), 1], ['Money out', x => show(moneyOut(x)), 1], ['Balance', x => amt(x.live), 1]],
+      const el = table([['Date and items', x => [h('div', {}, `${weekday(x.day)} ${+x.day.slice(8)}`), x.day === today() ? h('div', {}, 'Today') : '', ...remarks(x)]],
+        ['Forecast in', x => show(planIn(x)), 1], ['Forecast out', x => show(planOut(x)), 1], ['Forecast balance', x => amt(x.forecast), 1],
+        ['Live in', x => show(moneyIn(x)), 1], ['Live out', x => show(moneyOut(x)), 1], ['Live balance', x => amt(x.live), 1]],
         r.days, x => { dayPick = x.day; draw(fresh(x.day)); });
       el.classList.add('days');
       el.querySelectorAll('tbody tr').forEach((tr, i) => {
@@ -624,8 +628,8 @@ const screens = {
         if (['Sat', 'Sun'].includes(weekday(d))) tr.classList.add('weekend');
         if (d === today()) tr.classList.add('today');
       });
-      el.firstChild.append(h('tfoot', {}, h('tr', {}, h('td', { className: 'first' }, 'Total'), h('td', { className: 'n' }, money(sum(r.days.map(moneyIn)))), h('td', { className: 'n' }, money(sum(r.days.map(moneyOut)))),
-        h('td', { className: 'n' }, amt(r.days.at(-1).live)))));
+      const tot = f => h('td', { className: 'n' }, money(sum(r.days.map(f)))), end = k => h('td', { className: 'n' }, amt(r.days.at(-1)[k]));
+      el.firstChild.append(h('tfoot', {}, h('tr', {}, h('td', { className: 'first' }, 'Total'), tot(planIn), tot(planOut), end('forecast'), tot(moneyIn), tot(moneyOut), end('live'))));
       return el;
     };
     const sched = plan.filter(p => p.status === 'Scheduled' && p.kind !== 'in'), left = books.remaining(sched, bank, p => p.ref || 'P' + p.id);
@@ -718,9 +722,10 @@ const screens = {
       day < today() ? note('This date has passed: an unpaid entry here is listed as lapsed.') : [],
       d.planned.map(entry), d.cheques.map(c => h('div', { className: 'card bar' }, `Cheque: ${c.payee} · ${money(c.amount)}`, chip('Open cheque', () => { tab = 'Cheques'; draw(c); }))), f));
     return [...(panel ? [panel] : []), ...(typed ? [editBalance()] : []), h('div', { className: 'card grid' }, ml, h('button', { type: 'button', className: 'main', onclick: () => draw(fresh(day)) }, '+ Add payment or receipt')),
-      table([['AED', x => x[0]], ['Planned', x => amt(r.forecast[x[1]]), 1], ['Actual so far', x => amt(r.actual[x[1]]), 1], ['Expected month-end', x => amt(r.live[x[1]]), 1], ['Expected minus planned', x => amt(r.live[x[1]] - r.forecast[x[1]]), 1]], glance),
-      note(`Lowest expected balance ${money(low.live)} on ${nice(low.day)}. Not counted in the balance: overdue payments ${money(sum(r.lapsed.map(p => p.left)))}, late receipts ${money(sum(r.overdue.map(p => p.left)))}.`),
-      note('Daily balance: past days show what happened, today and later show what is expected. Saturdays and Sundays are shaded.'),
+      table([['AED', x => x[0]], ['Forecast (plan)', x => amt(r.forecast[x[1]]), 1], ['Actual to date', x => amt(r.actual[x[1]]), 1], ['Projected month-end (live)', x => amt(r.live[x[1]]), 1], ['Variance (live - plan)', x => amt(r.live[x[1]] - r.forecast[x[1]]), 1]], glance),
+      note(`Lowest expected balance ${money(low.live)} on ${nice(low.day)}. Not counted in the balance: overdue payments ${money(sum(r.lapsed.map(p => p.left)))}, late receipts ${money(sum(r.overdue.map(p => p.left)))}, uncleared cheques dated today or earlier ${money(sum(late.map(c => c.amount)))}.`),
+      note('Live: up to today shows the bank, later days show what is expected. Saturdays and Sundays are shaded.'),
+      todayDue ? note(`Planned for today: ${money(todayDue)}. The live balance counts it only once it is in Bank.`) : [],
       dayTable(),
       h('h3', {}, 'Who we owe (tap to schedule)'),
       table([['Payee', x => x.payee], ['Ref', x => x.ref], ['Owed', x => money(x.owe), 1], ['Scheduled', x => show(x.set), 1], ['Not scheduled', x => money(Math.max(0, x.owe - x.set)), 1]], owe,

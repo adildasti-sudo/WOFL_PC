@@ -51,12 +51,12 @@ test('forecast counts a due cheque once', () => {
   assert.equal(m.closing, 40000);
 });
 
-test('live cash: lapsed stays out, cheques never lapse, instalments share a reference', () => {
+test('live cash: lapsed stays out, late cheques stay out, instalments share a reference', () => {
   const p = (id, day, amount) => ({ id, day, amount, kind: 'out', status: 'Scheduled', ref: 'X' });
   const r = books.monthly({ ...base, bank: [{ day: '2026-10-03', type: 'Supplier payment', ref: 'X', money_out: 100 }], cheques: [{ day: '2026-10-02', amount: 500, status: 'Pending' }] },
     [p(1, '2026-10-02', 100), p(2, '2026-10-05', 300), p(3, '2026-10-20', 200)], [], '2026-10', '2026-10-10');
   assert.deepEqual(r.lapsed.map(x => [x.id, x.left]), [[2, 300]]);
-  assert.equal(r.live.closing, 100000 - 100 - 500 - 200);
+  assert.equal(r.live.closing, 100000 - 100 - 200);
 });
 
 test('a hand-matched bank entry pays only its own planned entry', () => {
@@ -66,8 +66,14 @@ test('a hand-matched bank entry pays only its own planned entry', () => {
 });
 
 const month = (o, plan) => books.monthly({ ...base, setup: { accounts: [{ name: 'A', opening: 1000 }], channels: [] }, ...o }, plan || [], [{ day: '2026-12-01', line: 'Sales', amount: 3100 }], '2026-12', '2026-12-26');
-test('money received today comes off expected sales, it does not remove them', () => {
-  assert.equal(month({ bank: [{ day: '2026-12-26', type: 'Card settlement', money_in: 1 }] }).days[25].expSales, 99);
+test('today is bank only, expected figures start tomorrow', () => {
+  const d = month({ bank: [{ day: '2026-12-26', type: 'Card settlement', money_in: 1 }] }).days;
+  assert.deepEqual([d[25].expSales, d[25].live, d[26].expSales], [0, 1001, 100]);
+});
+test('future months keep a separate forecast balance', () => {
+  const budget = [{ day: '2026-12-01', line: 'Sales', amount: 3100 }];
+  const r = books.monthly({ ...base, setup: { accounts: [{ name: 'A', opening: 1000 }], channels: [] } }, [], budget, '2027-01', '2026-12-26');
+  assert.deepEqual([Math.round(r.forecast.opening), Math.round(r.live.opening)], [4100, 1500]);
 });
 test('a late receipt is listed until matched money arrives', () => {
   const plan = [{ id: 2, day: '2026-12-01', kind: 'in', status: 'Scheduled', amount: 900 }];

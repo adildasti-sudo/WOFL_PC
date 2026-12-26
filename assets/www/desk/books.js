@@ -173,7 +173,7 @@ books.covered = (due, cheques, left) => {
 // Monthly Cashflow: daily forecast (plan), actual (bank) and live (actual to today, then what is still due)
 books.monthly = (data, plan, budget, month, today) => {
   const { setup, bank, cheques } = data, weights = setup.weights || [1, 1, 1, 1, 1, 1, 1];
-  const sum = a => a.reduce((t, x) => t + n(x), 0), key = p => low(p.ref || 'P' + p.id);
+  const sum = a => a.reduce((t, x) => t + n(x), 0);
   const moves = bank.filter(b => low(b.type) !== 'inter-account transfer');
   const cleared = new Set(bank.filter(b => low(b.type) === 'cheque cleared' && b.ref).map(b => low(b.ref)));
   const live = cheques.filter(c => c.status !== 'Cancelled' && c.status !== 'Returned');
@@ -189,16 +189,19 @@ books.monthly = (data, plan, budget, month, today) => {
   const lapsed = due.filter(p => p.day < today && left.get(p) > 0).map(p => ({ ...p, left: left.get(p) }));
   const overdue = coming.filter(p => p.day < today && awaited.get(p) > 0).map(p => ({ ...p, left: awaited.get(p) }));
   let carry = sum(setup.accounts.map(a => a.opening)), m = (setup.opening?.start || '2026-10-01').slice(0, 7), out;
+  let planned_ = carry;
   for (; m <= month;) {
+    // as in the workbook: up to this month the forecast restarts from the real opening, later months follow the forecast
+    const open_ = m <= today.slice(0, 7) ? carry : planned_;
     const [y, mo] = m.split('-').map(Number), count = new Date(Date.UTC(y, mo, 0)).getUTCDate();
     const dates = Array.from({ length: count }, (_, i) => m + '-' + String(i + 1).padStart(2, '0'));
     const w = dates.map(d => n(weights[(new Date(d).getUTCDay() + 6) % 7])), total = sum(w) || 1;
     const line = l => sum(budget.filter(b => b.day.startsWith(m) && b.line === l).map(b => b.amount));
     const sales = line('Sales'), rate = sales ? line('Commission') / sales : 0;
-    let f = carry, l = carry, a = carry;
+    let f = open_, l = carry, a = carry;
     const days = dates.map((d, i) => {
       const on = x => x.day === d, chq = list => list.filter(c => (c.revised || c.day) === d);
-      const planned = plan.filter(on), bankDay = moves.filter(on), ahead = d >= today;
+      const planned = plan.filter(on), bankDay = moves.filter(on), ahead = d > today;
       const r = { day: d, planned, cheques: chq(live), sales: sales * w[i] / total };
       r.other = sum(planned.filter(p => p.kind === 'in' && p.status === 'Scheduled').map(p => p.amount));
       r.sched = sum(due.filter(on).map(p => n(p.amount) - paidByCheque.get(p)));
@@ -209,23 +212,20 @@ books.monthly = (data, plan, budget, month, today) => {
       r.paidChq = sum(bankDay.filter(b => low(b.type) === 'cheque cleared').map(b => b.money_out));
       r.paid = sum(bankDay.map(b => b.money_out)) - r.paidChq;
       r.actual = d > today ? null : (a += r.receipts + r.otherIn - r.paid - r.paidChq);
-      // from today: sales not yet banked, unpaid scheduled entries, and every uncleared cheque (late ones fall today)
-      // money already in today comes off what is still expected
-      const got = d === today ? r.receipts : 0, net = Math.max(0, r.sales * (1 - rate) - got);
-      r.expSales = !ahead ? 0 : got ? net / (1 - rate || 1) : r.sales; r.expFee = r.expSales * rate;
-      const loose = d === today ? sum(bankDay.filter(b => !b.plan_id && !/settlement$|^cash deposit$/.test(low(b.type)) && !coming.some(p => low(b.ref) === key(p))).map(b => b.money_in)) : 0;
-      r.expIn = ahead ? Math.max(0, sum(coming.filter(on).map(p => awaited.get(p))) - loose) : 0;
+      // as in the workbook: up to today the live balance is what the bank shows, after today it is what is expected
+      r.expSales = ahead ? r.sales : 0; r.expFee = r.expSales * rate;
+      r.expIn = ahead ? sum(coming.filter(on).map(p => awaited.get(p))) : 0;
       r.dueSched = ahead ? sum(due.filter(on).map(p => left.get(p))) : 0;
-      r.dueChq = ahead ? sum(open.filter(c => d === today ? (c.revised || c.day) <= d : (c.revised || c.day) === d).map(c => c.amount)) : 0;
+      r.dueChq = ahead ? sum(chq(open).map(c => c.amount)) : 0;
       r.live = l += r.receipts + r.otherIn - r.paid - r.paidChq + r.expSales + r.expIn - r.expFee - r.dueSched - r.dueChq;
       return r;
     });
-    const past = days.filter(d => d.day <= today), next = days.filter(d => d.day >= today), s = (list, k) => sum(list.map(d => d[k]));
+    const past = days.filter(d => d.day <= today), next = days.filter(d => d.day > today), s = (list, k) => sum(list.map(d => d[k]));
     const col = (opening, receipts, other, pay, chq, fee) => ({ opening, receipts, other, inflows: receipts + other, pay, chq, fee, outflows: pay + chq + fee, closing: opening + receipts + other - pay - chq - fee });
-    out = { days, lapsed, overdue, forecast: col(carry, s(days, 'sales'), s(days, 'other'), s(days, 'sched'), s(days, 'chq'), s(days, 'fee')),
+    out = { days, lapsed, overdue, forecast: col(open_, s(days, 'sales'), s(days, 'other'), s(days, 'sched'), s(days, 'chq'), s(days, 'fee')),
       actual: col(carry, s(past, 'receipts'), s(past, 'otherIn'), s(past, 'paid'), s(past, 'paidChq'), 0),
       live: col(carry, s(past, 'receipts') + s(next, 'expSales'), s(past, 'otherIn') + s(next, 'expIn'), s(past, 'paid') + s(next, 'dueSched'), s(past, 'paidChq') + s(next, 'dueChq'), s(next, 'expFee')) };
-    carry = out.live.closing;
+    carry = out.live.closing; planned_ = out.forecast.closing;
     m = new Date(Date.UTC(y, mo, 1)).toISOString().slice(0, 7);
   }
   return out;
