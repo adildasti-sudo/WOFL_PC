@@ -116,30 +116,47 @@ const monthField = (label, months, all) => {
 };
 
 // an inactive branch keeps its old entries but is no longer offered for new ones
-let branchesOpen = false;
 const inactive = () => setup.inactive || [];
 const active = list => list.filter(b => !inactive().includes(b));
 const saveSetup = async (key, value) => ok(await sb.from('cd_setup').upsert({ key, value }));
-function branchPanel() {
-  const [nl, name] = field('New branch name'), msg = h('span', { className: 'msg', role: 'status' });
-  const run = async job => {
-    try { await job(); await reload(); draw(); }
-    catch (e) { msg.textContent = e.message; }
-  };
-  const add = h('form', { className: 'bar' }, nl, h('button', { className: 'main' }, 'Add branch'));
-  add.onsubmit = e => {
-    e.preventDefault();
-    const n = name.value.trim();
-    if (!n) { msg.textContent = 'Type the branch name.'; return; }
-    if ([...setup.branches, ...setup.sites].some(b => b.toLowerCase() === n.toLowerCase())) { msg.textContent = 'This name already exists.'; return; }
-    run(async () => { await saveSetup('sites', [...setup.sites, n]); await saveSetup('branches', [...setup.branches, n]); });
-  };
-  const list = setup.branches.map(b => {
-    const off = inactive().includes(b);
-    return h('div', { className: 'bar' }, h('span', {}, off ? `${b} (inactive)` : b),
-      h('button', { type: 'button', onclick: () => run(() => saveSetup('inactive', off ? inactive().filter(x => x !== b) : [...inactive(), b])) }, off ? 'Make active' : 'Make inactive'));
+const COMPANY = [['name', 'Company name'], ['address', 'Address'], ['tel', 'Tel', 'tel'], ['phone', 'Phone number', 'tel'], ['email', 'Email address', 'email'], ['trn', 'TRN no.']];
+const BRANCH = [['building', 'Building / shop no.'], ['street', 'Street'], ['area', 'Area'], ['city', 'City / emirate'], ['country', 'Country'], ['pobox', 'PO Box'],
+  ['contact', 'Contact person'], ['tel', 'Tel', 'tel'], ['phone', 'Phone number', 'tel'], ['email', 'Email address', 'email']];
+const detailFields = (list, saved) => {
+  const made = list.map(([key, label, type]) => [key, ...field(label, type)]);
+  setValues(made.map(([key, , i]) => [i, saved[key]]));
+  return { grid: h('div', { className: 'grid' }, made.map(x => x[1])), read: () => Object.fromEntries(made.map(([key, , i]) => [key, i.value.trim()])) };
+};
+const openPanels = new Set();
+const panel = (id, title, ...body) => h('details', { className: 'card', open: openPanels.has(id), ontoggle: e => openPanels[e.target.open ? 'add' : 'delete'](id) }, h('summary', {}, title), body);
+
+function companyDetails() {
+  const co = detailFields(COMPANY, setup.company || {});
+  return panel('company', 'Company details' + (setup.company?.name ? ': ' + setup.company.name : ''),
+    form(co.grid, () => saveSetup('company', { ...setup.company, ...co.read() })));
+}
+function branchDetails() {
+  const info = setup.branch_info || {};
+  const rows = setup.branches.map(b => {
+    const d = detailFields(BRANCH, info[b] || {}), off = inactive().includes(b);
+    const f = form(d.grid, () => saveSetup('branch_info', { ...info, [b]: d.read() }));
+    f.lastChild.append(h('button', { type: 'button', onclick: async e => {
+      try { await saveSetup('inactive', off ? inactive().filter(x => x !== b) : [...inactive(), b]); await reload(); draw(); }
+      catch (err) { e.target.textContent = err.message; }
+    } }, off ? 'Make active' : 'Make inactive'));
+    return panel('branch ' + b, off ? b + ' (inactive)' : b, f);
   });
-  return h('details', { className: 'card', open: branchesOpen, ontoggle: e => { branchesOpen = e.target.open; } }, h('summary', {}, 'Branches'), list, add, msg);
+  const [nl, name] = field('Branch name'), d = detailFields(BRANCH, {});
+  const add = form([nl, d.grid], async () => {
+    const n = name.value.trim();
+    if (!n) throw new Error('Type the branch name.');
+    if ([...setup.branches, ...setup.sites].some(b => b.toLowerCase() === n.toLowerCase())) throw new Error('This name already exists.');
+    await saveSetup('branch_info', { ...info, [n]: d.read() });
+    await saveSetup('sites', [...setup.sites, n]);
+    await saveSetup('branches', [...setup.branches, n]);
+  });
+  add.lastChild.firstChild.textContent = 'Add branch';
+  return [h('h3', {}, 'Branches'), ...rows, panel('new branch', '+ Add branch', add)];
 }
 
 const field = (label, type = 'text', options) => {
@@ -257,7 +274,7 @@ function purchase(v) {
   const f = form(body, async () => {
     const items = clean();
     if (!day.value || !no.value.trim() || !items.length || items.some(l => !(l.qty > 0) || !(l.price > 0))) throw new Error('Enter date, PO no., and a quantity and price for every item.');
-    ok(await sb.from('cd_setup').upsert({ key: 'company', value: { name: cName.value.trim(), trn: cTrn.value.trim(), address: cAddr.value.trim() } }));
+    ok(await sb.from('cd_setup').upsert({ key: 'company', value: { ...co, name: cName.value.trim(), trn: cTrn.value.trim(), address: cAddr.value.trim() } }));
     await write('cd_pos', { day: day.value, po_no: no.value.trim(), supplier: v.name, lines: items, vat_rate: +vat.value, amount: sums().gross, delivery_date: due.value || null, branch: to.value || null, quote_ref: quote.value || null, terms: terms.value || null, notes: notes.value || null }, p?.id);
     poEdit = null;
   });
@@ -274,7 +291,7 @@ function printPo(p, v) {
   const line = (label, value) => value ? h('div', {}, `${label}: ${value}`) : '';
   main.replaceChildren(h('div', { className: 'bar noprint' }, h('button', { onclick: () => draw() }, 'Back'), h('button', { className: 'main', onclick: () => print() }, 'Print / save PDF')),
     h('div', { className: 'po' }, h('style', { textContent: '.po{background:#fff;color:#000;padding:24px;max-width:800px;margin:12px auto}.po table{margin:16px 0}.po th,.po td{position:static;background:#fff;color:#000;border-bottom:1px solid #999;white-space:normal}' }),
-      h('h2', {}, co.name || ''), line('Address', co.address), line('TRN', co.trn), h('h3', {}, `Purchase Order ${p.po_no}${p.cancelled ? ' (CANCELLED)' : ''}`), line('Date', nice(p.day)), line('Quotation ref.', p.quote_ref),
+      h('h2', {}, co.name || ''), line('Address', co.address), line('Tel', co.tel), line('Phone', co.phone), line('Email', co.email), line('TRN', co.trn), h('h3', {}, `Purchase Order ${p.po_no}${p.cancelled ? ' (CANCELLED)' : ''}`), line('Date', nice(p.day)), line('Quotation ref.', p.quote_ref),
       h('p', {}, h('b', {}, 'Vendor: ' + v.name), line('Address', v.address), line('TRN', v.trn), line('Contact', [v.contact_name, v.phone].filter(Boolean).join(', '))),
       line('Deliver to', p.branch), line('Delivery date', p.delivery_date && nice(p.delivery_date)), line('Payment terms', p.terms),
       h('table', {}, [['#', 'Item and description', 'Qty', 'Unit', 'Unit price', 'Amount'], ...lines.map((l, n) => [n + 1, [l.item, l.description].filter(Boolean).join(' – '), l.qty, l.unit, money(l.price), money(l.qty * l.price)])].map((r, n) => h('tr', {}, r.map((c, k) => h(n ? 'td' : 'th', { className: k > 3 ? 'n' : '' }, String(c)))))),
@@ -413,7 +430,7 @@ const screens = {
   Home() {
     const month = today().slice(0, 7), m = sales.filter(s => s.day.startsWith(month));
     const card = (t, v) => h('div', { className: 'card' }, h('div', {}, t), h('div', { className: 'big' }, money(v)));
-    return [h('div', { className: 'grid' }, setup.accounts.map(a => card(a.name + ' balance', balance(a))),
+    return [companyDetails(), ...branchDetails(), h('h3', {}, 'Summary'), h('div', { className: 'grid' }, setup.accounts.map(a => card(a.name + ' balance', balance(a))),
       card('Sales this month', sum(m.map(gross))), card('Net after commission', sum(m.map(net))), card('Cash not yet deposited', sum(waiting().map(cash))),
       bills ? [card('Bills unpaid', sum(bills.map(b => Math.max(0, owing(b))))), card('Bills overdue', sum(bills.filter(b => billStatus(b) === 'OVERDUE').map(owing))),
         card('Cheques due in 30 days', sum(cheques.filter(c => chequeStatus(c) === 'Pending' && (c.revised || c.day) <= later(30)).map(c => c.amount)))] : []),
@@ -534,7 +551,6 @@ const screens = {
       day < today() ? note('This date has passed: an unpaid entry here is listed as lapsed.') : [],
       d.planned.map(entry), d.cheques.map(c => h('div', { className: 'card bar' }, `Cheque: ${c.payee} · ${money(c.amount)}`, chip('Open cheque', () => { tab = 'Cheques'; draw(c); }))), f));
     return [...(panel ? [panel] : []), h('div', { className: 'card grid' }, ml, h('button', { type: 'button', className: 'main', onclick: () => draw(fresh(day)) }, '+ Add payment or receipt')),
-      branchPanel(),
       table([['AED', x => x[0]], ['Forecast', x => money(r.forecast[x[1]]), 1], ['Actual to date', x => money(r.actual[x[1]]), 1], ['Live month-end', x => money(r.live[x[1]]), 1], ['Live - forecast', x => money(r.live[x[1]] - r.forecast[x[1]]), 1]], glance),
       note(`Lowest live balance ${money(low.live)} on ${nice(low.day)}. Lapsed, not in the balance: ${money(sum(r.lapsed.map(p => p.left)))}.`),
       table([['Date', x => nice(x.day)], ['Remarks', remarks], ['Plan sales', x => money(x.sales), 1], ['Plan in', x => show(x.other), 1], ['Plan out', x => show(x.day >= today() ? x.dueSched + x.dueChq : x.sched + x.chq), 1], ['Forecast bal.', x => money(x.forecast), 1],
