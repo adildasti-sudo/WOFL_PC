@@ -526,7 +526,13 @@ const screens = {
       return { category: sup?.category || last('category'), site: last('site'), ref: balance ? 'O' + balance.id : '', due };
     };
     const tell = () => { hint.textContent = payee.value ? [category.value || 'No category', site.value || 'Shared', 'Owed ' + money(known().due)].join(' · ') : 'Choose a payee and enter the amount.'; };
-    payee.onchange = () => { const k = known(); setValues([[category, k.category], [site, k.site], [ref, k.ref]]); tell(); };
+    // fill only empty boxes or ones the app filled itself, never something typed
+    const auto = new Map(edit ? [] : [category, site, ref].map(i => [i, i.value]));
+    payee.onchange = () => {
+      const k = known();
+      for (const [i, v] of [[category, k.category], [site, k.site], [ref, k.ref]]) if (!i.value || i.value === auto.get(i)) { setValues([[i, v]]); auto.set(i, i.value); }
+      tell();
+    };
     category.onchange = site.onchange = tell; tell();
     const f = form([h('b', {}, edit ? 'Edit entry' : 'Add payment or receipt'), h('div', { className: 'grid' }, dl, pl, al), hint, h('details', {}, h('summary', {}, 'More details (filled automatically)'), h('div', { className: 'grid' }, kl, cl, sl, tl, rl, nl)), names], async () => {
       if (!date.value || !payee.value.trim() || !(+amount.value > 0)) throw new Error('Enter date, payee and amount.');
@@ -546,16 +552,16 @@ const screens = {
       const save = async change => { try { ok(await sb.from('cd_plan').update(change).eq('id', p.id)); await reload(); draw(); } catch (e) { msg.textContent = e.message; } };
       return h('div', { className: 'bar' }, h('span', {}, `${nice(p.day)} · ${p.payee} · ${money(p.left)}`), to,
         h('button', { type: 'button', onclick: () => { if (to.value >= today()) save({ day: to.value }); } }, 'Reschedule'),
-        h('button', { type: 'button', onclick: e => { if (e.target.textContent === 'Cancel it') e.target.textContent = 'Tap again'; else save({ status: 'Cancelled' }); } }, 'Cancel it'), msg, matchPlan(p));
+        h('button', { type: 'button', onclick: e => { if (e.target.textContent === 'Cancel it') e.target.textContent = 'Tap again'; else save({ status: 'Cancelled' }); } }, 'Cancel it'), msg, p.kind === 'in' ? matchReceipt(p) : matchPlan(p));
     };
     // match a lapsed entry or a late cheque to money already out of the bank
     const lc = v => String(v || '').trim().toLowerCase(), keyOf = p => lc(p.ref || 'P' + p.id);
     const keys = new Set(sched.map(keyOf)), invoices = new Set(bills.map(b => lc(b.invoice_no)));
     const free = bank.filter(b => +b.money_out && !b.plan_id && !['Cheque cleared', 'Inter-account transfer'].includes(b.type));
-    const matcher = (label, amount, lines, change, exact) => {
-      const gap = b => Math.abs(b.money_out - amount);
+    const matcher = (label, amount, lines, change, exact, side = 'money_out', title = 'Match with bank entries') => {
+      const gap = b => Math.abs(b[side] - amount);
       const rows = [...lines].sort((a, b) => gap(a) - gap(b) || b.day.localeCompare(a.day)).slice(0, 40).map(b => ({ b, box: h('input', { type: 'checkbox' }) }));
-      const total = () => sum(rows.filter(x => x.box.checked).map(x => x.b.money_out));
+      const total = () => sum(rows.filter(x => x.box.checked).map(x => x.b[side]));
       const info = h('b'), msg = h('span', { className: 'msg' });
       const go = h('button', { type: 'button', onclick: async () => {
         const ticked = rows.filter(x => x.box.checked);
@@ -567,12 +573,16 @@ const screens = {
         catch (e) { msg.textContent = e.message + ' Some entries may be matched; reload and check.'; }
       } }, 'Match ticked');
       const list = h('div', { onchange: () => { info.textContent = `Ticked ${money(total())} of ${money(amount)}`; } },
-        rows.map(x => h('label', { className: 'pick' }, x.box, `${nice(x.b.day)} · ${money(x.b.money_out)} · ${x.b.payee || x.b.category || x.b.type}${x.b.ref ? ' · ' + x.b.ref : ''}`)));
-      return h('div', {}, label ? h('div', {}, label) : [], h('details', {}, h('summary', {}, 'Match with bank entries'), list, h('div', { className: 'bar' }, go, info, msg)));
+        rows.map(x => h('label', { className: 'pick' }, x.box, `${nice(x.b.day)} · ${money(x.b[side])} · ${x.b.payee || x.b.category || x.b.type}${x.b.ref ? ' · ' + x.b.ref : ''}`)));
+      return h('div', {}, label ? h('div', {}, label) : [], h('details', {}, h('summary', {}, title), list, h('div', { className: 'bar' }, go, info, msg)));
     };
     // keep any reference that gets replaced
     const reref = (b, ref) => ({ ref, notes: b.ref && b.ref !== ref ? `${b.notes || ''} (was ref ${b.ref})`.trim() : b.notes });
     const matchPlan = p => matcher('', p.left, free.filter(b => !keys.has(lc(b.ref))), b => ({ plan_id: p.id, ...(p.ref ? reref(b, p.ref) : {}) }));
+    // a receipt is matched only against money coming in; sales settlements are not offered
+    const coming = plan.filter(p => p.status === 'Scheduled' && p.kind === 'in'), awaited = books.awaited(coming, bank);
+    const incoming = bank.filter(b => +b.money_in && !b.plan_id && !/settlement$|^cash deposit$|^inter-account transfer$/i.test(b.type) && !coming.some(p => lc(b.ref) === keyOf(p)));
+    const matchReceipt = p => matcher('', p.left, incoming, b => ({ plan_id: p.id, ...(p.ref ? reref(b, p.ref) : {}) }), false, 'money_in', 'Match with money received');
     const late = cheques.filter(c => chequeStatus(c) === 'Pending' && (c.revised || c.day) <= today());
     const matchCheque = c => c.cheque_no
       ? matcher(`${nice(c.revised || c.day)} · ${c.payee} · no. ${c.cheque_no} · ${money(c.amount)}`, c.amount,
@@ -601,16 +611,26 @@ const screens = {
       if (!who.value.trim() || !(+much.value > 0)) throw new Error('Enter who and how much.');
       await write('cd_owed', { payee: who.value.trim(), amount: +much.value, notes: why.value || null }, typed?.id);
     }, typed && (async () => { ok(await sb.from('cd_owed').delete().eq('id', typed.id)); }));
-    const entry = p => p.status === 'Scheduled' && unpaidNow.get(p) !== 0
-      ? h('div', { className: 'card' }, move({ ...p, left: unpaidNow.get(p) ?? p.amount }), chip('Edit', () => draw(p)))
-      : h('div', { className: 'card bar' }, `${p.payee} · ${money(p.amount)} · ${unpaidNow.get(p) === 0 ? 'Paid' : p.status}`, chip('Edit', () => draw(p)));
+    const byCheque = books.covered(sched, cheques, unpaidNow);
+    const entry = p => {
+      const receipt = p.kind === 'in', rest = receipt ? awaited.get(p) : unpaidNow.get(p) - (byCheque.get(p) || 0);
+      const matched = receipt && bank.some(b => b.plan_id === p.id);
+      if (p.status === 'Scheduled' && rest !== 0) return h('div', { className: 'card' }, move({ ...p, left: rest ?? p.amount }),
+        byCheque.get(p) ? note(`A cheque covers ${money(byCheque.get(p))} of this invoice, so that part is counted once.`) : [], chip('Edit', () => draw(p)), matched ? chip('Unmatch', () => unmatchReceipt(p)) : []);
+      const state = p.status !== 'Scheduled' ? p.status : receipt ? 'Received' : byCheque.get(p) ? 'Covered by cheque, counted once' : 'Paid';
+      return h('div', { className: 'card bar' }, `${p.payee} · ${money(p.amount)} · ${state}`, chip('Edit', () => draw(p)), matched ? chip('Unmatch', () => unmatchReceipt(p)) : []);
+    };
+    const unmatchReceipt = async p => {
+      try { for (const b of bank.filter(b => b.plan_id === p.id)) await write('cd_bank', { plan_id: null, ...(p.ref && b.ref === p.ref ? { ref: null } : {}) }, b.id); await reload(); draw(); }
+      catch (e) { alert(e.message); }
+    };
     const panel = row && !row.typed && h('div', { className: 'over', role: 'dialog' }, h('div', {},
       h('div', { className: 'bar' }, h('b', { className: 'big' }, nice(day)), chip('Close', () => draw())),
       day < today() ? note('This date has passed: an unpaid entry here is listed as lapsed.') : [],
       d.planned.map(entry), d.cheques.map(c => h('div', { className: 'card bar' }, `Cheque: ${c.payee} · ${money(c.amount)}`, chip('Open cheque', () => { tab = 'Cheques'; draw(c); }))), f));
     return [...(panel ? [panel] : []), h('div', { className: 'card grid' }, ml, h('button', { type: 'button', className: 'main', onclick: () => draw(fresh(day)) }, '+ Add payment or receipt')),
       table([['AED', x => x[0]], ['Forecast', x => money(r.forecast[x[1]]), 1], ['Actual to date', x => money(r.actual[x[1]]), 1], ['Live month-end', x => money(r.live[x[1]]), 1], ['Live - forecast', x => money(r.live[x[1]] - r.forecast[x[1]]), 1]], glance),
-      note(`Lowest live balance ${money(low.live)} on ${nice(low.day)}. Lapsed, not in the balance: ${money(sum(r.lapsed.map(p => p.left)))}.`),
+      note(`Lowest live balance ${money(low.live)} on ${nice(low.day)}. Lapsed, not in the balance: ${money(sum(r.lapsed.map(p => p.left)))}. Late receipts, not in the balance: ${money(sum(r.overdue.map(p => p.left)))}.`),
       table([['Date', x => nice(x.day)], ['Remarks', remarks], ['Plan sales', x => money(x.sales), 1], ['Plan in', x => show(x.other), 1], ['Plan out', x => show(x.day >= today() ? x.dueSched + x.dueChq : x.sched + x.chq), 1], ['Forecast bal.', x => money(x.forecast), 1],
         ['Actual in', x => show(x.receipts + x.otherIn), 1], ['Actual out', x => show(x.paid + x.paidChq), 1], ['Live bal.', x => money(x.live), 1]], r.days, x => { dayPick = x.day; draw(fresh(x.day)); }),
       h('h3', {}, 'Who we owe (tap to schedule)'),
@@ -620,6 +640,7 @@ const screens = {
       h('h3', {}, 'Paid this month'),
       done.length ? table([['Paid on', x => nice(x.on)], ['Payee', x => x.payee], ['Amount', x => money(x.amount), 1], ['How', x => x.how], ['Status', () => 'Paid']], done, unmatch) : note('Nothing paid yet.'), undo,
       ...(r.lapsed.length ? [h('div', { className: 'card' }, h('b', {}, 'Lapsed payments'), r.lapsed.map(move))] : []),
+      ...(r.overdue.length ? [h('div', { className: 'card' }, h('b', {}, 'Late receipts'), r.overdue.map(move))] : []),
       ...(late.length ? [h('div', { className: 'card' }, h('b', {}, 'Cheques not yet cleared'), late.map(matchCheque))] : [])];
   },
   Sales(row) {
@@ -848,12 +869,14 @@ const screens = {
     if (report === 'Chart of accounts') return [...out, ...chartOfAccounts(row)];
     if (!setup.opening) out.push(h('p', { className: 'msg' }, 'Opening balances are not loaded yet. Run the opening-balances file in Supabase.'));
     if (report === 'Profit and loss') out.push(grid([flow('Sales', t => t.revenue), flow('Commission', t => t.commission),
-      ...Object.keys(at.at(-1).costs).sort().map(c => flow(c, t => t.costs[c] || 0)), flow('Total costs', t => t.costTotal), flow('NET PROFIT', t => t.profit)], true));
+      ...Object.keys(at.at(-1).costs).sort().map(c => flow(c, t => t.costs[c] || 0)), flow('Total costs', t => t.costTotal),
+      ...Object.keys(at.at(-1).income).sort().map(c => flow('Other income: ' + c, t => t.income[c] || 0)), flow('NET PROFIT', t => t.profit)], true));
     else if (report === 'Balance sheet') out.push(grid([level('Cash and bank', t => t.cash), level('Owed to you (incl. cash not banked)', t => t.receivables), level('Prepayments and deposits', t => t.prepayments),
-      level('Equipment and fit-out', t => t.assets), level('Loans, drawings and deposits paid', t => t.other), level('TOTAL ASSETS', t => t.totalAssets), level('Bills and accruals unpaid', t => t.payables), level('VAT / tax (minus = paid ahead)', t => t.vat),
-      level('Owner capital and funding', t => t.capital), level('Profit to date', t => t.profit), level('TOTAL LIABILITIES AND EQUITY', t => t.totalFunds), level('Difference (should be 0)', t => Math.round((t.totalAssets - t.totalFunds) * 100) / 100 || 0)]));
-    else if (report === 'Cash flow') out.push(grid([flow('Received from sales', t => t.receipts), flow('Paid to run the business', t => -(t.paid + t.tax)), flow('Equipment and fit-out', t => -t.capexPaid),
-      flow('Loans, drawings and deposits paid', t => -t.other), flow('Owner funding and other receipts', t => t.funding + t.transfers), flow('NET CASH CHANGE', t => t.receipts - t.paid - t.tax - t.capexPaid + t.funding + t.transfers - t.other), level('Closing cash', t => t.cash)], false));
+      level('Equipment and fit-out', t => t.assets), level('Loans, drawings and deposits paid', t => t.other), level('Other assets', t => t.holdings), level('TOTAL ASSETS', t => t.totalAssets), level('Bills and accruals unpaid', t => t.payables), level('VAT / tax (minus = paid ahead)', t => t.vat),
+      level('Owner capital and funding', t => t.capital), level('Profit to date', t => t.profit), level('Other liabilities', t => t.liabilities), level('Equity accounts', t => t.equity), level('TOTAL LIABILITIES AND EQUITY', t => t.totalFunds), level('Difference (should be 0)', t => Math.round((t.totalAssets - t.totalFunds) * 100) / 100 || 0)]));
+    else if (report === 'Cash flow') out.push(grid([flow('Received from sales and other income', t => t.receipts + t.otherReceipts), flow('Paid to run the business', t => -(t.paid + t.tax)), flow('Equipment and fit-out', t => -t.capexPaid),
+      flow('Loans, drawings and deposits paid', t => -t.other), flow('Asset, liability and equity accounts', t => -t.moved),
+      flow('Owner funding and other receipts', t => t.funding + t.transfers), flow('NET CASH CHANGE', t => t.receipts + t.otherReceipts - t.paid - t.tax - t.capexPaid + t.funding + t.transfers - t.other - t.moved), level('Closing cash', t => t.cash)], false));
     else {
       const [ml, pick] = monthField('Select month', months, true); pick.value = months.includes(month) ? month : ''; pick.onchange = () => { month = pick.value; draw(); }; out[0].append(ml);
       const i = months.indexOf(month), now = i < 0 ? at.at(-1) : at[i], before = i > 0 ? at[i - 1] : zero;

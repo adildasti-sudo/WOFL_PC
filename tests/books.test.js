@@ -64,3 +64,30 @@ test('a hand-matched bank entry pays only its own planned entry', () => {
   const left = books.remaining([a, b], [{ money_out: 100, plan_id: 2 }], p => 'P' + p.id);
   assert.deepEqual([left.get(a), left.get(b)], [100, 0]);
 });
+
+const month = (o, plan) => books.monthly({ ...base, setup: { accounts: [{ name: 'A', opening: 1000 }], channels: [] }, ...o }, plan || [], [{ day: '2026-12-01', line: 'Sales', amount: 3100 }], '2026-12', '2026-12-26');
+test('money received today comes off expected sales, it does not remove them', () => {
+  assert.equal(month({ bank: [{ day: '2026-12-26', type: 'Card settlement', money_in: 1 }] }).days[25].expSales, 99);
+});
+test('a late receipt is listed until matched money arrives', () => {
+  const plan = [{ id: 2, day: '2026-12-01', kind: 'in', status: 'Scheduled', amount: 900 }];
+  assert.deepEqual(month({}, plan).overdue.map(p => p.left), [900]);
+  assert.deepEqual(month({ bank: [{ day: '2026-12-03', type: 'Other receipt', money_in: 900, plan_id: 2 }] }, plan).overdue, []);
+});
+test('a cheque and a scheduled payment for one invoice are deducted once', () => {
+  const plan = [{ id: 1, day: '2026-12-28', kind: 'out', status: 'Scheduled', amount: 500, ref: 'I1' }];
+  const cheques = [{ day: '2026-12-28', status: 'Pending', amount: 500, bill_refs: 'I1' }];
+  const day = month({ cheques }, plan).days[27];
+  assert.deepEqual([day.sched, day.dueSched, day.dueChq], [0, 0, 500]);
+});
+
+test('account types decide the report line, and the balance sheet still balances', () => {
+  const types = { Kit: 'Fixed Asset', Stock: 'Other Current Asset', Tips: 'Other Current Liability', Draws: 'Equity', Extra: 'Income', Food: 'Cost of Goods Sold' };
+  const account_info = Object.fromEntries(Object.entries(types).map(([k, type]) => [k, { type }]));
+  const line = (category, money_out, money_in) => ({ day: '2026-10-05', type: 'Other payment', category, money_out, money_in });
+  const t = run({ setup: { ...base.setup, account_info, suppliers: [{ name: 'S', category: 'Kit' }] }, bills: [bill],
+    bank: [pay({ type: 'Supplier payment', ref: '100' }), line('Stock', 50), line('Tips', 30), line('Draws', 20), line('Extra', 0, 70), line('Food', 5), line('Stock', 0, 10)] });
+  balanced(t);
+  assert.deepEqual([t.assets, t.holdings, t.liabilities, t.equity, t.incomeTotal, t.costTotal], [10000, 40, -30, -20, 70, 5]);
+  assert.equal(t.receipts + t.otherReceipts - t.paid - t.tax - t.capexPaid + t.funding + t.transfers - t.other - t.moved, t.cash - 100000);
+});
