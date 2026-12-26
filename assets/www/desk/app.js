@@ -501,12 +501,12 @@ const screens = {
     if (!m) return [h('p', { className: 'msg' }, 'Load the budget first.')];
     const r = books.monthly({ setup: { ...setup, suppliers }, bank, bills, cheques }, plan, budget, m, today());
     const day = row ? row.day : dayPick.startsWith(m) ? dayPick : today().startsWith(m) ? today() : m + '-01', d = r.days.find(x => x.day === day);
-    const glance = [['Opening balance', 'opening'], ['Sales receipts', 'receipts'], ['Other inflows', 'other'], ['Total inflows', 'inflows'], ['Payments and bills', 'pay'], ['Cheques', 'chq'], ['Commission', 'fee'], ['Total outflows', 'outflows'], ['Closing balance', 'closing']];
+    const glance = [['Opening balance', 'opening'], ['Sales receipts', 'receipts'], ['Other money in', 'other'], ['Total money in', 'inflows'], ['Payments and bills', 'pay'], ['Cheques', 'chq'], ['Commission', 'fee'], ['Total money out', 'outflows'], ['Closing balance', 'closing']];
     const low = r.days.reduce((a, x) => x.live < a.live ? x : a);
     const show = v => v ? money(v) : '';
     const chip = (text, go) => h('button', { type: 'button', className: 'chip', onclick: e => { e.stopPropagation(); go(); } }, text);
-    const remarks = x => [...x.planned.filter(p => p.status === 'Scheduled').map(p => chip(`${p.payee} ${money(p.amount)}`, () => draw(p))),
-      ...x.cheques.map(c => chip(`Cheque ${c.payee} ${money(c.amount)}`, () => { tab = 'Cheques'; draw(c); }))];
+    const remarks = x => [...x.planned.filter(p => p.status === 'Scheduled').map(p => chip(`${money(p.amount)} ${p.payee}`, () => draw(p))),
+      ...x.cheques.map(c => chip(`${money(c.amount)} Cheque ${c.payee}`, () => { tab = 'Cheques'; draw(c); }))];
     const fresh = on => ({ day: on, kind: 'out', status: 'Scheduled' });
     // entry for the chosen day
     const [dl, date] = field('Date', 'date'), [kl, kind] = field('Type', '', ['out', 'in']), [pl, payee] = field('Payee / description'), [al, amount] = field('Amount', 'number');
@@ -541,6 +541,23 @@ const screens = {
     }, edit && (async () => { ok(await sb.from('cd_plan').delete().eq('id', edit.id)); }));
     if (edit && row.kind !== 'in') f.lastChild.append(h('button', { type: 'button', onclick: () => { tab = 'Bank'; draw({ day: today(), account: setup.accounts[0].name, type: 'Supplier payment', category: row.category, site: row.site, payee: row.payee, ref: row.ref || 'P' + row.id, money_out: row.amount }); } }, 'Record as paid'));
     const note = x => h('p', {}, x);
+    const amt = v => h('span', { className: v < -0.005 ? 'neg' : '' }, money(v));
+    // one money-in, money-out and balance column: actual for past days, actual plus expected from today
+    const moneyIn = x => x.receipts + x.otherIn + x.expSales - x.expFee + x.expIn, moneyOut = x => x.paid + x.paidChq + x.dueSched + x.dueChq;
+    const weekday = d => new Date(d + 'T00:00').toLocaleDateString('en-GB', { weekday: 'short' });
+    const dayTable = () => {
+      const el = table([['Date and items', x => [h('div', {}, `${weekday(x.day)} ${+x.day.slice(8)}`), x.day === today() ? h('div', {}, 'Today') : '', ...remarks(x)]], ['Money in', x => show(moneyIn(x)), 1], ['Money out', x => show(moneyOut(x)), 1], ['Balance', x => amt(x.live), 1]],
+        r.days, x => { dayPick = x.day; draw(fresh(x.day)); });
+      el.classList.add('days');
+      el.querySelectorAll('tbody tr').forEach((tr, i) => {
+        const d = r.days[i].day;
+        if (['Sat', 'Sun'].includes(weekday(d))) tr.classList.add('weekend');
+        if (d === today()) tr.classList.add('today');
+      });
+      el.firstChild.append(h('tfoot', {}, h('tr', {}, h('td', { className: 'first' }, 'Total'), h('td', { className: 'n' }, money(sum(r.days.map(moneyIn)))), h('td', { className: 'n' }, money(sum(r.days.map(moneyOut)))),
+        h('td', { className: 'n' }, amt(r.days.at(-1).live)))));
+      return el;
+    };
     const sched = plan.filter(p => p.status === 'Scheduled' && p.kind !== 'in'), left = books.remaining(sched, bank, p => p.ref || 'P' + p.id);
     const booked = ref => sum(sched.filter(p => p.day >= today() && p.ref?.toLowerCase() === ref.toLowerCase()).map(p => left.get(p)));
     const onCheque = new Set(cheques.filter(c => chequeStatus(c) === 'Pending').flatMap(c => String(c.bill_refs || '').split(',').map(x => x.trim().toLowerCase())));
@@ -605,12 +622,14 @@ const screens = {
       } }, `Unmatch ${x.payee} ${money(x.amount)}`));
     };
     const typed = row?.typed ? row : null;
-    const [ol, who] = field('Who we owe'), [ml2, much] = field('Total amount', 'number'), [xl, why] = field('Notes');
-    if (typed) setValues([[who, typed.payee], [much, typed.amount], [why, typed.notes]]);
-    const balanceForm = form([h('b', {}, typed ? 'Edit typed balance' : 'Add a balance we owe (no bill)'), h('div', { className: 'grid' }, ol, ml2, xl)], async () => {
-      if (!who.value.trim() || !(+much.value > 0)) throw new Error('Enter who and how much.');
-      await write('cd_owed', { payee: who.value.trim(), amount: +much.value, notes: why.value || null }, typed?.id);
-    }, typed && (async () => { ok(await sb.from('cd_owed').delete().eq('id', typed.id)); }));
+    const editBalance = () => {
+      const [ol, who] = field('Who we owe'), [ml2, much] = field('Total amount', 'number'), [xl, why] = field('Notes');
+      setValues([[who, typed.payee], [much, typed.amount], [why, typed.notes]]);
+      return h('div', { className: 'over', role: 'dialog' }, h('div', {}, form([h('b', {}, 'Edit typed balance'), h('div', { className: 'grid' }, ol, ml2, xl)], async () => {
+        if (!who.value.trim() || !(+much.value > 0)) throw new Error('Enter who and how much.');
+        await write('cd_owed', { payee: who.value.trim(), amount: +much.value, notes: why.value || null }, typed.id);
+      }, async () => { ok(await sb.from('cd_owed').delete().eq('id', typed.id)); })));
+    };
     const byCheque = books.covered(sched, cheques, unpaidNow);
     const entry = p => {
       const receipt = p.kind === 'in', rest = receipt ? awaited.get(p) : unpaidNow.get(p) - (byCheque.get(p) || 0);
@@ -628,15 +647,15 @@ const screens = {
       h('div', { className: 'bar' }, h('b', { className: 'big' }, nice(day)), chip('Close', () => draw())),
       day < today() ? note('This date has passed: an unpaid entry here is listed as lapsed.') : [],
       d.planned.map(entry), d.cheques.map(c => h('div', { className: 'card bar' }, `Cheque: ${c.payee} · ${money(c.amount)}`, chip('Open cheque', () => { tab = 'Cheques'; draw(c); }))), f));
-    return [...(panel ? [panel] : []), h('div', { className: 'card grid' }, ml, h('button', { type: 'button', className: 'main', onclick: () => draw(fresh(day)) }, '+ Add payment or receipt')),
-      table([['AED', x => x[0]], ['Forecast', x => money(r.forecast[x[1]]), 1], ['Actual to date', x => money(r.actual[x[1]]), 1], ['Live month-end', x => money(r.live[x[1]]), 1], ['Live - forecast', x => money(r.live[x[1]] - r.forecast[x[1]]), 1]], glance),
-      note(`Lowest live balance ${money(low.live)} on ${nice(low.day)}. Lapsed, not in the balance: ${money(sum(r.lapsed.map(p => p.left)))}. Late receipts, not in the balance: ${money(sum(r.overdue.map(p => p.left)))}.`),
-      table([['Date', x => nice(x.day)], ['Remarks', remarks], ['Plan sales', x => money(x.sales), 1], ['Plan in', x => show(x.other), 1], ['Plan out', x => show(x.day >= today() ? x.dueSched + x.dueChq : x.sched + x.chq), 1], ['Forecast bal.', x => money(x.forecast), 1],
-        ['Actual in', x => show(x.receipts + x.otherIn), 1], ['Actual out', x => show(x.paid + x.paidChq), 1], ['Live bal.', x => money(x.live), 1]], r.days, x => { dayPick = x.day; draw(fresh(x.day)); }),
+    return [...(panel ? [panel] : []), ...(typed ? [editBalance()] : []), h('div', { className: 'card grid' }, ml, h('button', { type: 'button', className: 'main', onclick: () => draw(fresh(day)) }, '+ Add payment or receipt')),
+      table([['AED', x => x[0]], ['Planned', x => amt(r.forecast[x[1]]), 1], ['Actual so far', x => amt(r.actual[x[1]]), 1], ['Expected month-end', x => amt(r.live[x[1]]), 1], ['Expected minus planned', x => amt(r.live[x[1]] - r.forecast[x[1]]), 1]], glance),
+      note(`Lowest expected balance ${money(low.live)} on ${nice(low.day)}. Not counted in the balance: overdue payments ${money(sum(r.lapsed.map(p => p.left)))}, late receipts ${money(sum(r.overdue.map(p => p.left)))}.`),
+      note('Daily balance: past days show what happened, today and later show what is expected. Saturdays and Sundays are shaded.'),
+      dayTable(),
       h('h3', {}, 'Who we owe (tap to schedule)'),
       table([['Payee', x => x.payee], ['Ref', x => x.ref], ['Owed', x => money(x.owe), 1], ['Scheduled', x => show(x.set), 1], ['Not scheduled', x => money(Math.max(0, x.owe - x.set)), 1]], owe,
         x => draw({ day: today(), kind: 'out', payee: x.payee, amount: Math.max(0, Math.round((x.owe - x.set) * 100) / 100) || '', ref: x.ref, site: x.site, category: x.category, status: 'Scheduled' })),
-      balanceForm, ...(owed.length ? [table([['Typed balance', o => o.payee], ['Total', o => money(o.amount), 1], ['Still owed', o => money(balances.get(o)), 1]], owed, o => draw({ ...o, typed: true, day }))] : []),
+      ...(owed.length ? [table([['Typed balance', o => o.payee], ['Total', o => money(o.amount), 1], ['Still owed', o => money(balances.get(o)), 1]], owed, o => draw({ ...o, typed: true, day }))] : []),
       h('h3', {}, 'Paid this month'),
       done.length ? table([['Paid on', x => nice(x.on)], ['Payee', x => x.payee], ['Amount', x => money(x.amount), 1], ['How', x => x.how], ['Status', () => 'Paid']], done, unmatch) : note('Nothing paid yet.'), undo,
       ...(r.lapsed.length ? [h('div', { className: 'card' }, h('b', {}, 'Lapsed payments'), r.lapsed.map(move))] : []),
