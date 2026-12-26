@@ -557,6 +557,7 @@ function vendorBills(vendor, row, po) {
 }
 
 const screens = {
+  Reports: () => reportsScreen(),
   Home() {
     const month = today().slice(0, 7), m = sales.filter(s => s.day.startsWith(month));
     const show = key => { drill = drill === key ? '' : key; draw(); main.querySelector('#drill')?.scrollIntoView({ block: 'nearest' }); };
@@ -1143,6 +1144,324 @@ function statement(s) {
     table([['Date', r => nice(r.day)], ['Type', r => r.what], ['Ref', r => r.ref], ['Invoice', r => r.debit ? money(r.debit) : '', 1], ['Paid / credit', r => r.credit ? money(r.credit) : '', 1], ['Balance', r => money(r.balance), 1]], rows)];
 }
 
+// Reports tab. Every report is a plain model { head, rows, total } so the screen, the drill-down and the
+// Excel / PDF files all show the same numbers. A row is { c: cells, d: {column: () => detail model}, open, strong }.
+let repId = 'pl', repFrom = '', repTo = '', repAccount = '';
+window.woflClient = () => sb; // export.js prints who made the file
+const REPORTS = [
+  ['Financial statements', [['pl', 'Profit and loss'], ['bs', 'Balance sheet'], ['cf', 'Cash flow'], ['branch', 'Profit by branch']]],
+  ['Sales', [['sday', 'Sales by day'], ['sbranch', 'Sales by branch'], ['schannel', 'Sales by channel']]],
+  ['Vendors and bills', [['ageing', 'Amounts owed (ageing)'], ['bills', 'Bills'], ['vpay', 'Payments to vendors'], ['cheques', 'Cheques']]],
+  ['Bank and expenses', [['statement', 'Account statement'], ['spend', 'Spending by category'], ['types', 'Money in and out by type']]],
+];
+const cents = v => Math.round((+v || 0) * 100) / 100 || 0;
+const dayBefore = d => new Date(Date.parse(d) - 864e5).toISOString().slice(0, 10);
+const monthEnd = m => new Date(Date.UTC(+m.slice(0, 4), +m.slice(5, 7), 0)).toISOString().slice(0, 10);
+const inRange = d => d >= repFrom && d <= repTo;
+const columnTotal = (rows, i) => cents(sum(rows.map(r => r.c[i])));
+const totalRow = (head, rows, from = 1) => ['Total', ...head.slice(1).map((_, i) => i + 1 >= from ? columnTotal(rows, i + 1) : '')];
+
+// one line of an entry list, whatever kind of record it is
+function describe(x) {
+  if (!x) return { day: '', kind: 'Opening balance', text: '' };
+  if (sales.includes(x)) return { day: x.day, kind: 'Sale', text: x.branch || '', open: () => { tab = 'Sales'; draw(x); } };
+  if (bank.includes(x)) return { day: x.day, kind: x.type || 'Bank', text: [x.payee || x.category, x.ref].filter(Boolean).join(' · '), open: () => { tab = 'Bank'; draw(x); } };
+  if (bills.includes(x)) return { day: x.day, kind: 'Bill', text: `${x.supplier} · ${x.invoice_no}`, open: () => { tab = 'Vendors'; openVendor = x.supplier; mode = ''; draw(x); } };
+  if (cheques.includes(x)) return { day: x.revised || x.day, kind: 'Cheque', text: [x.payee, x.cheque_no].filter(Boolean).join(' · '), open: () => { tab = 'Cheques'; draw(x); } };
+  return { day: x.day || '', kind: 'Entry', text: x.payee || '' };
+}
+// entries behind a figure: [record, amount] pairs, newest first
+function entries(title, pairs) {
+  const rows = pairs.map(([item, v]) => { const d = describe(item); return { day: d.day, c: [d.day ? nice(d.day) : '', d.kind, d.text, cents(v)], open: d.open }; })
+    .sort((a, b) => b.day.localeCompare(a.day));
+  return { title, head: ['Date', 'Entry', 'Details', 'AED'], rows, total: ['Total', '', '', cents(sum(pairs.map(p => p[1])))] };
+}
+
+// accounting totals on a date, with what each entry added to them
+function ledger() {
+  const data = { setup: { ...setup, suppliers }, sales, bank, bills, cheques, statements };
+  const start = setup.opening?.start || '2026-10-01', seen = new Map();
+  const at = date => {
+    if (!seen.has(date)) {
+      const log = [], t = books(data, date, log), by = new Map();
+      for (const [key, item, v] of log) { const m = by.get(key) || by.set(key, new Map()).get(key); m.set(item, (m.get(item) || 0) + v); }
+      seen.set(date, { t, by });
+    }
+    return seen.get(date);
+  };
+  const zero = () => at('1900-01-01');
+  // what was there before a period: anything earlier than the books belongs to the first period, as in Accounts
+  // only when the report starts in the books' first month, so no month is ever counted twice
+  const prior = from => from <= start && repFrom.slice(0, 7) === start.slice(0, 7) ? zero() : at(dayBefore(from));
+  // a line is a list of [total, sign]; this gives each entry's share of it
+  const parts = (snap, line) => {
+    const out = new Map();
+    for (const [key, sign] of line) {
+      if (key === 'opening') { out.set(null, (out.get(null) || 0) + sign); continue; }
+      for (const [item, v] of snap.by.get(key) || []) out.set(item, (out.get(item) || 0) + sign * v);
+    }
+    return out;
+  };
+  const list = (line, to, before) => {
+    const now = parts(at(to), line), was = before ? parts(before, line) : new Map();
+    return [...new Set([...now.keys(), ...was.keys()])].map(i => [i, (now.get(i) || 0) - (was.get(i) || 0)]).filter(p => Math.abs(p[1]) > 0.004);
+  };
+  return { at, prior, list, start };
+}
+function periods() {
+  const out = [];
+  for (let m = repFrom.slice(0, 7); m <= repTo.slice(0, 7); m = new Date(Date.parse(monthEnd(m)) + 864e5).toISOString().slice(0, 7)) {
+    const from = m + '-01' > repFrom ? m + '-01' : repFrom, to = monthEnd(m) < repTo ? monthEnd(m) : repTo;
+    out.push({ label: monthName(m), from, to });
+  }
+  return out;
+}
+
+// profit and loss, balance sheet and cash flow share one layout; lines are [label, parts, 'level' | '', strong]
+function statementReport(title, make) {
+  const books_ = ledger(), cols = periods(), lines = make(books_);
+  const flows = lines.some(l => l[2] !== 'level');
+  const total = cols.length > 1 && title !== 'Balance sheet';
+  const rows = lines.map(([label, line, type, strong]) => {
+    const level = type === 'level', d = {};
+    const ranges = cols.map(c => ({ name: c.label, to: c.to, before: level ? null : books_.prior(c.from) }));
+    if (total) ranges.push({ name: 'Total', to: repTo, before: level ? null : books_.prior(repFrom) });
+    const c = [label, ...ranges.map((r, i) => {
+      const found = () => books_.list(line, r.to, r.before);
+      d[i + 1] = () => entries(`${label} · ${r.name}`, found());
+      return cents(sum(found().map(p => p[1])));
+    })];
+    return { c, d, strong };
+  });
+  const head = ['AED', ...cols.map(c => c.label), ...(total ? ['Total'] : [])];
+  return { head, rows, note: title === 'Balance sheet' ? 'Each column is the position at the end of that month, or on the To date.' : flows ? 'Actual entries only. Tap a figure to see its entries.' : '' };
+}
+const openingCash = () => sum(setup.accounts.map(a => a.opening));
+const line = (...keys) => keys.map(k => k.startsWith('-') ? [k.slice(1), -1] : [k, 1]);
+
+const builders = {
+  pl: () => statementReport('Profit and loss', b => {
+    const last = b.at(repTo).t, costs = Object.keys(last.costs).sort(), income = Object.keys(last.income).sort();
+    return [['Sales', line('revenue')], ['Commission', line('commission')], ...costs.map(c => [c, line('cost:' + c)]),
+      ['Total costs', line(...costs.map(c => 'cost:' + c)), '', true], ...income.map(c => ['Other income: ' + c, line('income:' + c)]),
+      ['NET PROFIT', line('revenue', '-commission', ...costs.map(c => '-cost:' + c), ...income.map(c => 'income:' + c)), '', true]];
+  }),
+  bs: () => statementReport('Balance sheet', b => {
+    const last = b.at(repTo).t, o = setup.opening || {}, cash = openingCash(), due = +o.receivables || 0, pre = +o.prepayments || 0;
+    const opening = v => ['opening', v];
+    const profit = line('revenue', '-commission', ...Object.keys(last.costs).map(c => '-cost:' + c), ...Object.keys(last.income).map(c => 'income:' + c));
+    const assets = {
+      'Cash and bank': [opening(cash), ...line('cash')], 'Owed to you (incl. cash not banked)': [opening(due), ...line('revenue', '-commission', '-receipts', 'expoFees')],
+      'Prepayments and deposits': [opening(pre), ...line('prepaid')], 'Equipment and fit-out': line('assets'), 'Loans, drawings and deposits paid': line('other'), 'Other assets': line('holdings'),
+    };
+    const funds = {
+      'Bills and accruals unpaid': line('payables'), 'VAT / tax (minus = paid ahead)': line('-tax'), 'Owner capital and funding': [opening(cash + due + pre), ...line('-preStart', 'funding', 'transfers')],
+      'Profit to date': profit, 'Other liabilities': line('liabilities'), 'Equity accounts': line('equity'),
+    };
+    const level = ([label, parts]) => [label, parts, 'level'];
+    const all = side => Object.values(side).flat();
+    return [...Object.entries(assets).map(level), ['TOTAL ASSETS', all(assets), 'level', true], ...Object.entries(funds).map(level),
+      ['TOTAL LIABILITIES AND EQUITY', all(funds), 'level', true], ['Difference (should be 0)', [...all(assets), ...all(funds).map(([k, s]) => [k, -s])], 'level']];
+  }),
+  cf: () => statementReport('Cash flow', () => [
+    ['Received from sales and other income', line('receipts', 'otherReceipts')], ['Paid to run the business', line('-paid', '-tax')], ['Equipment and fit-out', line('-capexPaid')],
+    ['Loans, drawings and deposits paid', line('-other')], ['Asset, liability and equity accounts', line('-moved')], ['Owner funding and other receipts', line('funding', 'transfers')],
+    ['NET CASH CHANGE', line('receipts', 'otherReceipts', '-paid', '-tax', '-capexPaid', 'funding', 'transfers', '-other', '-moved'), '', true],
+    ['Closing cash', [['opening', openingCash()], ['cash', 1]], 'level', true]]),
+  branch: () => {
+    const b = ledger(), before = b.prior(repFrom);
+    const found = (site, k) => b.list(line(`site:${site}:${k}`), repTo, before), value = (site, k) => sum(found(site, k).map(p => p[1]));
+    const places = Object.keys(b.at(repTo).t.sites).filter(s => s !== 'Shared'), allSales = sum(places.map(s => value(s, 'revenue')));
+    // shared commission and costs are split by each branch's share of sales, as in Accounts
+    const sharedPairs = [...found('Shared', 'costs')], sharedFees = value('Shared', 'commission'), shared = value('Shared', 'costs');
+    const rows = places.map(s => {
+      const revenue = value(s, 'revenue'), share = allSales ? revenue / allSales : 0, fees = value(s, 'commission') + sharedFees * share, direct = value(s, 'costs'), part = shared * share;
+      return { c: [s, cents(revenue), cents(fees), cents(direct), cents(part), cents(revenue - fees - direct - part)], d: {
+        1: () => entries(`${s} · Sales`, found(s, 'revenue')), 3: () => entries(`${s} · Own costs`, found(s, 'costs')),
+        4: () => entries(`All shared costs (${s} carries ${(share * 100).toFixed(1)}%)`, sharedPairs) } };
+    });
+    const head = ['Branch', 'Sales', 'Commission', 'Own costs', 'Shared costs', 'Profit'];
+    return { head, rows, total: totalRow(head, rows), note: allSales || !shared ? '' : 'There are no branch sales in these dates, so shared costs are not split.' };
+  },
+  sday: () => {
+    const list = sales.filter(s => inRange(s.day)), channels = setup.channels.filter(c => list.some(s => s.amounts[c.name])).map(c => c.name);
+    const rows = [...new Set(list.map(s => s.day))].sort().map(day => {
+      const own = list.filter(s => s.day === day), total = sum(own.map(gross)), fee = sum(own.map(feeOf));
+      const detail = () => entries(`Sales · ${nice(day)}`, own.map(s => [s, gross(s)]));
+      return { c: [nice(day), ...channels.map(c => cents(sum(own.map(s => s.amounts[c])))), cents(total), cents(fee), cents(total - fee)], d: { [channels.length + 1]: detail } };
+    });
+    const head = ['Date', ...channels, 'Gross', 'Commission', 'Net'];
+    return { head, rows, total: totalRow(head, rows) };
+  },
+  sbranch: () => {
+    const list = sales.filter(s => inRange(s.day));
+    const rows = [...new Set(list.map(s => s.branch))].sort().map(name => {
+      const own = list.filter(s => s.branch === name), total = sum(own.map(gross)), fee = sum(own.map(feeOf));
+      const detail = () => entries(`Sales · ${name}`, own.map(s => [s, gross(s)]));
+      return { c: [name, own.length, cents(total), cents(fee), cents(total - fee)], d: { 2: detail } };
+    });
+    const head = ['Branch', 'Entries', 'Gross', 'Commission', 'Net'];
+    return { head, rows, total: totalRow(head, rows), counts: [1] };
+  },
+  schannel: () => {
+    const list = sales.filter(s => inRange(s.day)), all = sum(list.map(gross));
+    const names = [...new Set([...setup.channels.map(c => c.name), ...list.flatMap(s => Object.keys(s.amounts))])];
+    const rows = names.map(name => {
+      const own = list.filter(s => +s.amounts[name]), total = sum(own.map(s => s.amounts[name])), fee = sum(own.map(s => feeFor(s, name)));
+      return { c: [name, cents(total), cents(fee), cents(total - fee), all ? cents(total / all * 100) : 0], d: { 1: () => entries(`Sales · ${name}`, own.map(s => [s, s.amounts[name]])) } };
+    }).filter(r => r.c[1]);
+    const head = ['Channel', 'Gross', 'Commission', 'Net', '% of sales'];
+    return { head, rows, total: [...totalRow(head, rows).slice(0, 4), rows.length ? 100 : 0] };
+  },
+  ageing: () => {
+    const upto = bills.filter(b => b.day <= repTo), paidOn = books.allocate(bank.filter(b => b.day <= repTo), upto, cheques, suppliers).paid;
+    const open = upto.map(b => ({ b, owe: cents(b.amount - (paidOn.get(b) || 0)), age: Math.round((Date.parse(repTo) - Date.parse(dueDate(b))) / 864e5) })).filter(x => x.owe > 0);
+    const bands = [['Not due', a => a <= 0], ['1-30 days', a => a > 0 && a <= 30], ['31-60', a => a > 30 && a <= 60], ['61-90', a => a > 60 && a <= 90], ['Over 90', a => a > 90]];
+    const rows = [...new Set(open.map(x => x.b.supplier))].sort().map(name => {
+      const own = open.filter(x => x.b.supplier === name), groups = [...bands.map(([, fits]) => own.filter(x => fits(x.age))), own];
+      return { c: [name, ...groups.map(g => cents(sum(g.map(x => x.owe))))], d: Object.fromEntries(groups.map((g, i) => [i + 1, () => entries(`${name} · ${[...bands.map(x => x[0]), 'All owed'][i]}`, g.map(x => [x.b, x.owe]))])) };
+    });
+    const head = ['Vendor', ...bands.map(x => x[0]), 'Total owed'];
+    return { head, rows, total: totalRow(head, rows), note: `Owed on ${nice(repTo)}, aged from each due date. The From date is not used.` };
+  },
+  bills: () => {
+    const list = bills.filter(b => inRange(b.day)).sort((a, b) => a.day.localeCompare(b.day));
+    const rows = list.map(b => ({ c: [nice(b.day), b.supplier, b.invoice_no, nice(dueDate(b)), cents(b.amount), cents(settled(b)), cents(owing(b)), billStatus(b)], open: describe(b).open }));
+    const head = ['Date', 'Vendor', 'Invoice', 'Due', 'Amount', 'Paid', 'Owing', 'Status'];
+    return { head, rows, total: ['Total', '', '', '', columnTotal(rows, 4), columnTotal(rows, 5), columnTotal(rows, 6), ''], note: 'Bills dated in these dates. Paid and Owing are as of today.' };
+  },
+  vpay: () => {
+    const rows = suppliers.map(s => {
+      const own = paymentsTo(s.name).filter(b => inRange(b.day));
+      return { c: [s.name, own.length, cents(sum(own.map(b => b.money_out)))], d: { 2: () => entries(`Payments to ${s.name}`, own.map(b => [b, b.money_out])) } };
+    }).filter(r => r.c[1]).sort((a, b) => b.c[2] - a.c[2]);
+    const head = ['Vendor', 'Payments', 'Paid'];
+    return { head, rows, total: totalRow(head, rows), counts: [1] };
+  },
+  cheques: () => {
+    const on = c => c.revised || c.day;
+    const rows = cheques.filter(c => inRange(on(c))).sort((a, b) => on(a).localeCompare(on(b)))
+      .map(c => ({ c: [nice(on(c)), c.payee, c.cheque_no || '', c.account || '', cents(c.amount), chequeStatus(c)], open: describe(c).open }));
+    const head = ['Date', 'Payee', 'No.', 'Account', 'Amount', 'Status'];
+    return { head, rows, total: ['Total', '', '', '', columnTotal(rows, 4), ''], note: 'By cheque date, or the new date if postponed. Choose a later To date to see cheques still to come.' };
+  },
+  statement: () => {
+    const sorted = [...bank].sort((a, b) => a.day.localeCompare(b.day) || a.id - b.id);
+    const own = name => sorted.filter(b => b.account === name);
+    const opening = a => +a.opening + sum(own(a.name).filter(b => b.day < repFrom).map(b => (+b.money_in || 0) - (+b.money_out || 0)));
+    const one = setup.accounts.find(a => a.name === repAccount);
+    if (!one) {
+      const rows = setup.accounts.map(a => {
+        const list = own(a.name).filter(b => inRange(b.day)), inn = sum(list.map(b => b.money_in)), out = sum(list.map(b => b.money_out)), was = opening(a);
+        return { c: [a.name, cents(was), cents(inn), cents(out), cents(was + inn - out)], d: {
+          2: () => entries(`${a.name} · Money in`, list.filter(b => +b.money_in).map(b => [b, b.money_in])), 3: () => entries(`${a.name} · Money out`, list.filter(b => +b.money_out).map(b => [b, b.money_out])) } };
+      });
+      const head = ['Account', 'Opening', 'In', 'Out', 'Closing'];
+      return { head, rows, total: totalRow(head, rows), note: 'Choose an account above for its full statement.' };
+    }
+    let run = opening(one);
+    const list = own(one.name).filter(b => inRange(b.day));
+    const rows = [{ c: [nice(repFrom), 'Opening balance', '', '', '', '', cents(run)], strong: true }, ...list.map(b => {
+      run += (+b.money_in || 0) - (+b.money_out || 0);
+      return { c: [nice(b.day), b.type || '', b.payee || b.category || '', b.ref || '', b.money_in ? cents(b.money_in) : '', b.money_out ? cents(b.money_out) : '', cents(run)], open: describe(b).open };
+    })];
+    return { title: `Account statement: ${one.name}`, head: ['Date', 'Type', 'Payee / account', 'Ref', 'In', 'Out', 'Balance'], rows,
+      total: ['Closing', '', '', '', cents(sum(list.map(b => b.money_in))), cents(sum(list.map(b => b.money_out))), cents(run)] };
+  },
+  spend: () => {
+    const b = ledger(), before = b.prior(repFrom);
+    const list = Object.keys(b.at(repTo).t.costs).map(c => ({ c, found: b.list(line('cost:' + c), repTo, before) })).map(x => ({ ...x, v: cents(sum(x.found.map(p => p[1]))) })).filter(x => x.v).sort((x, y) => y.v - x.v);
+    const all = sum(list.map(x => x.v));
+    const rows = list.map(x => ({ c: [x.c, x.v, all ? cents(x.v / all * 100) : 0], d: { 1: () => entries(x.c, x.found) } }));
+    return { head: ['Category', 'AED', '% of costs'], rows, total: ['Total', cents(all), rows.length ? 100 : 0], note: 'The same cost figures as Profit and loss. Commission is not included.' };
+  },
+  types: () => {
+    const list = bank.filter(b => inRange(b.day));
+    const rows = [...new Set(list.map(b => b.type || 'No type'))].sort().map(name => {
+      const own = list.filter(b => (b.type || 'No type') === name), inn = cents(sum(own.map(b => b.money_in))), out = cents(sum(own.map(b => b.money_out)));
+      return { c: [name, inn, out, cents(inn - out)], d: { 1: () => entries(`${name} · In`, own.filter(b => +b.money_in).map(b => [b, b.money_in])), 2: () => entries(`${name} · Out`, own.filter(b => +b.money_out).map(b => [b, b.money_out])) } };
+    });
+    const head = ['Type', 'In', 'Out', 'Net'];
+    return { head, rows, total: totalRow(head, rows) };
+  },
+};
+// commission as the accounts count it: the aggregator statement if there is one, otherwise the channel rate
+const feeFor = (s, channel) => {
+  const st = (statements || []).find(x => x.day === s.day && x.branch === s.branch && x.channel === channel);
+  return st ? (+st.commission || 0) + (+st.other || 0) : (+s.amounts[channel] || 0) * (+setup.channels.find(c => c.name === channel)?.rate || 0);
+};
+const feeOf = s => sum(Object.keys(s.amounts).map(c => feeFor(s, c)));
+
+const shown = (v, model, i) => typeof v !== 'number' ? v : (model.counts || []).includes(i) ? String(v) : money(v);
+function exportModel(model, title, period) {
+  return { brand: 'WOFL Cash Desk', title: `${title} · ${period}`, name: `${title} ${repFrom} to ${repTo}`.replace(/[^\p{L}\p{N} ._-]+/gu, ' ').replace(/\s+/g, ' '),
+    head: model.head, rows: model.rows.map(r => r.c), total: model.total, counts: model.counts };
+}
+function reportTable(model) {
+  const numeric = model.head.map((_, i) => model.rows.some(r => typeof r.c[i] === 'number'));
+  const cell = (v, i, content) => h('td', { className: (numeric[i] ? 'n' : '') + (i ? '' : ' first') }, content ?? shown(v, model, i));
+  return h('div', { className: 'card scroll' }, h('table', {},
+    h('thead', {}, h('tr', {}, model.head.map((t, i) => h('th', { className: (numeric[i] ? 'n' : '') + (i ? '' : ' first') }, t)))),
+    h('tbody', {}, model.rows.map(r => {
+      const tr = h('tr', { className: r.strong ? 'strong' : '' }, r.c.map((v, i) => cell(v, i, r.d?.[i] && v
+        ? h('button', { type: 'button', className: 'link', onclick: () => drillInto(r.d[i]()) }, shown(v, model, i)) : null)));
+      if (r.open) { tr.tabIndex = 0; tr.onclick = r.open; tr.onkeydown = e => { if (e.key === 'Enter' && e.target === tr) r.open(); }; }
+      return tr;
+    })),
+    model.total ? h('tfoot', {}, h('tr', {}, model.total.map((v, i) => cell(v, i)))) : ''));
+}
+const tools = (model, title, period) => {
+  const bar = h('div', { className: 'bar' });
+  window.woflExportButtons(bar, () => exportModel(model, title, period), !model.rows.length);
+  // the Android app has no print window; its PDF button does that job
+  if (!window.Android) bar.append(h('button', { type: 'button', onclick: () => print() }, 'Print'));
+  return bar;
+};
+function drillInto(model) {
+  const period = `${nice(repFrom)} to ${nice(repTo)}`;
+  const panel = h('div', { className: 'over rep', role: 'dialog' }, h('div', {},
+    h('div', { className: 'bar' }, h('b', { className: 'big' }, model.title), h('button', { type: 'button', className: 'filters', onclick: () => panel.remove() }, 'Close')),
+    tools(model, model.title, period),
+    h('p', {}, `${model.rows.length} ${model.rows.length === 1 ? 'entry' : 'entries'} · total ${money(model.total[3])}. Tap an entry to open it.`),
+    reportTable(model)));
+  main.querySelector('.over')?.remove();
+  main.append(panel);
+}
+
+function reportsScreen() {
+  const now = today(), month = now.slice(0, 7), last = dayBefore(month + '-01').slice(0, 7), quarter = `${now.slice(0, 4)}-${String(Math.floor((+now.slice(5, 7) - 1) / 3) * 3 + 1).padStart(2, '0')}`;
+  const ranges = { 'This month': [month + '-01', now], 'Last month': [last + '-01', monthEnd(last)], 'This quarter': [quarter + '-01', now], 'This year': [now.slice(0, 4) + '-01-01', now],
+    'All entries': [[setup.opening?.start || '2026-10-01', sales[0]?.day, bank[0]?.day].filter(Boolean).sort()[0], now] };
+  if (!repFrom) [repFrom, repTo] = ranges['This month'];
+  const [rl, pick] = field('Report', '', []);
+  for (const [group, list] of REPORTS) pick.append(h('optgroup', { label: group }, list.filter(x => x[0] !== 'branch' || tracking()).map(([id, name]) => new Option(name, id))));
+  if (repId === 'branch' && !tracking()) repId = 'pl';
+  pick.value = repId; pick.onchange = () => { repId = pick.value; draw(); };
+  const [pl, preset] = field('Period', '', ['Chosen dates', ...Object.keys(ranges)]);
+  preset.value = Object.keys(ranges).find(k => ranges[k][0] === repFrom && ranges[k][1] === repTo) || 'Chosen dates';
+  preset.onchange = () => { if (ranges[preset.value]) { [repFrom, repTo] = ranges[preset.value]; draw(); } };
+  const [fl, from] = field('From', 'date'), [tl, to] = field('To', 'date');
+  from.value = repFrom; to.value = repTo;
+  from.onchange = to.onchange = () => { if (from.value && to.value) { repFrom = from.value; repTo = to.value; draw(); } };
+  const filters = [rl, pl, fl, tl];
+  if (repId === 'statement') {
+    const [al, account] = field('Account', '', []);
+    account.add(new Option('All accounts', ''));
+    for (const a of setup.accounts) account.add(new Option(a.name, a.name));
+    account.value = repAccount; account.onchange = () => { repAccount = account.value; draw(); };
+    filters.push(al);
+  }
+  const top = h('div', { className: 'card grid filters' }, filters);
+  const title = REPORTS.flatMap(g => g[1]).find(x => x[0] === repId)[1];
+  if (repFrom > repTo) return [top, h('p', { className: 'msg' }, 'The From date is after the To date.')];
+  // ten years of monthly columns is the most a statement can sensibly show
+  if (['pl', 'bs', 'cf'].includes(repId) && Date.parse(repTo) - Date.parse(repFrom) > 3660 * 864e5) return [top, h('p', { className: 'msg' }, 'Choose a shorter period.')];
+  const model = builders[repId](), heading = model.title || title, period = `${nice(repFrom)} to ${nice(repTo)}`;
+  return [h('div', { className: 'report' }, top, h('h3', {}, heading), h('p', { className: 'paper' }, `${setup.company?.name || 'WOFL Cash Desk'} · ${period}`),
+    tools(model, heading, period), model.note ? h('p', {}, model.note) : '',
+    model.rows.length ? reportTable(model) : h('p', {}, 'Nothing in these dates.'))];
+}
+
 // side panel: remembered on this device; on a phone it starts closed and closes after a choice
 const phone = () => window.matchMedia?.('(max-width:700px)').matches;
 let side;
@@ -1161,7 +1480,7 @@ function draw(row) {
   cache = null;
   const kept = [...main.querySelectorAll('.scroll')].map(e => e.scrollTop);
   const nav = h('nav', {}, h('button', { onclick: () => { location.href = '../admin.html'; } }, 'Admin'),
-    Object.keys(screens).filter(n => (bills || !['Cheques', 'Vendors'].includes(n)) && (statements || n !== 'Aggregators') && (bills || n !== 'Accounts') && ((bills && budget && plan) || n !== 'Monthly') && ((bills && budget) || n !== 'Plan')).map(n => h('button', { className: n === tab ? 'on' : '', onclick: () => { tab = n; moved = null; openVendor = ''; mode = ''; itemEdit = null; if (phone()) document.body.classList.remove('side'); draw(); } }, n)));
+    Object.keys(screens).filter(n => (bills || !['Cheques', 'Vendors'].includes(n)) && (statements || n !== 'Aggregators') && (bills || !['Accounts', 'Reports'].includes(n)) && ((bills && budget && plan) || n !== 'Monthly') && ((bills && budget) || n !== 'Plan')).map(n => h('button', { className: n === tab ? 'on' : '', onclick: () => { tab = n; moved = null; openVendor = ''; mode = ''; itemEdit = null; if (phone()) document.body.classList.remove('side'); draw(); } }, n)));
   main.replaceChildren(menu, nav, ...screens[tab](row), h('p', {}, h('a', { href: '../cashdesk/index.html' }, 'Open the old workbook view')));
   if (row && tab !== 'Monthly') scrollTo(0, 0);
   if (tab === 'Monthly') main.querySelectorAll('.scroll').forEach((e, i) => { e.scrollTop = kept[i] || 0; });

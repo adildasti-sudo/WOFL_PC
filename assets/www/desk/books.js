@@ -32,57 +32,62 @@ function allocate(bank, bills, cheques, suppliers) {
 const balanceSheetOnly = b => /loan|drawing|dividend|security deposit/i.test(b.type + ' ' + (b.category || '')) && !/interest|charge|fee/i.test(b.type + ' ' + (b.category || ''));
 // where the chart of accounts puts an entry; no type, or an expense type, is a cost
 const CLASS = { 'fixed asset': 'assets', 'other current asset': 'holdings', 'other asset': 'holdings', bank: 'holdings', 'accounts payable': 'liabilities', 'other current liability': 'liabilities', equity: 'equity', income: 'income' };
-function books({ setup, sales, bank, bills, cheques, statements }, to) {
+// log (optional) collects [total, entry, amount] for every change, so a report can list what is behind a figure
+function books({ setup, sales, bank, bills, cheques, statements }, to, log) {
+  const note = (key, item, v) => { if (log && v) log.push([key, item, v]); };
   const start = setup.opening?.start || '2026-10-01', prepaidOpening = n(setup.opening?.prepayments);
   const t = { revenue: 0, commission: 0, costs: {}, sites: {}, receipts: 0, funding: 0, tax: 0, paid: 0, capexPaid: 0, assets: 0, prepaid: 0, payables: 0, preStart: 0, transfers: 0, other: 0, billsDue: 0, holdings: 0, liabilities: 0, equity: 0, income: {}, otherReceipts: 0, moved: 0 };
   const kind = cat => /^capex/i.test(cat) ? 'assets' : CLASS[low(setup.account_info?.[cat]?.type)];
   // which cash flow line a payment (or, when negative, a receipt) belongs to
-  const flow = (cat, amount) => { const k = kind(cat); t[k === 'assets' ? 'capexPaid' : k && k !== 'income' ? 'moved' : 'paid'] += amount; };
+  const flow = (cat, amount, item) => { const k = kind(cat), key = k === 'assets' ? 'capexPaid' : k && k !== 'income' ? 'moved' : 'paid'; t[key] += amount; note(key, item, amount); };
   const site = s => t.sites[s || 'Shared'] ||= { revenue: 0, commission: 0, costs: 0 };
-  const cost = (cat, where, amount) => {
+  const cost = (cat, where, amount, item) => {
     if (!amount) return;
-    const k = kind(cat);
-    if (k === 'assets' || k === 'holdings') { t[k] += amount; return; }
-    if (k === 'liabilities' || k === 'equity') { t[k] -= amount; return; }
-    if (k === 'income') { t.income[cat] = n(t.income[cat]) - amount; site(where).costs += amount; return; }
-    if (low(cat) === 'expo tor') { t.commission += amount; t.expoFees = n(t.expoFees) + amount; site(where).commission += amount; return; }
-    cat ||= 'Petty Cash & Misc'; t.costs[cat] = n(t.costs[cat]) + amount; site(where).costs += amount;
+    const k = kind(cat), at = 'site:' + (where || 'Shared') + ':';
+    if (k === 'assets' || k === 'holdings') { t[k] += amount; note(k, item, amount); return; }
+    if (k === 'liabilities' || k === 'equity') { t[k] -= amount; note(k, item, -amount); return; }
+    if (k === 'income') { t.income[cat] = n(t.income[cat]) - amount; site(where).costs += amount; note('income:' + cat, item, -amount); note(at + 'costs', item, amount); return; }
+    if (low(cat) === 'expo tor') { t.commission += amount; t.expoFees = n(t.expoFees) + amount; site(where).commission += amount; note('commission', item, amount); note('expoFees', item, amount); note(at + 'commission', item, amount); return; }
+    cat ||= 'Petty Cash & Misc'; t.costs[cat] = n(t.costs[cat]) + amount; site(where).costs += amount; note('cost:' + cat, item, amount); note(at + 'costs', item, amount);
   };
   const stmt = new Map((statements || []).map(s => [s.day + s.branch + s.channel, s]));
   const rate = Object.fromEntries(setup.channels.map(c => [c.name, n(c.rate)]));
   for (const s of sales) if (s.day <= to) for (const [channel, v] of Object.entries(s.amounts)) {
     const st = stmt.get(s.day + s.branch + channel), fee = st ? n(st.commission) + n(st.other) : v * n(rate[channel]);
     t.revenue += v; t.commission += fee; site(s.branch).revenue += v; site(s.branch).commission += fee;
+    note('revenue', s, v); note('commission', s, fee); note('site:' + (s.branch || 'Shared') + ':revenue', s, v); note('site:' + (s.branch || 'Shared') + ':commission', s, fee);
   }
   const moves = bank.filter(b => b.day <= to);
   const alloc = allocate(moves, bills, cheques, setup.suppliers), linked = alloc.paid;
   for (const b of moves) {
     const out = n(b.money_out), into = n(b.money_in), type = low(b.type);
-    if (type === 'inter-account transfer') { t.transfers += into - out; continue; }
+    note('cash', b, into - out);
+    if (type === 'inter-account transfer') { t.transfers += into - out; note('transfers', b, into - out); continue; }
     if (into) {
-      if (/settlement$|^cash deposit$/.test(type)) t.receipts += into;
-      else if (type.startsWith('petty cash')) { cost(b.category === 'CASH' ? 'Petty Cash & Misc' : b.category, b.site, -into); t.paid -= into; }
-      else if (kind(b.category)) { cost(b.category, b.site, -into); if (kind(b.category) === 'income') t.otherReceipts += into; else flow(b.category, -into); }
-      else if (balanceSheetOnly(b) && !/loan/i.test(type + b.category)) t.other -= into;
-      else t.funding += into;
+      if (/settlement$|^cash deposit$/.test(type)) { t.receipts += into; note('receipts', b, into); }
+      else if (type.startsWith('petty cash')) { cost(b.category === 'CASH' ? 'Petty Cash & Misc' : b.category, b.site, -into, b); t.paid -= into; note('paid', b, -into); }
+      else if (kind(b.category)) { cost(b.category, b.site, -into, b); if (kind(b.category) === 'income') { t.otherReceipts += into; note('otherReceipts', b, into); } else flow(b.category, -into, b); }
+      else if (balanceSheetOnly(b) && !/loan/i.test(type + b.category)) { t.other -= into; note('other', b, -into); }
+      else { t.funding += into; note('funding', b, into); }
       continue;
     }
-    if (alloc.by.has(b)) { const a = n(alloc.advance.get(b)); t.paid += a; t.prepaid += a; continue; }
-    if (!kind(b.category) && balanceSheetOnly(b)) { t.other += out; continue; }
-    if (low(b.category) === 'vat & taxes') { t.tax += out; continue; }
+    if (alloc.by.has(b)) { const a = n(alloc.advance.get(b)); t.paid += a; t.prepaid += a; note('paid', b, a); note('prepaid', b, a); continue; }
+    if (!kind(b.category) && balanceSheetOnly(b)) { t.other += out; note('other', b, out); continue; }
+    if (low(b.category) === 'vat & taxes') { t.tax += out; note('tax', b, out); continue; }
     const cat = type === 'cheque cleared' ? 'Rent & Lease' : b.category === 'CASH' ? 'Petty Cash & Misc' : b.category;
-    flow(cat, out);
-    cost(cat, b.site, out);
+    flow(cat, out, b);
+    cost(cat, b.site, out, b);
   }
   const settle = (item, recognised, cat) => {
     const paid = n(linked.get(item));
-    flow(cat, paid); t.prepaid += Math.max(0, paid - recognised); t.payables += Math.max(0, recognised - paid);
+    flow(cat, paid, item); t.prepaid += Math.max(0, paid - recognised); t.payables += Math.max(0, recognised - paid);
+    note('prepaid', item, Math.max(0, paid - recognised)); note('payables', item, Math.max(0, recognised - paid));
   };
   const supplierCategory = Object.fromEntries((setup.suppliers || []).map(s => [s.name, s.category]));
   for (const b of bills) {
     const r = b.day <= to ? n(b.amount) : 0;
     // bills dated before the start are opening payables, not this period's cost
-    if (b.day < start) t.preStart += r; else cost(supplierCategory[b.supplier], b.branch, r);
+    if (b.day < start) { t.preStart += r; note('preStart', b, r); } else cost(supplierCategory[b.supplier], b.branch, r, b);
     t.billsDue += Math.max(0, r - n(linked.get(b))); settle(b, r, supplierCategory[b.supplier]);
   }
   for (const c of cheques) {
@@ -96,9 +101,9 @@ function books({ setup, sales, bank, bills, cheques, statements }, to) {
         const upto = d => amount * Math.min(days, Math.max(0, (d - from) / DAY + 1)) / days;
         r = upto(Date.parse(to));
         const before = Math.min(r, upto(Date.parse(start) - DAY));
-        t.preStart += before; cost(c.category || 'Rent & Lease', c.site, r - before);
-      } else if ((c.revised || c.day) < start) { r = amount; t.preStart += r; }
-      else { r = (c.revised || c.day) <= to ? amount : 0; cost(c.category || 'Rent & Lease', c.site, r); }
+        t.preStart += before; note('preStart', c, before); cost(c.category || 'Rent & Lease', c.site, r - before, c);
+      } else if ((c.revised || c.day) < start) { r = amount; t.preStart += r; note('preStart', c, r); }
+      else { r = (c.revised || c.day) <= to ? amount : 0; cost(c.category || 'Rent & Lease', c.site, r, c); }
     }
     settle(c, r, c.category || 'Rent & Lease');
   }
