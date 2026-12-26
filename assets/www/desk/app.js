@@ -142,16 +142,23 @@ const screens = {
     const lc = v => String(v || '').trim().toLowerCase(), keyOf = p => lc(p.ref || 'P' + p.id);
     const keys = new Set(sched.map(keyOf)), invoices = new Set(bills.map(b => lc(b.invoice_no)));
     const free = bank.filter(b => +b.money_out && !b.plan_id && !['Cheque cleared', 'Inter-account transfer'].includes(b.type));
-    const matcher = (label, amount, lines, change) => {
+    const matcher = (label, amount, lines, change, exact) => {
       const gap = b => Math.abs(b.money_out - amount);
-      const pick = h('select', {}, new Option('Match with bank entry…', ''), [...lines].sort((a, b) => gap(a) - gap(b) || b.day.localeCompare(a.day)).slice(0, 40)
-        .map(b => new Option(`${nice(b.day)} · ${money(b.money_out)} · ${b.payee || b.category || b.type}${b.ref ? ' · ' + b.ref : ''}`, b.id)));
-      const msg = h('span', { className: 'msg' });
+      const rows = [...lines].sort((a, b) => gap(a) - gap(b) || b.day.localeCompare(a.day)).slice(0, 40).map(b => ({ b, box: h('input', { type: 'checkbox' }) }));
+      const total = () => sum(rows.filter(x => x.box.checked).map(x => x.b.money_out));
+      const info = h('b'), msg = h('span', { className: 'msg' });
       const go = h('button', { type: 'button', onclick: async () => {
-        const b = lines.find(x => String(x.id) === pick.value); if (!b) return;
-        try { await write('cd_bank', change(b), b.id); await reload(); draw(); } catch (e) { msg.textContent = e.message; }
-      } }, 'Match');
-      return h('div', { className: 'bar' }, label ? h('span', {}, label) : [], pick, go, msg);
+        const ticked = rows.filter(x => x.box.checked);
+        if (!ticked.length) return void (msg.textContent = 'Tick at least one entry.');
+        // a cheque clears in full, so its entries must add up to it
+        if (exact && Math.abs(total() - amount) > 0.005) return void (msg.textContent = 'Ticked total must equal the cheque amount.');
+        go.disabled = true;
+        try { for (const x of ticked) await write('cd_bank', change(x.b), x.b.id); await reload(); draw(); }
+        catch (e) { msg.textContent = e.message + ' Some entries may be matched; reload and check.'; }
+      } }, 'Match ticked');
+      const list = h('div', { onchange: () => { info.textContent = `Ticked ${money(total())} of ${money(amount)}`; } },
+        rows.map(x => h('label', { className: 'pick' }, x.box, `${nice(x.b.day)} · ${money(x.b.money_out)} · ${x.b.payee || x.b.category || x.b.type}${x.b.ref ? ' · ' + x.b.ref : ''}`)));
+      return h('div', {}, label ? h('div', {}, label) : [], h('details', {}, h('summary', {}, 'Match with bank entries'), list, h('div', { className: 'bar' }, go, info, msg)));
     };
     // keep any reference that gets replaced
     const reref = (b, ref) => ({ ref, notes: b.ref && b.ref !== ref ? `${b.notes || ''} (was ref ${b.ref})`.trim() : b.notes });
@@ -159,7 +166,7 @@ const screens = {
     const late = cheques.filter(c => chequeStatus(c) === 'Pending' && (c.revised || c.day) <= today());
     const matchCheque = c => c.cheque_no
       ? matcher(`${nice(c.revised || c.day)} · ${c.payee} · no. ${c.cheque_no} · ${money(c.amount)}`, c.amount,
-        free.filter(b => !keys.has(lc(b.ref)) && (!invoices.has(lc(b.ref)) || lc(c.bill_refs).includes(lc(b.ref)))), b => ({ type: 'Cheque cleared', ...reref(b, c.cheque_no) }))
+        free.filter(b => !keys.has(lc(b.ref)) && (!invoices.has(lc(b.ref)) || lc(c.bill_refs).includes(lc(b.ref)))), b => ({ type: 'Cheque cleared', ...reref(b, c.cheque_no) }), true)
       : h('p', {}, `${c.payee} ${money(c.amount)}: add a cheque number in Cheques to match it.`);
     // paid: matched or referenced entries, and cleared cheques
     const unpaidNow = books.remaining(sched, bank, p => p.ref || 'P' + p.id);
@@ -187,8 +194,6 @@ const screens = {
     return [h('div', { className: 'card grid' }, ml),
       table([['AED', x => x[0]], ['Forecast', x => money(r.forecast[x[1]]), 1], ['Actual to date', x => money(r.actual[x[1]]), 1], ['Live month-end', x => money(r.live[x[1]]), 1], ['Live - forecast', x => money(r.live[x[1]] - r.forecast[x[1]]), 1]], glance),
       note(`Lowest live balance ${money(low.live)} on ${nice(low.day)}. Lapsed, not in the balance: ${money(sum(r.lapsed.map(p => p.left)))}.`),
-      ...(r.lapsed.length ? [h('div', { className: 'card' }, h('b', {}, 'Lapsed payments'), r.lapsed.map(move))] : []),
-      ...(late.length ? [h('div', { className: 'card' }, h('b', {}, 'Cheques not yet cleared'), late.map(matchCheque))] : []),
       table([['Date', x => nice(x.day)], ['Remarks', remarks], ['Plan sales', x => money(x.sales), 1], ['Plan in', x => show(x.other), 1], ['Plan out', x => show(x.day >= today() ? x.dueSched + x.dueChq : x.sched + x.chq), 1], ['Forecast bal.', x => money(x.forecast), 1],
         ['Actual in', x => show(x.receipts + x.otherIn), 1], ['Actual out', x => show(x.paid + x.paidChq), 1], ['Live bal.', x => money(x.live), 1]], r.days, x => { dayPick = x.day; draw(); }),
       h('h3', {}, nice(day)),
@@ -198,6 +203,8 @@ const screens = {
       table([['Payee', x => x.payee], ['Ref', x => x.ref], ['Owed', x => money(x.owe), 1], ['Scheduled', x => show(x.set), 1], ['Not scheduled', x => money(Math.max(0, x.owe - x.set)), 1]], owe,
         x => draw({ day: today(), kind: 'out', payee: x.payee, amount: Math.max(0, Math.round((x.owe - x.set) * 100) / 100) || '', ref: x.ref, site: x.site, category: x.category, status: 'Scheduled' })),
       balanceForm, ...(owed.length ? [table([['Typed balance', o => o.payee], ['Total', o => money(o.amount), 1], ['Still owed', o => money(balances.get(o)), 1]], owed, o => draw({ ...o, typed: true, day }))] : []),
+      ...(r.lapsed.length ? [h('div', { className: 'card' }, h('b', {}, 'Lapsed payments'), r.lapsed.map(move))] : []),
+      ...(late.length ? [h('div', { className: 'card' }, h('b', {}, 'Cheques not yet cleared'), late.map(matchCheque))] : []),
       h('h3', {}, 'Paid this month'),
       done.length ? table([['Paid on', x => nice(x.on)], ['Payee', x => x.payee], ['Amount', x => money(x.amount), 1], ['How', x => x.how], ['Status', () => 'Paid']], done, unmatch) : note('Nothing paid yet.'), undo];
   },
