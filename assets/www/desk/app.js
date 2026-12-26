@@ -292,13 +292,25 @@ function itemScreen() {
   return [uomBox(), h('h3', {}, it ? 'Edit item' : 'New item'), f, table([['Item', x => x.name], ['Description', x => x.description], ['Unit', x => unitsOf(x).map(u => u.label).join(', ')], ['Pack price', x => money(x.price), 1], ['Status', x => x.active ? 'Active' : 'Inactive']],
     pItems.filter(x => x.status === 'approved'), x => { itemEdit = x; draw(); scrollTo(0, 0); })];
 }
+// every order, newest first (only the open vendor's on a vendor page)
+function poList() {
+  const rows = pos.filter(p => !openVendor || p.supplier === openVendor).sort((a, b) => b.day.localeCompare(a.day) || b.po_no.localeCompare(a.po_no));
+  const vendor = p => suppliers.find(s => s.name === p.supplier) || { name: p.supplier };
+  const btn = (text, go) => h('button', { type: 'button', className: 'chip', onclick: go }, text);
+  return [h('h3', {}, rows.length ? 'Purchase orders' : 'No purchase orders yet'),
+    table([['PO', p => p.po_no], ['Date', p => nice(p.day)], ['Vendor', p => p.supplier], ['Total', p => money(p.amount), 1], ['Status', poStatus],
+      ['Actions', p => [btn('View', () => printPo(p, vendor(p))),
+        poStatus(p) === 'Open' ? btn('Edit', () => { poEdit = p; openVendor = p.supplier; mode = 'Create Purchase'; draw(); scrollTo(0, 0); }) : '',
+        btn('Print', () => { printPo(p, vendor(p)); print(); })]]], rows)];
+}
 // the actions at the top of Vendors
 function actions() {
   if (mode !== 'Create Purchase') poEdit = null;
-  const bar = h('div', { className: 'bar card' }, ['Create Purchase', 'Record Bill', 'Record Credit Note', 'Record Payments', 'Items'].map(n =>
+  const bar = h('div', { className: 'bar card' }, ['Create Purchase', 'Record Bill', 'Record Credit Note', 'Record Payments', 'Purchase Orders', 'Items'].map(n =>
     h('button', { type: 'button', className: n === mode ? 'on' : '', onclick: () => { mode = mode === n ? '' : n; billType = ''; itemEdit = null; draw(); } }, n)));
   if (!mode) return [bar];
   if (mode === 'Items') return [bar, ...itemScreen()];
+  if (mode === 'Purchase Orders') return [bar, ...poList()];
   const [vl, pick] = field('Vendor', '', ['', ...suppliers.map(s => s.name).sort()]);
   pick.value = openVendor;
   pick.onchange = () => { openVendor = pick.value; draw(); };
