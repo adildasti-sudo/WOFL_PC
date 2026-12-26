@@ -50,3 +50,11 @@ test('forecast counts a due cheque once', () => {
   const [m] = books.forecast({ ...base, cheques: [{ day: '2026-10-20', amount: 60000, status: 'Pending' }] }, [{ day: '2026-10-01', line: 'Sales', amount: 0 }], '2026-10-25');
   assert.equal(m.closing, 40000);
 });
+
+test('live cash: lapsed stays out, cheques never lapse, instalments share a reference', () => {
+  const p = (id, day, amount) => ({ id, day, amount, kind: 'out', status: 'Scheduled', ref: 'X' });
+  const r = books.monthly({ ...base, bank: [{ day: '2026-10-03', type: 'Supplier payment', ref: 'X', money_out: 100 }], cheques: [{ day: '2026-10-02', amount: 500, status: 'Pending' }] },
+    [p(1, '2026-10-02', 100), p(2, '2026-10-05', 300), p(3, '2026-10-20', 200)], [], '2026-10', '2026-10-10');
+  assert.deepEqual(r.lapsed.map(x => [x.id, x.left]), [[2, 300]]);
+  assert.equal(r.live.closing, 100000 - 100 - 500 - 200);
+});

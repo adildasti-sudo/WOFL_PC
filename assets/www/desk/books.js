@@ -135,19 +135,27 @@ books.forecast = (data, budget, today) => {
     return { month: m, opening, sales, funding, cheques, bills, other: other + capex, closing: cash };
   });
 };
+// what is still unpaid on each entry; entries sharing a reference are filled oldest first
+books.remaining = (items, bank, key) => {
+  const pot = new Map(), out = new Map();
+  for (const b of bank) if (n(b.money_out) && b.ref && !['cheque cleared', 'inter-account transfer'].includes(low(b.type))) pot.set(low(b.ref), n(pot.get(low(b.ref))) + n(b.money_out));
+  for (const p of [...items].sort((a, b) => a.day.localeCompare(b.day) || a.id - b.id)) {
+    const k = low(key(p)), x = Math.min(n(pot.get(k)), n(p.amount)); pot.set(k, n(pot.get(k)) - x); out.set(p, Math.round((n(p.amount) - x) * 100) / 100);
+  }
+  return out;
+};
 // Monthly Cashflow: daily forecast (plan), actual (bank) and live (actual to today, then what is still due)
 books.monthly = (data, plan, budget, month, today) => {
-  const { setup, bank, bills, cheques } = data, weights = setup.weights || [1, 1, 1, 1, 1, 1, 1];
+  const { setup, bank, cheques } = data, weights = setup.weights || [1, 1, 1, 1, 1, 1, 1];
   const sum = a => a.reduce((t, x) => t + n(x), 0), key = p => low(p.ref || 'P' + p.id);
   const moves = bank.filter(b => low(b.type) !== 'inter-account transfer');
-  const paidRef = p => sum(moves.filter(b => low(b.type) !== 'cheque cleared' && low(b.ref) === key(p)).map(b => b.money_out));
   const cleared = new Set(bank.filter(b => low(b.type) === 'cheque cleared' && b.ref).map(b => low(b.ref)));
   const live = cheques.filter(c => c.status !== 'Cancelled' && c.status !== 'Returned');
   const open = live.filter(c => c.status === 'Pending' && !cleared.has(low(c.cheque_no || '-')));
-  const covered = new Set([...open.flatMap(c => refs(c.bill_refs)), ...plan.map(p => low(p.ref))]);
-  const settled = allocate(bank, bills, cheques, setup.suppliers).paid;
-  const owed = bills.filter(b => !covered.has(low(b.invoice_no))).map(b => ({ day: b.due || b.day, payee: b.supplier, amount: Math.max(0, n(b.amount) - n(settled.get(b))) })).filter(b => b.amount);
-  const due = plan.filter(p => p.status === 'Scheduled');
+  const due = plan.filter(p => p.status === 'Scheduled' && p.kind !== 'in');
+  const left = books.remaining(due, bank, p => p.ref || 'P' + p.id);
+  // lapsed: the date has passed unpaid; it stays out of the cash until someone moves it
+  const lapsed = due.filter(p => p.day < today && left.get(p) > 0).map(p => ({ ...p, left: left.get(p) }));
   let carry = sum(setup.accounts.map(a => a.opening)), m = (setup.opening?.start || '2026-10-01').slice(0, 7), out;
   for (; m <= month;) {
     const [y, mo] = m.split('-').map(Number), count = new Date(Date.UTC(y, mo, 0)).getUTCDate();
@@ -158,7 +166,7 @@ books.monthly = (data, plan, budget, month, today) => {
     let f = carry, l = carry, a = carry;
     const days = dates.map((d, i) => {
       const on = x => x.day === d, chq = list => list.filter(c => (c.revised || c.day) === d);
-      const planned = plan.filter(on), bankDay = moves.filter(on), ahead = d > today;
+      const planned = plan.filter(on), bankDay = moves.filter(on), ahead = d >= today;
       const r = { day: d, planned, cheques: chq(live), sales: sales * w[i] / total };
       r.other = sum(planned.filter(p => p.kind === 'in' && p.status === 'Scheduled').map(p => p.amount));
       r.sched = sum(due.filter(p => on(p) && p.kind !== 'in').map(p => p.amount));
@@ -168,18 +176,21 @@ books.monthly = (data, plan, budget, month, today) => {
       r.otherIn = sum(bankDay.map(b => b.money_in)) - r.receipts;
       r.paidChq = sum(bankDay.filter(b => low(b.type) === 'cheque cleared').map(b => b.money_out));
       r.paid = sum(bankDay.map(b => b.money_out)) - r.paidChq;
-      r.actual = ahead ? null : (a += r.receipts + r.otherIn - r.paid - r.paidChq);
-      r.dueSched = ahead ? sum(due.filter(p => on(p) && p.kind !== 'in').map(p => Math.max(0, n(p.amount) - paidRef(p)))) + sum(owed.filter(on).map(b => b.amount)) : 0;
-      r.dueChq = ahead ? sum(chq(open).map(c => c.amount)) : 0;
-      r.live = l += ahead ? r.sales + r.other - r.dueSched - r.dueChq - r.fee : r.receipts + r.otherIn - r.paid - r.paidChq;
+      r.actual = d > today ? null : (a += r.receipts + r.otherIn - r.paid - r.paidChq);
+      // from today: sales not yet banked, unpaid scheduled entries, and every uncleared cheque (late ones fall today)
+      const banked = d === today && r.receipts > 0;
+      r.expSales = ahead && !banked ? r.sales : 0; r.expFee = r.expSales * rate;
+      r.expIn = ahead && !(d === today && r.otherIn > 0) ? r.other : 0;
+      r.dueSched = ahead ? sum(due.filter(on).map(p => left.get(p))) : 0;
+      r.dueChq = ahead ? sum(open.filter(c => d === today ? (c.revised || c.day) <= d : (c.revised || c.day) === d).map(c => c.amount)) : 0;
+      r.live = l += r.receipts + r.otherIn - r.paid - r.paidChq + r.expSales + r.expIn - r.expFee - r.dueSched - r.dueChq;
       return r;
     });
-    const past = days.filter(d => d.day <= today), next = days.filter(d => d.day > today), s = (list, k) => sum(list.map(d => d[k]));
+    const past = days.filter(d => d.day <= today), next = days.filter(d => d.day >= today), s = (list, k) => sum(list.map(d => d[k]));
     const col = (opening, receipts, other, pay, chq, fee) => ({ opening, receipts, other, inflows: receipts + other, pay, chq, fee, outflows: pay + chq + fee, closing: opening + receipts + other - pay - chq - fee });
-    out = { days, forecast: col(carry, s(days, 'sales'), s(days, 'other'), s(days, 'sched'), s(days, 'chq'), s(days, 'fee')),
+    out = { days, lapsed, forecast: col(carry, s(days, 'sales'), s(days, 'other'), s(days, 'sched'), s(days, 'chq'), s(days, 'fee')),
       actual: col(carry, s(past, 'receipts'), s(past, 'otherIn'), s(past, 'paid'), s(past, 'paidChq'), 0),
-      live: col(carry, s(past, 'receipts') + s(next, 'sales'), s(past, 'otherIn') + s(next, 'other'), s(past, 'paid') + s(next, 'dueSched'), s(past, 'paidChq') + s(next, 'dueChq'), s(next, 'fee')),
-      overdue: due.filter(p => p.kind !== 'in' && p.day <= today).reduce((t, p) => t + Math.max(0, n(p.amount) - paidRef(p)), 0) + sum(owed.filter(b => b.day <= today).map(b => b.amount)) + sum(open.filter(c => (c.revised || c.day) <= today).map(c => c.amount)) };
+      live: col(carry, s(past, 'receipts') + s(next, 'expSales'), s(past, 'otherIn') + s(next, 'expIn'), s(past, 'paid') + s(next, 'dueSched'), s(past, 'paidChq') + s(next, 'dueChq'), s(next, 'expFee')) };
     carry = out.live.closing;
     m = new Date(Date.UTC(y, mo, 1)).toISOString().slice(0, 7);
   }
