@@ -23,22 +23,33 @@ async function loadPetty() {
     [pItems, uoms] = session ? await Promise.all([pc.from('items').select('*').order('name').then(ok), pc.from('uoms').select('*').order('name').then(ok)]) : [[], []];
   } catch (_) { petty = null; }
 }
-// Cash vendors are copied across; Credit vendors are only hidden there, never created
+// Petty Cash holds the vendor details; Cash Desk adds category, terms and credit limit
+const details = v => ({ trn: v.vendor_trn || null, not_vat: !!v.not_vat, contact_name: v.contact_name || null, phone: v.phone || null, address: v.address || null, active: v.active, pay_type: v.credit ? 'Credit' : 'Cash' });
+const differs = (s, v) => Object.entries(details(v)).filter(([k, x]) => String(s[k] ?? '') !== String(x ?? '')).map(([k]) => k);
 async function send(s, match) {
-  const v = match || linked(s), credit = s.pay_type === 'Credit';
-  if (!v && credit) return;
-  const row = credit ? { credit } : { credit, name: s.name, vendor_trn: s.trn, not_vat: s.not_vat, active: s.active, contact_name: s.contact_name, phone: s.phone, address: s.address };
+  const v = match || linked(s);
+  const row = { credit: s.pay_type === 'Credit', name: s.name, vendor_trn: s.trn, not_vat: s.not_vat, active: s.active !== false, contact_name: s.contact_name, phone: s.phone, address: s.address };
   const res = ok(await (v ? pc.from('vendors').update(row).eq('id', v.id) : pc.from('vendors').insert(row)).select('id'));
-  if (!res.length) throw new Error('Saved here, but not sent. Sign in on the Admin page as admin.');
-  if (s.petty_id !== res[0].id) ok(await sb.from('cd_suppliers').update({ petty_id: res[0].id }).eq('name', s.name));
+  if (!res.length) throw new Error('Not saved. Sign in on the Admin page as admin.');
+  return res[0].id;
+}
+async function readVendors() {
+  if (!petty || !suppliers) return;
+  for (const s of suppliers) {
+    const v = linked(s);
+    if (!v || (!s.single && differs(s, v).length)) continue;
+    if (s.single && v.name !== s.name) {
+      ok(await sb.rpc('cd_rename_vendor', { p_old: s.name, p_new: v.name }));
+      for (const list of [bills, cheques, bank, plan, owed, pos, credits]) for (const x of list || []) { if (x.supplier === s.name) x.supplier = v.name; if (x.payee && same(x.payee, s.name)) x.payee = v.name; }
+      s.name = v.name;
+    }
+    Object.assign(s, details(v), { petty_id: v.id });
+  }
 }
 function sync(s) {
   if (!petty) return '?';
   const v = linked(s);
-  if (s.pay_type === 'Credit') return !v || v.credit ? 'Hidden' : 'Still visible';
-  if (!v) return 'Not sent';
-  if (!s.petty_id) return 'Confirm match';
-  return !v.credit && v.name === s.name && (v.vendor_trn || '') === (s.trn || '') && v.active === s.active ? 'Sent' : 'Not sent';
+  return !v ? 'Not in Petty Cash' : !s.single && differs(s, v).length ? 'Check details' : 'OK';
 }
 async function all(table) {
   const out = [];
@@ -59,6 +70,7 @@ async function reload() {
   // bills carry their amount net of credit notes, so balances, payments and accounts all agree
   credits = (bills || []).filter(b => b.credit_of);
   bills &&= bills.filter(b => !b.credit_of).map(b => ({ ...b, gross: +b.amount, amount: Math.round((+b.amount + sum(credits.filter(c => c.credit_of === b.invoice_no).map(c => c.amount))) * 100) / 100 }));
+  await readVendors();
   try { budget = await all('cd_budget'); }
   catch (e) { if (!/cd_budget/.test(e.message)) throw e; budget = null; }
   try { [plan, owed] = await Promise.all([all('cd_plan'), all('cd_owed')]); }
@@ -139,7 +151,7 @@ async function mergeVendor(keep, drop) {
   ok(await sb.rpc('cd_merge_vendor', { p_keep: keep.name, p_drop: drop.name }));
   if (from && !to) {
     ok(await sb.from('cd_suppliers').update({ petty_id: from.id }).eq('name', keep.name));
-    await send({ ...keep, petty_id: from.id }, from);
+    await send(keep, from);
   }
 }
 function mergeBox(keep) {
@@ -183,7 +195,7 @@ function purchase(v) {
   const lines = [], box = h('div', {}), total = h('p', { className: 'big' });
   const clean = () => lines.filter(l => l[0].value).map(([item, desc, qty, unit, price]) => {
     const x = pItems.find(y => y.id === item.value);
-    return { itemId: x?.id || null, item: x?.name || item.selectedOptions[0].text, description: desc.value.trim(), qty: +qty.value, unit: unit.value, price: +price.value };
+    return { itemId: x?.id || null, item: x?.name || item.selectedOptions[0].text, description: desc.value.trim(), qty: +qty.value, unit: unit.value, factor: unitsOf(x).find(u => u.label === unit.value)?.factor || 1, price: +price.value };
   });
   const sums = () => { const net = Math.round(sum(clean().map(l => l.qty * l.price)) * 100) / 100, tax = Math.round(net * vat.value) / 100; return { net, tax, gross: Math.round((net + tax) * 100) / 100 }; };
   const show = () => { const t = sums(); total.textContent = `Subtotal ${money(t.net)} · VAT ${money(t.tax)} · Total ${money(t.gross)}`; };
@@ -192,10 +204,14 @@ function purchase(v) {
     const item = h('select', {}, new Option('— choose item —', ''), usable.map(x => new Option(`${x.name} (${uomName(x.uom_id)})`, x.id)));
     if (l.item && !usable.some(x => x.id === l.itemId)) item.add(new Option(l.item, l.itemId || l.item));
     item.value = l.item ? l.itemId || l.item : '';
-    const f = [field('Description'), field('Quantity', 'number'), field('Unit'), field('Unit price', 'number')];
-    f.forEach(([, i], n) => { i.value = [l.description, l.qty, l.unit, l.price][n] ?? ''; i.oninput = show; });
-    f[2][1].readOnly = true;
-    item.onchange = () => { const x = usable.find(y => y.id === item.value); f[0][1].value = x?.description || ''; f[2][1].value = x ? uomName(x.uom_id) : ''; f[3][1].value = x && +x.price ? x.price : ''; show(); };
+    const f = [field('Description'), field('Quantity', 'number'), field('Unit / packing', '', []), field('Unit price', 'number')];
+    const units = () => unitsOf(pItems.find(y => y.id === item.value));
+    const fillUnits = () => f[2][1].replaceChildren(...units().map(u => new Option(u.label, u.label)));
+    fillUnits();
+    if (l.unit) setValues([[f[2][1], l.unit]]);
+    f.forEach(([, i], n) => { if (n !== 2) { i.value = [l.description, l.qty, , l.price][n] ?? ''; i.oninput = show; } });
+    f[2][1].onchange = () => { const u = units().find(y => y.label === f[2][1].value); if (u) f[3][1].value = u.price || ''; show(); };
+    item.onchange = () => { const x = usable.find(y => y.id === item.value); f[0][1].value = x?.description || ''; fillUnits(); f[2][1].onchange(); };
     lines.push([item, ...f.map(x => x[1])]); box.append(h('div', { className: 'grid' }, h('label', {}, 'Item', item), f.map(x => x[0])));
   };
   (p?.lines?.length ? p.lines : [{}]).forEach(add); vat.onchange = show; show();
@@ -232,23 +248,48 @@ function printPo(p, v) {
 }
 // one item list, shared with Petty Cash
 const uomName = id => uoms.find(u => u.id === id)?.name || '';
+// base unit, the item's existing pack, then any extra packing sizes
+function unitsOf(x) {
+  if (!x) return [];
+  const base = uomName(x.uom_id), size = +x.pack_size || 1, each = (+x.price || 0) / size;
+  const pack = (name, factor, price) => ({ label: factor === 1 && name === base ? base : `${name} (${+factor} ${base})`, factor: +factor, price: Math.round((+price || each * factor) * 100) / 100 });
+  return [pack(base, 1), ...(size !== 1 ? [pack('Pack', size, x.price)] : []), ...(x.units || []).map(u => pack(u.name, u.factor, u.price))];
+}
+function uomBox() {
+  const [l, i] = field('New unit (kg, carton, bag)'), msg = h('span', { className: 'msg' });
+  const add = h('button', { type: 'button', onclick: async () => {
+    const n = i.value.trim();
+    if (!n || uoms.some(u => same(u.name, n))) { msg.textContent = n ? 'Already in the list.' : ''; return; }
+    try { ok(await pc.from('uoms').insert({ name: n, status: 'approved' })); await reload(); draw(); } catch (e) { msg.textContent = e.message; }
+  } }, 'Add unit');
+  return h('details', { className: 'card' }, h('summary', {}, 'Units of measure'), h('p', {}, uoms.filter(u => u.status === 'approved').map(u => u.name).join(', ')), l, h('div', { className: 'bar' }, add, msg));
+}
 function itemScreen() {
   if (!petty) return [h('p', { className: 'msg' }, 'Sign in on the Admin page to manage items.')];
   const it = itemEdit;
-  const [nl, name] = field('Item name'), [dl, desc] = field('Description'), [ul, unit] = field('Unit (e.g. kg, pcs)'), [sl, size] = field('Pack size', 'number'), [pl, price] = field('Unit price', 'number'), [al, state] = field('Status', '', ['Active', 'Inactive']);
+  const [nl, name] = field('Item name'), [dl, desc] = field('Description'), [ul, unit] = field('Base unit (e.g. kg, pcs)'), [sl, size] = field('Pack size', 'number'), [pl, price] = field('Price per pack', 'number'), [al, state] = field('Status', '', ['Active', 'Inactive']);
   size.step = '0.001';
   if (it) setValues([[name, it.name], [desc, it.description], [unit, uomName(it.uom_id)], [size, it.pack_size], [state, it.active ? 'Active' : 'Inactive']]);
   price.value = it ? it.price : ''; size.value ||= 1;
-  const f = form(h('div', { className: 'grid' }, nl, dl, ul, sl, pl, al), async () => {
+  const packs = [], box = h('div', {});
+  const addPack = (p = {}) => {
+    const f = [field('Packing name (bag, carton)'), field('Holds how many base units', 'number'), field('Price (blank = worked out)', 'number')];
+    f.forEach(([, i], n) => { i.value = [p.name, p.factor, p.price || ''][n] ?? ''; });
+    f[1][1].step = '0.001'; packs.push(f.map(x => x[1])); box.append(h('div', { className: 'grid' }, f.map(x => x[0])));
+  };
+  (it?.units || []).forEach(addPack);
+  const f = form(h('div', {}, h('div', { className: 'grid' }, nl, dl, ul, sl, pl, al), h('h3', {}, 'Other packing sizes'), box, h('button', { type: 'button', onclick: () => addPack() }, '+ Add packing size')), async () => {
+    const units = packs.map(([n, q, p]) => ({ name: n.value.trim(), factor: +q.value, price: +p.value || 0 })).filter(p => p.name);
+    if (units.some(p => !(p.factor > 0))) throw new Error('Enter how many base units each packing holds.');
     const u = unit.value.trim();
     if (!name.value.trim() || !u || !(+size.value > 0)) throw new Error('Enter the item name, unit and pack size.');
     const uom = uoms.find(x => same(x.name, u) && x.status === 'approved') || ok(await pc.from('uoms').insert({ name: u, status: 'approved' }).select().single());
-    const rec = { name: name.value.trim(), description: desc.value.trim() || null, uom_id: uom.id, pack_size: +size.value, price: +price.value || 0, status: 'approved', active: state.value === 'Active' };
+    const rec = { units, name: name.value.trim(), description: desc.value.trim() || null, uom_id: uom.id, pack_size: +size.value, price: +price.value || 0, status: 'approved', active: state.value === 'Active' };
     const res = ok(await (it ? pc.from('items').update(rec).eq('id', it.id) : pc.from('items').insert(rec)).select('id'));
     if (!res.length) throw new Error('Not saved. Sign in on the Admin page as admin.');
     itemEdit = null;
   });
-  return [h('h3', {}, it ? 'Edit item' : 'New item'), f, table([['Item', x => x.name], ['Description', x => x.description], ['Unit', x => uomName(x.uom_id)], ['Price', x => money(x.price), 1], ['Status', x => x.active ? 'Active' : 'Inactive']],
+  return [uomBox(), h('h3', {}, it ? 'Edit item' : 'New item'), f, table([['Item', x => x.name], ['Description', x => x.description], ['Unit', x => unitsOf(x).map(u => u.label).join(', ')], ['Pack price', x => money(x.price), 1], ['Status', x => x.active ? 'Active' : 'Inactive']],
     pItems.filter(x => x.status === 'approved'), x => { itemEdit = x; draw(); scrollTo(0, 0); })];
 }
 // the actions at the top of Vendors
@@ -556,24 +597,26 @@ const screens = {
     const free = (petty || []).filter(v => !suppliers.some(s => s.id !== row?.id && linked(s) === v));
     const [ml, match] = field('Petty Cash record', '', ['', ...free.map(v => v.name)]);
     const fill = v => { if (!v) return; trn.value ||= v.vendor_trn || ''; contact.value ||= v.contact_name || ''; phone.value ||= v.phone || ''; address.value ||= v.address || ''; if (v.not_vat) vat.value = 'Not registered'; };
+    let note2 = '';
     if (row) {
       setValues([[name, row.name], [type, row.pay_type], [category, row.category], [terms, row.terms_days], [limit, row.credit_limit], [trn, row.trn], [vat, row.not_vat ? 'Not registered' : 'Registered'], [contact, row.contact_name], [phone, row.phone], [address, row.address], [state, row.active === false ? 'Archived' : 'Active']]);
       name.readOnly = !!row.id;
       const v = linked(row); if (v) { match.value = v.name; fill(v); }
+      if (row.id && v && !row.single && differs(row, v).length) note2 = h('p', { className: 'msg' }, 'Petty Cash differs. ' + differs(row, v).map(k => `${k.replace('_', ' ')}: ${details(v)[k] ?? 'empty'}`).join(', ') + '. Correct the form, then save.');
     }
     match.onchange = () => fill(free.find(v => v.name === match.value));
     const f = form(h('div', { className: 'grid' }, nl, yl, cl, tl, ll, rl, vl, pl, hl, al, sl, ml), async () => {
       const n = name.value.trim(), notVat = vat.value === 'Not registered', cash = type.value === 'Cash';
       if (!n) throw new Error('Enter the vendor name.');
       if (!row?.id && suppliers.some(s => same(s.name, n))) throw new Error('This vendor already exists.');
-      if (cash && !notVat && !trn.value.trim()) throw new Error('Enter the TRN, or choose Not registered.');
+      if (!petty) throw new Error('Sign in on the Admin page first. Vendor details are kept in Petty Cash.');
+      if (!notVat && !trn.value.trim()) throw new Error('Enter the TRN, or choose Not registered.');
       const v = free.find(x => x.name === match.value);
       const rec = { name: n, pay_type: type.value, category: category.value || null, terms_days: Math.round(+terms.value || 0), credit_limit: limit.value ? +limit.value : null,
         trn: notVat ? null : trn.value.trim() || null, not_vat: notVat, contact_name: contact.value.trim() || null, phone: phone.value.trim() || null, address: address.value.trim() || null,
         active: state.value === 'Active', petty_id: v?.id || row?.petty_id || null };
-      await write('cd_suppliers', rec, row?.id);
-      // saved here first; if sending fails the list shows "Not sent" and saving again retries
-      if (petty) await send(rec, v);
+      rec.petty_id = await send(rec, v);
+      await write('cd_suppliers', { ...rec, single: true }, row?.id);
     }, row?.id && (async () => {
       if (linked(row)) throw new Error('This vendor is linked to Petty Cash. Set its status to Archived instead.');
       ok(await sb.from('cd_suppliers').delete().eq('id', row.id));
@@ -582,10 +625,10 @@ const screens = {
     if (row) {
       const back = h('button', { type: 'button', onclick: () => { openVendor = ''; draw(); } }, 'All vendors');
       if (!row.id) return [back, h('h3', {}, `${row.name}: save to add bills`), f, ...note];
-      return [back, h('h3', {}, row.name), ...note, ...actions(), ...(mode ? [] : vendorBills(row, bill)), h('details', { className: 'card' }, h('summary', {}, 'Vendor details'), f), ...statement(row), pettyPurchases(row), mergeBox(row)];
+      return [back, h('h3', {}, row.name), ...note, ...actions(), ...(mode ? [] : vendorBills(row, bill)), h('details', { className: 'card' }, h('summary', {}, 'Vendor details'), note2, f), ...statement(row), pettyPurchases(row), mergeBox(row)];
     }
-    const extra = (petty || []).filter(v => !v.credit && !suppliers.some(s => linked(s) === v))
-      .map(v => ({ name: v.name, pay_type: 'Cash', trn: v.vendor_trn, not_vat: v.not_vat, contact_name: v.contact_name, phone: v.phone, address: v.address, active: v.active, petty_id: v.id, terms_days: 0 }));
+    const extra = (petty || []).filter(v => !suppliers.some(s => linked(s) === v))
+      .map(v => ({ name: v.name, ...details(v), petty_id: v.id, terms_days: 0 }));
     const rows = [...suppliers, ...extra].map(s => {
       const own = bills.filter(b => b.supplier === s.name), billed = sum(own.filter(b => b.day <= today()).map(b => b.amount)), p = s.id ? paidTo(s.name) : 0;
       return { ...s, billed, p, balance: billed - p, late: own.filter(b => billStatus(b) === 'OVERDUE').length };
