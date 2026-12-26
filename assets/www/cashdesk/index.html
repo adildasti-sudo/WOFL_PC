@@ -29,7 +29,7 @@ body:has(#gate:not([hidden])) nav,body:has(#gate:not([hidden])) main{display:non
 @media(max-width:700px){main{padding:8px}.xg table{zoom:.88}}
 </style>
 <script>try{document.documentElement.dataset.theme=localStorage.getItem("wofl-appearance")||(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light")}catch(e){}</script></head><body>
-<form id="gate" hidden><b>Cash Desk sign-in</b><input id="email" type="email" placeholder="Email" autocomplete="username" required><input id="pass" type="password" placeholder="Password" autocomplete="current-password" required><button>Open</button><span id="msg" class="err"></span></form>
+<form id="gate" hidden><b>Cash Desk sign-in</b><input id="email" type="email" placeholder="Email" autocomplete="username" required><input id="pass" type="password" placeholder="Password" autocomplete="current-password" required><button>Open</button><span id="msg" class="err"></span><a href="../admin.html" style="color:var(--soft);text-align:center">Back to Admin</a></form>
 <nav></nav><main id="main"></main>
 <script src="../lib/supabase.min.js"></script>
 <script src="config.js"></script>

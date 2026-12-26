@@ -7,6 +7,7 @@ open(name){const m=this.mods.find(x=>x.name==name)||this.mods[0],main=document.g
 this.pick.value=m.name;
 return this.safe(main.lastChild,m.name,async el=>m.draw(el,this.data[m.name]?await this.load(m.name):null))},
 start(){const nav=document.querySelector('nav'),el=(tag,text,to)=>{const e=document.createElement(tag);e.textContent=text;to.append(e);return e};
+const back=el('button','Admin',nav);back.onclick=()=>{location.href='../admin.html'};
 const pick=this.pick=el('select','',nav);pick.setAttribute('aria-label','Choose a sheet');
 const group=n=>this.months.includes(n)?'Months':n.startsWith('Br')?'Branches':'Reports and data',groups={};
 for(const m of this.mods){const g=group(m.name);if(!groups[g]){groups[g]=el('optgroup','',pick);groups[g].label=g}el('option',m.name,groups[g])}
