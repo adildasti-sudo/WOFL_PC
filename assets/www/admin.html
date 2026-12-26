@@ -312,8 +312,12 @@
   @media (max-width: 760px) {
     .adm-request .adm-table tbody td:first-child { display: block; text-align: left; }
   }
-  #cashDeskFrame { grid-column: 1 / -1; width: 100%; height: max(420px, calc(100vh - 210px)); border: 1px solid var(--border); border-radius: 14px; background: #fff; }
+  #cashDeskFrame { grid-column: 1 / -1; width: 100%; height: max(420px, calc(100dvh - 120px)); border: 1px solid var(--border); border-radius: 14px; background: #fff; }
   .adm-content:has(#admView-cashdesk:not([hidden])) :is(.adm-top, .adm-main) { max-width: none; }
+  .adm-content:has(#admView-cashdesk:not([hidden])) { padding: 12px; }
+  .adm-content:has(#admView-cashdesk:not([hidden])) .adm-top { margin-bottom: 8px; }
+  .adm-content:has(#admView-cashdesk:not([hidden])) .adm-top h1 { font-size: 20px; }
+  @media (max-width: 800px) { #cashDeskFrame { height: max(360px, calc(100dvh - 190px)); } }
 </style>
 <link rel="stylesheet" href="./admin.css">
 </head>
