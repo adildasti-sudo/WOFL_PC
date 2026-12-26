@@ -105,3 +105,8 @@ test('rows pasted from Excel become bank entries', () => {
   const [c] = books.pasted('Date\tDescription\tDebit\tCredit\n5-Dec-26\tFee\t-\t20.00', { ...opts, type: 'Other' });
   assert.deepEqual([c.errors, c.row.money_in, c.row.payee], [[], 20, 'Fee']);
 });
+
+test('a settlement takes its channel from the payee', () => {
+  const [a] = books.pasted('24/12/2026\tCard settlement\tCARD\t\t201.21', { accounts: ['A'], account: 'A', type: '', sites: [], categories: ['CARD'], channels: ['CARD'], types: [{ name: 'Card settlement', dir: 'In' }] });
+  assert.deepEqual([a.errors, a.row.category, a.row.money_in], [[], 'CARD', 201.21]);
+});

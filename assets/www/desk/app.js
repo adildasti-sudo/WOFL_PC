@@ -241,32 +241,68 @@ function form(body, save, remove) {
     h('button', { type: 'button', onclick: e => { if (e.target.textContent === 'Delete') e.target.textContent = 'Tap again to delete'; else run(remove); } }, 'Delete'));
   return f;
 }
-// many bank entries at once: copy rows in Excel, paste, check the preview, save all together
+// many bank entries at once: a sheet that takes a block copied from Excel, starting at any cell
 function pasteBank() {
-  const [al, account] = field('Account (if no column)', '', setup.accounts.map(a => a.name));
+  const COLS = ['Date', 'Account', 'Type', 'In', 'Out', 'Payee', 'Ref', 'Channel', 'Site', 'Notes'];
+  const [al, account] = field('Account (if cell is empty)', '', setup.accounts.map(a => a.name));
   const [tl, type] = field('Type (if cell is empty)', '', ['', ...setup.types.map(t => t.name)]);
-  const box = h('textarea', { rows: 6, placeholder: 'Paste Excel rows here' }), out = h('div'), again = h('input', { type: 'checkbox' });
-  box.style.cssText = 'width:100%;margin-top:10px;font:13px monospace;padding:8px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink)';
+  const body = h('tbody'), out = h('p'), again = h('input', { type: 'checkbox' }), cells = [];
+  const addRow = () => {
+    const inputs = COLS.map((c, n) => {
+      const i = h('input', { type: 'text', autocomplete: 'off', ariaLabel: c });
+      i.dataset.col = n; i.dataset.row = cells.length;
+      i.style.cssText = `width:${[100, 90, 140, 90, 90, 130, 90, 100, 90, 140][n]}px;min-height:34px;border-radius:0;padding:0 6px`;
+      return i;
+    });
+    const status = h('td'); cells.push({ inputs, status });
+    body.append(h('tr', {}, inputs.map(i => h('td', { style: 'padding:0' }, i)), status));
+  };
+  for (let n = 0; n < 5; n++) addRow();
   let lines = [], ready = [];
   const key = r => [r.day, r.account, +r.money_in || 0, +r.money_out || 0, String(r.ref || r.payee || '').toLowerCase()].join('|');
   const check = () => {
-    lines = books.pasted(box.value, { accounts: setup.accounts.map(a => a.name), types: setup.types, sites: setup.sites, account: account.value, type: type.value, codes: setup.account_codes || {},
-      categories: [...new Set([...setup.categories, ...setup.channels.map(c => c.name)])] });
+    for (const c of cells) { c.status.textContent = ''; c.status.className = ''; }
+    const used = cells.filter(c => c.inputs.some(i => i.value.trim()));
+    lines = used.length ? books.pasted([COLS, ...used.map(c => c.inputs.map(i => i.value))].map(r => r.join('\t')).join('\n'),
+      { accounts: setup.accounts.map(a => a.name), types: setup.types, sites: setup.sites, account: account.value, type: type.value, codes: setup.account_codes || {},
+        channels: setup.channels.map(c => c.name), categories: [...new Set([...setup.categories, ...setup.channels.map(c => c.name)])] }) : [];
     const have = new Set(bank.map(key));
-    for (const l of lines) l.seen = !l.errors.length && have.has(key(l.row));
-    const good = lines.filter(l => !l.errors.length), bad = lines.length - good.length, seen = good.filter(l => l.seen).length;
-    ready = good.filter(l => again.checked || !l.seen).map(l => l.row);
-    out.replaceChildren(...(lines.length ? [
-      h('p', { className: bad ? 'msg' : '' }, `${ready.length} to save · In ${money(sum(ready.map(r => r.money_in)))} · Out ${money(sum(ready.map(r => r.money_out)))}` +
-        (bad ? ` · ${bad} with errors (nothing is saved until fixed)` : '') + (seen ? ` · ${seen} look already entered` : '')),
-      table([['Check', l => l.errors.join(', ') || (l.seen ? (again.checked ? 'Already entered? Will save' : 'Already entered? Skipped') : 'OK')], ['Date', l => l.row.day && nice(l.row.day)], ['Account', l => l.row.account], ['Type', l => l.row.type],
-        ['In', l => l.row.money_in && money(l.row.money_in), 1], ['Out', l => l.row.money_out && money(l.row.money_out), 1], ['Payee', l => l.row.payee], ['Ref', l => l.row.ref], ['Channel', l => l.row.category], ['Site', l => l.row.site], ['Notes', l => l.row.notes]], lines)] : []));
+    lines.forEach((l, n) => {
+      const seen = !l.errors.length && have.has(key(l.row)), s = used[n].status;
+      l.skip = seen && !again.checked;
+      s.className = l.errors.length ? 'msg' : '';
+      s.textContent = l.errors.join(', ') || (seen ? (l.skip ? 'Already entered? Skipped' : 'Already entered? Will save') : 'OK' + (l.row.category ? ' · ' + l.row.category : ''));
+    });
+    ready = lines.filter(l => !l.errors.length && !l.skip).map(l => l.row);
+    const bad = lines.filter(l => l.errors.length).length;
+    out.textContent = lines.length ? `${ready.length} to save · In ${money(sum(ready.map(r => r.money_in)))} · Out ${money(sum(ready.map(r => r.money_out)))}` + (bad ? ` · ${bad} with errors (nothing is saved until fixed)` : '') : '';
   };
-  box.oninput = account.onchange = type.onchange = again.onchange = check;
-  const f = form([h('p', {}, 'Column order: Date, Type, Payee, Ref, In, Out, Channel, Site, Notes. For any other order, copy the heading row too. Dates are read as day/month/year.'),
-    h('div', { className: 'grid' }, al, tl), box, h('label', { className: 'pick' }, again, 'Also save rows that look already entered'), out], async () => {
+  body.onpaste = e => {
+    const text = e.clipboardData.getData('text/plain').replace(/[\r\n]+$/, '');
+    if (!/[\t\n]/.test(text)) return; // a single value pastes as usual
+    e.preventDefault();
+    const top = +e.target.dataset.row, left = +e.target.dataset.col;
+    text.split(/\r?\n/).forEach((line, r) => {
+      while (cells.length <= top + r) addRow();
+      line.split('\t').forEach((v, c) => { const i = cells[top + r].inputs[left + c]; if (i) i.value = v.trim(); });
+    });
     check();
-    if (lines.some(l => l.errors.length)) throw new Error('Fix the rows with errors, then paste again.');
+  };
+  body.oninput = account.onchange = type.onchange = again.onchange = check;
+  // Enter moves down as in Excel, it does not save
+  body.onkeydown = e => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const r = +e.target.dataset.row + 1;
+    if (r === cells.length) addRow();
+    cells[r].inputs[+e.target.dataset.col].focus();
+  };
+  const sheet = h('div', { className: 'card scroll' }, h('table', {}, h('thead', {}, h('tr', {}, [...COLS, 'Check'].map(c => h('th', {}, c)))), body));
+  const f = form([h('p', {}, 'Click the cell where your first copied column belongs, then paste. You can paste several columns and rows, and repeat for columns that are apart in Excel. Dates are read as day/month/year.'),
+    h('div', { className: 'grid' }, al, tl), sheet, h('button', { type: 'button', onclick: addRow }, '+ Add row'),
+    h('label', { className: 'pick' }, again, 'Also save rows that look already entered'), out], async () => {
+    check();
+    if (lines.some(l => l.errors.length)) throw new Error('Fix the rows with errors.');
     if (!ready.length) throw new Error('Nothing to save.');
     // one insert: all rows are saved, or none
     ok(await sb.from('cd_bank').insert(ready).select('id'));

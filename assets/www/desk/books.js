@@ -253,7 +253,7 @@ function amountOf(v) {
   if (!t || t === '-') return 0;
   return /^-?(\d+(\.\d*)?|\.\d+)$/.test(t) ? Math.round(t * 100) / 100 : NaN;
 }
-function pasted(text, { accounts, types, categories, sites, account, type, codes = {} }) {
+function pasted(text, { accounts, types, categories, sites, account, type, codes = {}, channels = [] }) {
   const grid = String(text).split(/\r?\n/).map(l => l.split('\t').map(c => c.trim())).filter(c => c.some(Boolean));
   if (!grid.length) return [];
   const head = grid[0].map(c => HEADS[low(c).replace(/\.$/, '')]), titled = head.includes('day') && !isoDate(grid[0][head.indexOf('day')]);
@@ -271,6 +271,8 @@ function pasted(text, { accounts, types, categories, sites, account, type, codes
     if (!kind) errors.push(c.type ? `unknown type "${c.type}"` : 'no type');
     const category = c.category ? categories.find(x => low(x) === low(c.category) || low(`${codes[x] || ''} ${x}`) === low(c.category)) : null;
     if (c.category && !category) errors.push(`unknown channel / account "${c.category}"`);
+    // a settlement needs its channel: take it from the payee when the channel cell is empty
+    const channel = !c.category && /settlement$/i.test(kind?.name || '') ? find(channels, c.payee || '') : null;
     const site = c.site ? find(sites, c.site) : null;
     if (c.site && !site) errors.push(`unknown site "${c.site}"`);
     let into = amountOf(c.in), out = amountOf(c.out);
@@ -285,7 +287,7 @@ function pasted(text, { accounts, types, categories, sites, account, type, codes
     else if (into && out) errors.push('both In and Out filled');
     else if (!into && !out) { if (!one) errors.push('no amount'); }
     else if (kind && kind.dir !== 'Either' && kind.dir !== (into ? 'In' : 'Out')) errors.push(`${kind.name} is money ${kind.dir.toLowerCase()} only`);
-    return { errors, row: { day, account: acc || null, type: kind?.name || null, category: category || null, site: site || null, payee: c.payee || null,
+    return { errors, row: { day, account: acc || null, type: kind?.name || null, category: category || channel || null, site: site || null, payee: c.payee || null,
       money_in: into || null, money_out: out || null, stmt_date: stmt, ref: c.ref || null, notes: c.notes || null } };
   });
 }
