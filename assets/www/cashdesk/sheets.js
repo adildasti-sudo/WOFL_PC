@@ -1,3 +1,6 @@
+// Input sheets: a button jumps to the first empty row and opens its date cell
+WOFL.entrySheet=async(el,S)=>{await WOFL.ready();el.innerHTML='<button type="button" class="add">Add entry</button> <button type="button" class="add">Update totals</button><div></div>';el.children[1].onclick=()=>WOFL.open(S.n);const box=el.lastChild;WOFL.grid(box,S,{freeze:0});
+el.firstChild.onclick=()=>{const cell=(r,c)=>box.querySelector(`td[data-r="${r}"][data-c="${c}"]`);let last=6;for(const r of S.rows)if(r>6&&cell(r,1)?.textContent)last=r;const td=cell(last+1,1);if(!td)return alert('No empty rows left on this sheet.');td.scrollIntoView({block:'center',inline:'start'});WOFL.edit(td,S,box,box.o)}};
 WOFL.months=["OCT 2026", "NOV 2026", "DEC 2026", "JAN 2027", "FEB 2027", "MAR 2027", "APR 2027", "MAY 2027", "JUN 2027", "JUL 2027", "AUG 2027", "SEP 2027", "OCT 2027", "NOV 2027", "DEC 2027"];WOFL.sections=[];
 for(const n of WOFL.months)WOFL.module(n,async(el,S)=>{el.innerHTML='';await WOFL.ready();for(const s of WOFL.sections){const d=document.createElement('details');d.open=['glance','ledger'].includes(s.id);d.innerHTML='<summary>'+s.title+'</summary><div></div>';el.append(d);const draw=()=>WOFL.safe(d.lastChild,n+' / month/'+s.id+'.js',b=>s.draw(b,S));if(d.open)await draw();else d.ontoggle=()=>{if(d.open&&!d.lastChild.innerHTML)draw()}}});
 
@@ -71,10 +74,10 @@ WOFL.module("Br Head Office",(el,S)=>WOFL.grid(el,S));
 WOFL.module("Settings",(el,S)=>WOFL.grid(el,S));
 
 // Sheet: Bank Ledger
-WOFL.module("Bank Ledger",(el,S)=>WOFL.grid(el,S));
+WOFL.module("Bank Ledger",(el,S)=>WOFL.entrySheet(el,S));
 
 // Sheet: Sales Input
-WOFL.module("Sales Input",(el,S)=>WOFL.grid(el,S));
+WOFL.module("Sales Input",(el,S)=>WOFL.entrySheet(el,S));
 
 // Sheet: Feasibility
 WOFL.module("Feasibility",(el,S)=>WOFL.grid(el,S));
