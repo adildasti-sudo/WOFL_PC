@@ -230,6 +230,66 @@ books.monthly = (data, plan, budget, month, today) => {
   }
   return out;
 };
+// rows copied from Excel (tab separated) into bank entries, each with its own list of problems
+const HEADS = { date: 'day', account: 'account', bank: 'account', type: 'type', payee: 'payee', description: 'payee', ref: 'ref', reference: 'ref', invoice: 'ref', 'cheque no': 'ref', 'invoice / cheque / ref': 'ref',
+  in: 'in', 'money in': 'in', credit: 'in', out: 'out', 'money out': 'out', debit: 'out', amount: 'amount', direction: 'way', channel: 'category', category: 'category', 'channel / account': 'category',
+  site: 'site', branch: 'site', 'statement date': 'stmt', 'bank statement date': 'stmt', notes: 'notes' };
+const ORDER = ['day', 'type', 'payee', 'ref', 'in', 'out', 'category', 'site', 'notes'];
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+// day comes before month, as written in the UAE
+function isoDate(v) {
+  let m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(v), y, mo, d;
+  if (m) [, y, mo, d] = m;
+  else if ((m = /^(\d{1,2})[\/. -](\d{1,2}|[a-z]{3,9})[\/. -](\d{4}|\d{2})$/i.exec(v))) {
+    [, d, mo, y] = m;
+    if (isNaN(mo)) mo = MONTHS.indexOf(mo.slice(0, 3).toLowerCase()) + 1;
+    if (y.length === 2) y = '20' + y;
+  } else return null;
+  const iso = `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`, t = new Date(iso + 'T00:00:00Z');
+  return !isNaN(t) && t.toISOString().slice(0, 10) === iso ? iso : null;
+}
+function amountOf(v) {
+  const t = String(v || '').replace(/aed|,|\s/gi, '').replace(/^\((.*)\)$/, '-$1');
+  if (!t || t === '-') return 0;
+  return /^-?(\d+(\.\d*)?|\.\d+)$/.test(t) ? Math.round(t * 100) / 100 : NaN;
+}
+function pasted(text, { accounts, types, categories, sites, account, type, codes = {} }) {
+  const grid = String(text).split(/\r?\n/).map(l => l.split('\t').map(c => c.trim())).filter(c => c.some(Boolean));
+  if (!grid.length) return [];
+  const head = grid[0].map(c => HEADS[low(c).replace(/\.$/, '')]), titled = head.includes('day') && !isoDate(grid[0][head.indexOf('day')]);
+  const cols = titled ? head : ORDER;
+  const find = (list, v) => list.find(x => low(x) === low(v));
+  return grid.slice(titled ? 1 : 0).map(cells => {
+    const c = {}, errors = [];
+    cols.forEach((k, i) => { if (k) c[k] = cells[i] || ''; });
+    const day = isoDate(c.day || ''), stmt = c.stmt ? isoDate(c.stmt) : null;
+    if (!day) errors.push(`date "${c.day || ''}" not read`);
+    if (c.stmt && !stmt) errors.push('statement date not read');
+    const acc = find(accounts, c.account || account);
+    if (!acc) errors.push(`unknown account "${c.account || ''}"`);
+    const kind = types.find(t => low(t.name) === low(c.type || type));
+    if (!kind) errors.push(c.type ? `unknown type "${c.type}"` : 'no type');
+    const category = c.category ? categories.find(x => low(x) === low(c.category) || low(`${codes[x] || ''} ${x}`) === low(c.category)) : null;
+    if (c.category && !category) errors.push(`unknown channel / account "${c.category}"`);
+    const site = c.site ? find(sites, c.site) : null;
+    if (c.site && !site) errors.push(`unknown site "${c.site}"`);
+    let into = amountOf(c.in), out = amountOf(c.out);
+    const one = amountOf(c.amount);
+    if (one && !into && !out) {
+      const way = find(['In', 'Out'], c.way) || (one < 0 ? 'Out' : kind && kind.dir !== 'Either' ? kind.dir : null);
+      if (!way) errors.push('direction In or Out not known');
+      else if (way === 'In') into = one; else out = Math.abs(one);
+    }
+    if (Number.isNaN(into) || Number.isNaN(out) || Number.isNaN(one)) errors.push('amount is not a number');
+    else if (into < 0 || out < 0) errors.push('amounts in the In and Out columns must not be negative');
+    else if (into && out) errors.push('both In and Out filled');
+    else if (!into && !out) { if (!one) errors.push('no amount'); }
+    else if (kind && kind.dir !== 'Either' && kind.dir !== (into ? 'In' : 'Out')) errors.push(`${kind.name} is money ${kind.dir.toLowerCase()} only`);
+    return { errors, row: { day, account: acc || null, type: kind?.name || null, category: category || null, site: site || null, payee: c.payee || null,
+      money_in: into || null, money_out: out || null, stmt_date: stmt, ref: c.ref || null, notes: c.notes || null } };
+  });
+}
+books.pasted = pasted;
 books.allocate = allocate;
 root.books = books;
 if (typeof module !== 'undefined') module.exports = books;

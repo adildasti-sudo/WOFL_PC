@@ -241,6 +241,40 @@ function form(body, save, remove) {
     h('button', { type: 'button', onclick: e => { if (e.target.textContent === 'Delete') e.target.textContent = 'Tap again to delete'; else run(remove); } }, 'Delete'));
   return f;
 }
+// many bank entries at once: copy rows in Excel, paste, check the preview, save all together
+function pasteBank() {
+  const [al, account] = field('Account (if no column)', '', setup.accounts.map(a => a.name));
+  const [tl, type] = field('Type (if cell is empty)', '', ['', ...setup.types.map(t => t.name)]);
+  const box = h('textarea', { rows: 6, placeholder: 'Paste Excel rows here' }), out = h('div'), again = h('input', { type: 'checkbox' });
+  box.style.cssText = 'width:100%;margin-top:10px;font:13px monospace;padding:8px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink)';
+  let lines = [], ready = [];
+  const key = r => [r.day, r.account, +r.money_in || 0, +r.money_out || 0, String(r.ref || r.payee || '').toLowerCase()].join('|');
+  const check = () => {
+    lines = books.pasted(box.value, { accounts: setup.accounts.map(a => a.name), types: setup.types, sites: setup.sites, account: account.value, type: type.value, codes: setup.account_codes || {},
+      categories: [...new Set([...setup.categories, ...setup.channels.map(c => c.name)])] });
+    const have = new Set(bank.map(key));
+    for (const l of lines) l.seen = !l.errors.length && have.has(key(l.row));
+    const good = lines.filter(l => !l.errors.length), bad = lines.length - good.length, seen = good.filter(l => l.seen).length;
+    ready = good.filter(l => again.checked || !l.seen).map(l => l.row);
+    out.replaceChildren(...(lines.length ? [
+      h('p', { className: bad ? 'msg' : '' }, `${ready.length} to save · In ${money(sum(ready.map(r => r.money_in)))} · Out ${money(sum(ready.map(r => r.money_out)))}` +
+        (bad ? ` · ${bad} with errors (nothing is saved until fixed)` : '') + (seen ? ` · ${seen} look already entered` : '')),
+      table([['Check', l => l.errors.join(', ') || (l.seen ? (again.checked ? 'Already entered? Will save' : 'Already entered? Skipped') : 'OK')], ['Date', l => l.row.day && nice(l.row.day)], ['Account', l => l.row.account], ['Type', l => l.row.type],
+        ['In', l => l.row.money_in && money(l.row.money_in), 1], ['Out', l => l.row.money_out && money(l.row.money_out), 1], ['Payee', l => l.row.payee], ['Ref', l => l.row.ref], ['Channel', l => l.row.category], ['Site', l => l.row.site], ['Notes', l => l.row.notes]], lines)] : []));
+  };
+  box.oninput = account.onchange = type.onchange = again.onchange = check;
+  const f = form([h('p', {}, 'Column order: Date, Type, Payee, Ref, In, Out, Channel, Site, Notes. For any other order, copy the heading row too. Dates are read as day/month/year.'),
+    h('div', { className: 'grid' }, al, tl), box, h('label', { className: 'pick' }, again, 'Also save rows that look already entered'), out], async () => {
+    check();
+    if (lines.some(l => l.errors.length)) throw new Error('Fix the rows with errors, then paste again.');
+    if (!ready.length) throw new Error('Nothing to save.');
+    // one insert: all rows are saved, or none
+    ok(await sb.from('cd_bank').insert(ready).select('id'));
+  });
+  f.lastChild.firstChild.textContent = 'Save all';
+  return panel('paste bank', 'Paste from Excel (many entries)', f);
+}
+
 const write = async (name, row, id) => {
   const res = ok(await (id ? sb.from(name).update(row).eq('id', id) : sb.from(name).insert(row)).select('id'));
   if (!res.length) throw new Error('This entry no longer exists. Reload the page.');
@@ -728,7 +762,7 @@ const screens = {
     }, row?.id && (async () => { ok(await sb.from('cd_bank').delete().eq('id', row.id)); }));
     const run = Object.fromEntries(setup.accounts.map(a => [a.name, +a.opening])), after = new Map();
     for (const b of bank) after.set(b.id, run[b.account] = (run[b.account] || 0) + (+b.money_in || 0) - (+b.money_out || 0));
-    return [f, table([['Date', r => nice(r.day)], ['Account', r => r.account], ['Type', r => r.type], ['Channel', r => r.category], ['In', r => r.money_in && money(r.money_in), 1],
+    return [...(row ? [] : [pasteBank()]), f, table([['Date', r => nice(r.day)], ['Account', r => r.account], ['Type', r => r.type], ['Channel', r => r.category], ['In', r => r.money_in && money(r.money_in), 1],
       ['Out', r => r.money_out && money(r.money_out), 1], ['Balance', r => money(after.get(r.id)), 1], ['Payee / notes', r => r.payee || r.notes]], bank.slice(-200).reverse(), draw)];
   },
   Cheques(row) {

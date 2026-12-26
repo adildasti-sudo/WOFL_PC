@@ -91,3 +91,17 @@ test('account types decide the report line, and the balance sheet still balances
   assert.deepEqual([t.assets, t.holdings, t.liabilities, t.equity, t.incomeTotal, t.costTotal], [10000, 40, -30, -20, 70, 5]);
   assert.equal(t.receipts + t.otherReceipts - t.paid - t.tax - t.capexPaid + t.funding + t.transfers - t.other - t.moved, t.cash - 100000);
 });
+
+test('rows pasted from Excel become bank entries', () => {
+  const opts = { accounts: ['A'], account: 'A', type: '', sites: ['X'], categories: ['Utilities'], codes: { Utilities: '600' },
+    types: [{ name: 'Supplier payment', dir: 'Out' }, { name: 'Other', dir: 'Either' }] };
+  const [a, b] = books.pasted('05/12/2026\tsupplier payment\tdu\tI1\t\t1,250.50\t600 Utilities\tx\n31/02/2026\tOther\t\t\t10\t10', opts);
+  assert.deepEqual(a.errors, []);
+  assert.equal(a.row.day, '2026-12-05');
+  assert.equal(a.row.money_out, 1250.5);
+  assert.equal(a.row.category, 'Utilities');
+  assert.equal(a.row.site, 'X');
+  assert.equal(b.errors.length, 2);
+  const [c] = books.pasted('Date\tDescription\tDebit\tCredit\n5-Dec-26\tFee\t-\t20.00', { ...opts, type: 'Other' });
+  assert.deepEqual([c.errors, c.row.money_in, c.row.payee], [[], 20, 'Fee']);
+});
