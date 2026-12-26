@@ -13,7 +13,7 @@ button{cursor:pointer;white-space:nowrap}.on,.main{background:var(--brand);color
 .scroll{overflow:auto;max-height:60vh;padding:0}table{width:100%;border-collapse:separate;border-spacing:0;font-variant-numeric:tabular-nums}
 th,td{padding:8px 10px;border-bottom:1px solid var(--line);white-space:nowrap;text-align:left}th{position:sticky;top:0;background:var(--card);font-size:12px}
 td.n,th.n{text-align:right}tr[tabindex]{cursor:pointer}td.first,th.first{position:sticky;left:0;background:var(--card)}th.first{z-index:2}
-.pick{display:flex;gap:8px;align-items:center;padding:6px 0;color:var(--ink);font-size:14px}.pick input{width:20px;min-height:20px}.msg{color:var(--brand)}a{color:var(--soft)}
+.pick{display:flex;gap:8px;align-items:center;padding:6px 0;color:var(--ink);font-size:14px}.pick input{width:20px;min-height:20px}.msg{color:var(--brand)}@media print{nav,form,a,.noprint{display:none}.scroll{max-height:none;overflow:visible}body{background:#fff;color:#000}}a{color:var(--soft)}
 </style>
 <script>try{document.documentElement.dataset.theme=localStorage.getItem("wofl-appearance")||(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light")}catch(e){}</script></head>
 <body><main id="main"><p>Loading…</p></main>

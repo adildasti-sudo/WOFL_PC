@@ -14,8 +14,8 @@ Replace `WOFL_Cashflow_Tracker.xlsx` with an app on its own Supabase tables. Exc
 | Stage | Covers (Excel sheets) | Status |
 |---|---|---|
 | 1. Daily work | Sales Input, Bank Ledger, cash deposits | In GitHub |
-| 2. Payables | Bills, Supplier Ledger, Cheque Tracker | Built, to install |
-| 3. Reconciliation | Aggregator Statements, Aggregator Recon, Supplier Statement, bank statement matching | **Next** |
+| 2. Payables | Bills, Supplier Ledger, Cheque Tracker | In GitHub |
+| 3. Reconciliation | Aggregator Statements, Aggregator Recon, Supplier Statement, bank statement matching | Built, to install |
 | 4. Accounting | Accruals, P&L, Balance Sheet, Cash Flow Statement, Branch Alloc | Planned |
 | 5. Management | Summary, Branch Report and branch P&Ls, 5-Minute Brief, monthly forecast and budget, Feasibility, Owner Contributions | Planned |
 | 6. Switch off Excel | Settings screens, Excel/PDF export, backups, month-end lock, activity log | Planned |
@@ -32,8 +32,8 @@ Replace `WOFL_Cashflow_Tracker.xlsx` with an app on its own Supabase tables. Exc
 - Cheques: issued and post-dated; postpone, return, cancel. "Record as cleared" prefills the bank entry.
 - Home: unpaid bills, overdue bills, cheques due in 30 days (including past-due ones).
 
-## Stage 3: reconciliation (next)
-1. Aggregator statements: enter or import what each aggregator charged per day.
+## Stage 3: reconciliation
+1. Aggregator statements: enter what each aggregator charged per day. File import comes once sample statements are received.
 2. Commission check: agreed rate against actual, by aggregator and month, with differences flagged.
 3. Settlements: match aggregator and card payouts in the bank to the sales they cover; show what is still owed to you.
 4. Bank reconciliation: mark entries against the statement date; list unmatched items.
