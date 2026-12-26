@@ -1106,7 +1106,7 @@
         sb.from('user_settings').select('user_id,profile'),
         sb.from('company').select('team,categories,policies').eq('id', 1).maybeSingle(),
         sb.rpc('admin_ledger_totals'),
-        sb.from('vendors').select('id,name,vendor_trn,active,not_vat,contact_name,phone,address,created_at').order('name'),
+        sb.from('vendors').select('id,credit,name,vendor_trn,active,not_vat,contact_name,phone,address,created_at').order('name'),
         sb.from('vendor_requests').select('*').order('created_at', { ascending: false }).limit(100)
       ]);
       if (profiles.error || settings.error || company.error || totalsResult.error || vendorResult.error || vendorRequestsResult.error) throw (profiles.error || settings.error || company.error || totalsResult.error || vendorResult.error || vendorRequestsResult.error);

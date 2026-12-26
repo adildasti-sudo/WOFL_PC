@@ -863,7 +863,7 @@
   }
 
   async function pullVendors() {
-    const { data, error } = await client().from('vendors').select('id,name,vendor_trn,not_vat').eq('active', true).order('name');
+    const { data, error } = await client().from('vendors').select('id,name,vendor_trn,not_vat').eq('active', true).eq('credit', false).order('name');
     if (error) throw error;
     const vendors = (data || []).map((vendor) => ({
       id: vendor.id, name: vendor.name, vendorTrn: vendor.vendor_trn || '', notVat: !!vendor.not_vat

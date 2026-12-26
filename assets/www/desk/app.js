@@ -10,6 +10,34 @@ const nice = d => new Date(d + 'T00:00').toLocaleDateString('en-GB', { day: '2-d
 const sum = a => a.reduce((t, x) => t + (+x || 0), 0);
 let owed, plan, dayPick = '', setup, sales, bank, suppliers, bills, cheques, statements, month = '', channelPick = '', checkAccount = '', report = 'Profit and loss', budget, planMonth = '', planView = 'Summary', tab = 'Home';
 
+// Petty Cash project: reuses the admin sign-in made on the Admin page
+const pc = window.supabase.createClient(window.WOFL_CLOUD.url, window.WOFL_CLOUD.anonKey, { auth: { storageKey: 'wofl-petty-cash-auth', detectSessionInUrl: false } });
+let petty = null;
+const same = (a, b) => String(a || '').trim().replace(/\s+/g, ' ').toLowerCase() === String(b || '').trim().replace(/\s+/g, ' ').toLowerCase();
+const linked = s => (petty || []).find(v => s.petty_id ? v.id === s.petty_id : same(v.name, s.name));
+async function loadPetty() {
+  try {
+    const { session } = ok(await pc.auth.getSession());
+    petty = session ? ok(await pc.from('vendors').select('*').order('name')) : null;
+  } catch (_) { petty = null; }
+}
+// Cash vendors are copied across; Credit vendors are only hidden there, never created
+async function send(s, match) {
+  const v = match || linked(s), credit = s.pay_type === 'Credit';
+  if (!v && credit) return;
+  const row = credit ? { credit } : { credit, name: s.name, vendor_trn: s.trn, not_vat: s.not_vat, active: s.active, contact_name: s.contact_name, phone: s.phone, address: s.address };
+  const res = ok(await (v ? pc.from('vendors').update(row).eq('id', v.id) : pc.from('vendors').insert(row)).select('id'));
+  if (!res.length) throw new Error('Saved here, but not sent. Sign in on the Admin page as admin.');
+  if (s.petty_id !== res[0].id) ok(await sb.from('cd_suppliers').update({ petty_id: res[0].id }).eq('name', s.name));
+}
+function sync(s) {
+  if (!petty) return '?';
+  const v = linked(s);
+  if (s.pay_type === 'Credit') return !v || v.credit ? 'Hidden' : 'Still visible';
+  if (!v) return 'Not sent';
+  if (!s.petty_id) return 'Confirm match';
+  return !v.credit && v.name === s.name && (v.vendor_trn || '') === (s.trn || '') && v.active === s.active ? 'Sent' : 'Not sent';
+}
 async function all(table) {
   const out = [];
   for (let from = 0; ; from += 1000) {
@@ -20,6 +48,7 @@ async function all(table) {
 async function reload() {
   setup = Object.fromEntries(ok(await sb.from('cd_setup').select('*')).map(r => [r.key, r.value]));
   if (!setup.channels) throw new Error('No data yet. Run the import file in Supabase.');
+  await loadPetty();
   [sales, bank] = await Promise.all([all('cd_sales'), all('cd_bank')]);
   // stage 2 tables; the other screens keep working if app2.sql has not been run yet
   try { [suppliers, bills, cheques] = await Promise.all([all('cd_suppliers'), all('cd_bills'), all('cd_cheques')]); }
@@ -338,18 +367,43 @@ const screens = {
     const list = [...cheques].sort((a, b) => (chequeStatus(a) !== 'Pending') - (chequeStatus(b) !== 'Pending') || (a.revised || a.day).localeCompare(b.revised || b.day));
     return [f, table([['Payee', r => r.payee], ['No.', r => r.cheque_no], ['Due', r => nice(r.revised || r.day)], ['Amount', r => money(r.amount), 1], ['Status', chequeStatus]], list, draw)];
   },
-  Suppliers(row) {
-    const [nl, name] = field('Supplier name'), [cl, category] = field('Category', '', ['', ...setup.categories]), [tl, terms] = field('Payment days', 'number'), [ll, limit] = field('Credit limit', 'number');
-    if (row) { setValues([[name, row.name], [category, row.category], [terms, row.terms_days], [limit, row.credit_limit]]); name.readOnly = true; }
-    const f = form(h('div', { className: 'grid' }, nl, cl, tl, ll), async () => {
-      if (!name.value.trim()) throw new Error('Enter the supplier name.');
-      if (!row && suppliers.some(s => s.name.toLowerCase() === name.value.trim().toLowerCase())) throw new Error('This supplier already exists.');
-      await write('cd_suppliers', { name: name.value.trim(), category: category.value || null, terms_days: Math.round(+terms.value || 0), credit_limit: limit.value ? +limit.value : null }, row?.id);
-    }, row && (async () => { ok(await sb.from('cd_suppliers').delete().eq('id', row.id)); }));
+  Vendors(row) {
+    const [nl, name] = field('Vendor name'), [yl, type] = field('Pays by', '', ['Credit', 'Cash']), [cl, category] = field('Category', '', ['', ...setup.categories]);
+    const [tl, terms] = field('Payment days', 'number'), [ll, limit] = field('Credit limit', 'number'), [rl, trn] = field('TRN (15 digits)'), [vl, vat] = field('VAT', '', ['Registered', 'Not registered']);
+    const [pl, contact] = field('Contact person'), [hl, phone] = field('Phone', 'tel'), [al, address] = field('Address'), [sl, state] = field('Status', '', ['Active', 'Archived']);
+    const free = (petty || []).filter(v => !suppliers.some(s => s.id !== row?.id && linked(s) === v));
+    const [ml, match] = field('Petty Cash record', '', ['', ...free.map(v => v.name)]);
+    const fill = v => { if (!v) return; trn.value ||= v.vendor_trn || ''; contact.value ||= v.contact_name || ''; phone.value ||= v.phone || ''; address.value ||= v.address || ''; if (v.not_vat) vat.value = 'Not registered'; };
+    if (row) {
+      setValues([[name, row.name], [type, row.pay_type], [category, row.category], [terms, row.terms_days], [limit, row.credit_limit], [trn, row.trn], [vat, row.not_vat ? 'Not registered' : 'Registered'], [contact, row.contact_name], [phone, row.phone], [address, row.address], [state, row.active === false ? 'Archived' : 'Active']]);
+      name.readOnly = !!row.id;
+      const v = linked(row); if (v) { match.value = v.name; fill(v); }
+    }
+    match.onchange = () => fill(free.find(v => v.name === match.value));
+    const f = form(h('div', { className: 'grid' }, nl, yl, cl, tl, ll, rl, vl, pl, hl, al, sl, ml), async () => {
+      const n = name.value.trim(), notVat = vat.value === 'Not registered', cash = type.value === 'Cash';
+      if (!n) throw new Error('Enter the vendor name.');
+      if (!row?.id && suppliers.some(s => same(s.name, n))) throw new Error('This vendor already exists.');
+      if (cash && !notVat && !trn.value.trim()) throw new Error('Enter the TRN, or choose Not registered.');
+      const v = free.find(x => x.name === match.value);
+      const rec = { name: n, pay_type: type.value, category: category.value || null, terms_days: Math.round(+terms.value || 0), credit_limit: limit.value ? +limit.value : null,
+        trn: notVat ? null : trn.value.trim() || null, not_vat: notVat, contact_name: contact.value.trim() || null, phone: phone.value.trim() || null, address: address.value.trim() || null,
+        active: state.value === 'Active', petty_id: v?.id || row?.petty_id || null };
+      await write('cd_suppliers', rec, row?.id);
+      // saved here first; if sending fails the list shows "Not sent" and saving again retries
+      if (petty) await send(rec, v);
+    }, row?.id && (async () => {
+      if (linked(row)) throw new Error('This vendor is linked to Petty Cash. Set its status to Archived instead.');
+      ok(await sb.from('cd_suppliers').delete().eq('id', row.id));
+    }));
+    const only = (petty || []).filter(v => !v.credit && !suppliers.some(s => linked(s) === v));
+    const extra = !petty ? [h('p', { className: 'msg' }, 'Sign in on the Admin page to send vendors to Petty Cash.')]
+      : only.length ? [h('h3', {}, 'In Petty Cash only (tap to add)'), table([['Vendor', v => v.name], ['TRN', v => v.vendor_trn]], only,
+        v => draw({ name: v.name, pay_type: 'Cash', trn: v.vendor_trn, not_vat: v.not_vat, contact_name: v.contact_name, phone: v.phone, address: v.address, active: v.active, petty_id: v.id, terms_days: 0 }))] : [];
     const rows = suppliers.map(s => { const billed = sum(bills.filter(b => b.supplier === s.name && b.day <= today()).map(b => b.amount)), p = paidTo(s.name); return { ...s, billed, p, balance: billed - p }; })
       .sort((a, b) => b.balance - a.balance);
-    return [f, table([['Supplier', r => r.name], ['Billed', r => money(r.billed), 1], ['Paid', r => money(r.p), 1], ['Balance', r => money(r.balance), 1],
-      ['Limit', r => r.credit_limit && r.balance > r.credit_limit ? 'OVER LIMIT' : '']], rows, draw), ...(row ? statement(row) : [])];
+    return [f, table([['Vendor', r => r.name], ['Pays', r => r.pay_type], ['Petty Cash', r => sync(r)], ['Billed', r => money(r.billed), 1], ['Paid', r => money(r.p), 1], ['Balance', r => money(r.balance), 1],
+      ['Limit', r => r.credit_limit && r.balance > r.credit_limit ? 'OVER LIMIT' : '']], rows, draw), ...extra, ...(row?.id ? statement(row) : [])];
   },
   Aggregators(row) {
     const inMonth = d => !month || d.startsWith(month);
@@ -540,7 +594,7 @@ function draw(row) {
   if (row instanceof Event) row = undefined;
   const kept = [...main.querySelectorAll('.scroll')].map(e => e.scrollTop);
   const nav = h('nav', {}, h('button', { onclick: () => { location.href = '../admin.html'; } }, 'Admin'),
-    Object.keys(screens).filter(n => (bills || !['Bills', 'Cheques', 'Suppliers'].includes(n)) && (statements || n !== 'Aggregators') && (bills || n !== 'Accounts') && ((bills && budget && plan) || n !== 'Monthly') && ((bills && budget) || n !== 'Plan')).map(n => h('button', { className: n === tab ? 'on' : '', onclick: () => { tab = n; if (phone()) document.body.classList.remove('side'); draw(); } }, n)));
+    Object.keys(screens).filter(n => (bills || !['Bills', 'Cheques', 'Vendors'].includes(n)) && (statements || n !== 'Aggregators') && (bills || n !== 'Accounts') && ((bills && budget && plan) || n !== 'Monthly') && ((bills && budget) || n !== 'Plan')).map(n => h('button', { className: n === tab ? 'on' : '', onclick: () => { tab = n; if (phone()) document.body.classList.remove('side'); draw(); } }, n)));
   main.replaceChildren(menu, nav, ...screens[tab](row), h('p', {}, h('a', { href: '../cashdesk/index.html' }, 'Open the old workbook view')));
   if (row && tab !== 'Monthly') scrollTo(0, 0);
   if (tab === 'Monthly') main.querySelectorAll('.scroll').forEach((e, i) => { e.scrollTop = kept[i] || 0; });

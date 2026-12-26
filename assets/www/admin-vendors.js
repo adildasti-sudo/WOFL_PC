@@ -187,7 +187,7 @@
 
   window.woflOpenVendor = (id) => { if (!D.vendors.some((v) => v.id === id)) return; Object.assign(state, { tab: 'directory', id, edit: null, filter: 'All', q: '' }); paint(); U.go('vendors'); };
   window.addEventListener('wofl-admin-data', async (event) => {
-    D = event.detail; paint();
+    D = { ...event.detail, vendors: event.detail.vendors.filter((v) => !v.credit) }; paint();
     try {
       const [rows, changes] = await Promise.all([
         U.every(() => sb().from('master_history').select('*').eq('table_name', 'vendors').order('recorded_at', { ascending: false }).order('id', { ascending: false })),
