@@ -12,13 +12,14 @@ let owed, plan, dayPick = '', setup, sales, bank, suppliers, bills, cheques, sta
 
 // Petty Cash project: reuses the admin sign-in made on the Admin page
 const pc = window.supabase.createClient(window.WOFL_CLOUD.url, window.WOFL_CLOUD.anonKey, { auth: { storageKey: 'wofl-petty-cash-auth', detectSessionInUrl: false } });
-let petty = null;
+let petty = null, pettyAll = [];
 const same = (a, b) => String(a || '').trim().replace(/\s+/g, ' ').toLowerCase() === String(b || '').trim().replace(/\s+/g, ' ').toLowerCase();
 const linked = s => (petty || []).find(v => s.petty_id ? v.id === s.petty_id : same(v.name, s.name));
 async function loadPetty() {
   try {
     const { session } = ok(await pc.auth.getSession());
-    petty = session ? ok(await pc.from('vendors').select('*').order('name')) : null;
+    pettyAll = session ? ok(await pc.from('vendors').select('*').order('name')) : [];
+    petty = session ? pettyAll.filter(v => !v.merged_into) : null;
   } catch (_) { petty = null; }
 }
 // Cash vendors are copied across; Credit vendors are only hidden there, never created
@@ -121,6 +122,49 @@ const write = async (name, row, id) => {
   const res = ok(await (id ? sb.from(name).update(row).eq('id', id) : sb.from(name).insert(row)).select('id'));
   if (!res.length) throw new Error('This entry no longer exists. Reload the page.');
 };
+
+// the duplicate's Petty Cash record is archived and points to the kept one; Cash Desk entries are renamed
+async function mergeVendor(keep, drop) {
+  const from = linked(drop), to = linked(keep);
+  if (from && to && from.id !== to.id) {
+    const res = ok(await pc.from('vendors').update({ merged_into: to.id, active: false }).eq('id', from.id).select('id'));
+    if (!res.length) throw new Error('Sign in on the Admin page as admin, then merge again.');
+    ok(await pc.from('vendors').update({ merged_into: to.id }).eq('merged_into', from.id));
+  }
+  ok(await sb.rpc('cd_merge_vendor', { p_keep: keep.name, p_drop: drop.name }));
+  if (from && !to) {
+    ok(await sb.from('cd_suppliers').update({ petty_id: from.id }).eq('name', keep.name));
+    await send({ ...keep, petty_id: from.id }, from);
+  }
+}
+function mergeBox(keep) {
+  const others = [...suppliers, ...(petty || []).filter(v => !suppliers.some(s => linked(s) === v)).map(v => ({ name: v.name, petty_id: v.id }))].filter(s => s.name !== keep.name);
+  const [l, pick] = field('Duplicate to merge into ' + keep.name, '', ['', ...others.map(s => s.name).sort()]), msg = h('span', { className: 'msg' });
+  const go = h('button', { type: 'button', onclick: async () => {
+    const drop = others.find(s => s.name === pick.value);
+    if (!drop) return;
+    if (!petty) { msg.textContent = 'Sign in on the Admin page first.'; return; }
+    if (go.textContent !== 'Tap again to merge') { go.textContent = 'Tap again to merge'; msg.textContent = 'This cannot be undone.'; return; }
+    go.disabled = true;
+    try { await mergeVendor(keep, drop); await reload(); draw(); } catch (e) { msg.textContent = e.message; go.disabled = false; }
+  } }, 'Merge');
+  pick.onchange = () => { go.textContent = 'Merge'; msg.textContent = ''; };
+  return h('details', { className: 'card' }, h('summary', {}, 'Merge duplicate'), l, h('div', { className: 'bar' }, go, msg));
+}
+function pettyPurchases(vendor) {
+  const own = linked(vendor), box = h('div', {});
+  if (!own) return box;
+  const ids = pettyAll.filter(v => v.id === own.id || v.merged_into === own.id).map(v => v.id);
+  (async () => {
+    const rows = [];
+    for (let from = 0; ; from += 1000) {
+      const page = ok(await pc.from('transactions').select('uid,txn_date,invoice_number,category,vat_amount,amount').in('vendor_id', ids).eq('type', 'expense').is('deleted_at', null).order('txn_date', { ascending: false }).order('uid').range(from, from + 999));
+      rows.push(...page); if (page.length < 1000) break;
+    }
+    box.append(h('h3', {}, `Petty cash purchases: ${money(sum(rows.map(r => r.amount)))}`), table([['Date', r => nice(r.txn_date)], ['Invoice', r => r.invoice_number], ['Category', r => r.category], ['VAT', r => money(r.vat_amount), 1], ['Amount', r => money(r.amount), 1]], rows));
+  })().catch(e => box.append(h('p', { className: 'msg' }, 'Petty cash purchases did not load: ' + e.message)));
+  return box;
+}
 
 function vendorBills(vendor, row) {
     const [dl, day] = field('Invoice date', 'date'), [il, inv] = field('Invoice no.');
@@ -405,7 +449,7 @@ const screens = {
     if (row) {
       const back = h('button', { type: 'button', onclick: () => { openVendor = ''; draw(); } }, 'All vendors');
       if (!row.id) return [back, h('h3', {}, `${row.name}: save to add bills`), f, ...note];
-      return [back, h('h3', {}, row.name), ...note, ...vendorBills(row, bill), h('details', { className: 'card' }, h('summary', {}, 'Vendor details'), f), ...statement(row)];
+      return [back, h('h3', {}, row.name), ...note, ...vendorBills(row, bill), h('details', { className: 'card' }, h('summary', {}, 'Vendor details'), f), ...statement(row), pettyPurchases(row), mergeBox(row)];
     }
     const extra = (petty || []).filter(v => !v.credit && !suppliers.some(s => linked(s) === v))
       .map(v => ({ name: v.name, pay_type: 'Cash', trn: v.vendor_trn, not_vat: v.not_vat, contact_name: v.contact_name, phone: v.phone, address: v.address, active: v.active, petty_id: v.id, terms_days: 0 }));

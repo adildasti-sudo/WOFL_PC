@@ -11,7 +11,7 @@
   const sb = () => window.woflClient;
   const who = (uid) => D.names.get(uid) || 'Staff';
   const cutoff = () => { const d = new Date(); return state.period === 'This month' ? iso(new Date(d.getFullYear(), d.getMonth(), 1)) : state.period === 'This year' ? `${d.getFullYear()}-01-01` : ''; };
-  const invoices = (id) => newest(D.txns.filter((t) => t.type === 'expense' && !t.deleted_at && t.vendor_id === id));
+  const invoices = (id) => newest(D.txns.filter((t) => t.type === 'expense' && !t.deleted_at && (t.vendor_id === id || D.all.some((v) => v.id === t.vendor_id && v.merged_into === id))));
   const inPeriod = (list) => list.filter((t) => t.txn_date >= cutoff());
   const needs = (v) => [!v.not_vat && !/^\d{15}$/.test(String(v.vendor_trn || '').replace(/\s/g, '')) && 'TRN is not 15 digits', !v.phone && 'No phone number'].filter(Boolean);
   const tag = (parent, text, tone = '') => el('span', text, parent, `adm-tag ${tone}`);
@@ -187,7 +187,7 @@
 
   window.woflOpenVendor = (id) => { if (!D.vendors.some((v) => v.id === id)) return; Object.assign(state, { tab: 'directory', id, edit: null, filter: 'All', q: '' }); paint(); U.go('vendors'); };
   window.addEventListener('wofl-admin-data', async (event) => {
-    D = { ...event.detail, vendors: event.detail.vendors.filter((v) => !v.credit) }; paint();
+    D = { ...event.detail, all: event.detail.vendors, vendors: event.detail.vendors.filter((v) => !v.credit && !v.merged_into) }; paint();
     try {
       const [rows, changes] = await Promise.all([
         U.every(() => sb().from('master_history').select('*').eq('table_name', 'vendors').order('recorded_at', { ascending: false }).order('id', { ascending: false })),
