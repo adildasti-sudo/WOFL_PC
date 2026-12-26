@@ -175,6 +175,29 @@ books.covered = (due, cheques, left) => {
   }
   return out;
 };
+// same payee when the names match, or one holds the other ("Rent" and "Rent December")
+books.samePayee = (a, b) => {
+  const words = v => ' ' + low(v).replace(/[^\p{L}\p{N}]+/gu, ' ').trim() + ' ', x = words(a), y = words(b);
+  return x.trim().length > 1 && y.trim().length > 1 && (x.includes(y) || y.includes(x));
+};
+// the most likely bank line for each unpaid entry; a line is suggested only once
+books.suggest = (items, lines) => {
+  const pairs = [];
+  for (const p of items) for (const b of lines) {
+    const gap = Math.abs(n(b.money_out) - p.left), days = Math.abs(Date.parse(b.day) - Date.parse(p.day)) / DAY;
+    const exact = gap < 0.005, who = books.samePayee(p.payee, b.payee);
+    if (days > 45 || !(exact || (who && gap <= p.left * 0.02))) continue;
+    pairs.push({ p, b, days, exact, who, score: (exact ? 200 : 0) + (who ? 100 : 0) - days });
+  }
+  const out = new Map(), used = new Set();
+  for (const x of pairs.sort((a, b) => b.score - a.score)) {
+    if (out.has(x.p.id) || used.has(x.b)) continue;
+    // sure: same amount and payee, close in date, and no other line that fits as well
+    const sure = x.exact && x.who && x.days <= 10 && pairs.filter(y => y.p === x.p && y.exact && y.who && y.days <= 10).length === 1;
+    out.set(x.p.id, { line: x.b, sure }); used.add(x.b);
+  }
+  return out;
+};
 // Monthly Cashflow: daily forecast (plan), actual (bank) and live (actual to today, then what is still due)
 books.monthly = (data, plan, budget, month, today) => {
   const { setup, bank, cheques } = data, weights = setup.weights || [1, 1, 1, 1, 1, 1, 1];

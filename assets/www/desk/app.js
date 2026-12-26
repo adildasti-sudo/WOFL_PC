@@ -609,7 +609,8 @@ const screens = {
     ...(tracking() ? [branchTable()] : []), ...detail()];
   },
   Monthly(row) {
-    const [ml, pick] = monthField('Select month', [...new Set(budget.map(b => b.day.slice(0, 7)))].sort());
+    // months with a budget, and any month with planned entries, so its lapsed payments can be reached
+    const [ml, pick] = monthField('Select month', [...new Set([...budget, ...plan.filter(p => p.day >= (setup.opening?.start || '2026-10-01'))].map(b => b.day.slice(0, 7)))].sort());
     if ([...pick.options].some(o => o.value === (month || today().slice(0, 7)))) pick.value = month || today().slice(0, 7);
     const m = pick.value; pick.onchange = () => { month = pick.value; dayPick = ''; draw(); };
     if (!m) return [h('p', { className: 'msg' }, 'Load the budget first.')];
@@ -717,7 +718,14 @@ const screens = {
     const move = p => {
       const to = h('input', { type: 'date', min: today(), value: today() }), msg = h('span', { className: 'msg' });
       const save = async change => { try { ok(await sb.from('cd_plan').update(change).eq('id', p.id)); await reload(); draw(); } catch (e) { msg.textContent = e.message; } };
-      return h('div', { className: 'bar' }, h('span', {}, `${nice(p.day)} · ${p.payee} · ${money(p.left)}`), to,
+      const found = p.kind !== 'in' && suggested.get(p.id);
+      const hint = found ? h('div', { className: 'suggest' }, h('span', {}, `${found.sure ? 'Likely paid' : 'Possibly paid'}: ${lineText(found.line)}`),
+        h('button', { type: 'button', className: 'main', onclick: async e => {
+          e.target.disabled = true;
+          try { await write('cd_bank', planChange(p)(found.line), found.line.id); await reload(); draw(); }
+          catch (err) { msg.textContent = err.message; e.target.disabled = false; }
+        } }, 'Match')) : [];
+      return h('div', { className: 'bar' }, h('span', {}, `${nice(p.day)} · ${p.payee} · ${money(p.left)}`), hint, p.kind !== 'in' && bank.some(b => b.plan_id === p.id) ? chip('Unmatch', () => unmatchReceipt(p)) : [], to,
         h('button', { type: 'button', onclick: () => { if (to.value >= today()) save({ day: to.value }); } }, 'Reschedule'),
         h('button', { type: 'button', onclick: e => { if (e.target.textContent === 'Cancel it') e.target.textContent = 'Tap again'; else save({ status: 'Cancelled' }); } }, 'Cancel it'), msg, p.kind === 'in' ? matchReceipt(p) : matchPlan(p));
     };
@@ -725,9 +733,24 @@ const screens = {
     const lc = v => String(v || '').trim().toLowerCase(), keyOf = p => lc(p.ref || 'P' + p.id);
     const keys = new Set(sched.map(keyOf)), invoices = new Set(bills.map(b => lc(b.invoice_no)));
     const free = bank.filter(b => +b.money_out && !b.plan_id && !['Cheque cleared', 'Inter-account transfer'].includes(b.type));
-    const matcher = (label, amount, lines, change, exact, side = 'money_out', title = 'Match with bank entries') => {
-      const gap = b => Math.abs(b[side] - amount);
-      const rows = [...lines].sort((a, b) => gap(a) - gap(b) || b.day.localeCompare(a.day)).slice(0, 40).map(b => ({ b, box: h('input', { type: 'checkbox' }) }));
+    const lineText = (b, side = 'money_out') => `${nice(b.day)} · ${money(b[side])} · ${b.payee || b.category || b.type}${b.ref ? ' · ' + b.ref : ''}`;
+    const matcher = (label, amount, lines, change, exact, side = 'money_out', title = 'Match with bank entries', who = '') => {
+      const gap = b => Math.abs(b[side] - amount), theirs = b => books.samePayee(who, b.payee) ? 0 : 1;
+      // this payee first, then the closest amount; every line can be searched
+      const rows = [...lines].sort((a, b) => theirs(a) - theirs(b) || gap(a) - gap(b) || b.day.localeCompare(a.day)).map(b => ({ b, box: h('input', { type: 'checkbox' }) }));
+      const plain = v => String(v).toLowerCase().replace(/,/g, '');
+      const search = h('input', { type: 'search', placeholder: 'Search payee, amount or date', ariaLabel: 'Search bank entries' }), more = h('p', { className: 'hint' });
+      const narrow = () => {
+        const words = plain(search.value).split(/\s+/).filter(Boolean);
+        let hits = 0;
+        for (const x of rows) {
+          const hit = words.every(w => plain(lineText(x.b, side)).includes(w));
+          if (hit) hits++;
+          // ticked lines stay in view, so nothing is matched unseen
+          x.el.style.display = x.box.checked || (hit && hits <= 40) ? '' : 'none';
+        }
+        more.textContent = !hits ? 'No entries found.' : hits > 40 ? `Showing 40 of ${hits}. Search to narrow them.` : '';
+      };
       const total = () => sum(rows.filter(x => x.box.checked).map(x => x.b[side]));
       const info = h('b'), msg = h('span', { className: 'msg' });
       const go = h('button', { type: 'button', onclick: async () => {
@@ -739,13 +762,37 @@ const screens = {
         try { for (const x of ticked) await write('cd_bank', change(x.b), x.b.id); await reload(); draw(); }
         catch (e) { msg.textContent = e.message + ' Some entries may be matched; reload and check.'; }
       } }, 'Match ticked');
-      const list = h('div', { onchange: () => { info.textContent = `Ticked ${money(total())} of ${money(amount)}`; } },
-        rows.map(x => h('label', { className: 'pick' }, x.box, `${nice(x.b.day)} · ${money(x.b[side])} · ${x.b.payee || x.b.category || x.b.type}${x.b.ref ? ' · ' + x.b.ref : ''}`)));
-      return h('div', {}, label ? h('div', {}, label) : [], h('details', {}, h('summary', {}, title), list, h('div', { className: 'bar' }, go, info, msg)));
+      const list = h('div', { onchange: () => { info.textContent = `Ticked ${money(total())} of ${money(amount)}`; narrow(); } },
+        rows.map(x => x.el = h('label', { className: 'pick' }, x.box, lineText(x.b, side))));
+      search.oninput = narrow; narrow();
+      return h('div', {}, label ? h('div', {}, label) : [], h('details', {}, h('summary', {}, title), search, list, more, h('div', { className: 'bar' }, go, info, msg)));
     };
     // keep any reference that gets replaced
     const reref = (b, ref) => ({ ref, notes: b.ref && b.ref !== ref ? `${b.notes || ''} (was ref ${b.ref})`.trim() : b.notes });
-    const matchPlan = p => matcher('', p.left, free.filter(b => !keys.has(lc(b.ref))), b => ({ plan_id: p.id, ...(p.ref ? reref(b, p.ref) : {}) }));
+    const planChange = p => b => ({ plan_id: p.id, ...(p.ref ? reref(b, p.ref) : {}) });
+    const open_ = free.filter(b => !keys.has(lc(b.ref)));
+    const matchPlan = p => matcher('', p.left, open_, planChange(p), false, 'money_out', 'Other bank entries', p.payee);
+    // lapsed payments are shown in their own month; suggestions look at all of them, so no line is offered twice
+    const suggested = books.suggest(r.lapsed, open_), lapsed = r.lapsed.filter(p => p.day.startsWith(m));
+    const elsewhere = [...new Set(r.lapsed.filter(p => !p.day.startsWith(m) && [...pick.options].some(o => o.value === p.day.slice(0, 7))).map(p => p.day.slice(0, 7)))].sort();
+    const matchAll = () => {
+      const rows = lapsed.filter(p => suggested.has(p.id)).map(p => ({ p, ...suggested.get(p.id), box: h('input', { type: 'checkbox' }) }));
+      for (const x of rows) x.box.checked = x.sure;
+      const msg = h('span', { className: 'msg' });
+      const go = h('button', { type: 'button', className: 'main', onclick: async () => {
+        const ticked = rows.filter(x => x.box.checked);
+        if (!ticked.length) return void (msg.textContent = 'Tick at least one.');
+        go.disabled = true;
+        try { for (const x of ticked) await write('cd_bank', planChange(x.p)(x.line), x.line.id); await reload(); draw(); }
+        catch (e) { msg.textContent = e.message + ' Some entries may be matched; reload and check.'; }
+      } }, 'Match ticked');
+      const sheet = h('div', { className: 'over', role: 'dialog' }, h('div', {},
+        h('div', { className: 'bar' }, h('b', { className: 'big' }, 'Suggested matches'), h('button', { type: 'button', onclick: () => sheet.remove() }, 'Close')),
+        h('p', {}, 'Sure ones are already ticked. Check each, then match.'),
+        rows.map(x => h('label', { className: 'card pick' }, x.box, h('div', {}, h('b', {}, `${x.p.payee} · ${money(x.p.left)} · due ${nice(x.p.day)}`), h('div', {}, `${x.sure ? 'Likely' : 'Possibly'}: ${lineText(x.line)}`)))),
+        h('div', { className: 'bar' }, go, msg)));
+      main.append(sheet);
+    };
     // a receipt is matched only against money coming in; sales settlements are not offered
     const coming = plan.filter(p => p.status === 'Scheduled' && p.kind === 'in'), awaited = books.awaited(coming, bank);
     const incoming = bank.filter(b => +b.money_in && !b.plan_id && !/settlement$|^cash deposit$|^inter-account transfer$/i.test(b.type) && !coming.some(p => lc(b.ref) === keyOf(p)));
@@ -806,7 +853,7 @@ const screens = {
       fact('Lowest expected balance', amt(low.live), 'on ' + nice(low.day)),
       todayDue ? fact('Planned for today', money(todayDue), 'Counted in the live balance once it is in Bank') : [],
       h('p', {}, 'Not counted in the balance'),
-      fact('Overdue payments', total(r.lapsed.map(p => p.left))),
+      fact('Overdue payments', total(lapsed.map(p => p.left))),
       fact('Late receipts', total(r.overdue.map(p => p.left))),
       fact('Uncleared cheques dated today or earlier', total(late.map(c => c.amount))));
     const queue = (title, list, body) => list.length ? h('div', { className: 'card moves' }, h('h3', {}, title, h('span', {}, `${list.length} · AED ${total(list.map(x => x.left ?? x.amount))}`)), body) : [];
@@ -822,7 +869,8 @@ const screens = {
           owed.length ? table([['Typed balance', o => o.payee], ['Total', o => money(o.amount), 1], ['Still owed', o => money(balances.get(o)), 1]], owed, o => draw({ ...o, typed: true, day })) : []),
         section('Paid this month',
           done.length ? table([['Paid on', x => nice(x.on)], ['Payee', x => x.payee], ['Amount', x => money(x.amount), 1], ['How', x => x.how], ['Status', () => 'Paid']], done, unmatch) : note('Nothing paid yet.'), undo)),
-      queue('Lapsed payments', r.lapsed, r.lapsed.map(move)),
+      queue('Lapsed payments', lapsed, [lapsed.some(p => suggested.has(p.id)) ? h('button', { type: 'button', className: 'main', onclick: matchAll }, `Review ${lapsed.filter(p => suggested.has(p.id)).length} suggested`) : [], ...lapsed.map(move)]),
+      elsewhere.length ? h('div', { className: 'bar' }, h('span', {}, 'Lapsed payments also in:'), elsewhere.map(x => chip(monthName(x), () => { month = x; dayPick = ''; draw(); }))) : [],
       queue('Late receipts', r.overdue, r.overdue.map(move)),
       queue('Cheques not yet cleared', late, late.map(matchCheque)))];
   },

@@ -116,3 +116,12 @@ test('a settlement takes its channel from the payee', () => {
   const [a] = books.pasted('24/12/2026\tCard settlement\tCARD\t\t201.21', { accounts: ['A'], account: 'A', type: '', sites: [], categories: ['CARD'], channels: ['CARD'], types: [{ name: 'Card settlement', dir: 'In' }] });
   assert.deepEqual([a.errors, a.row.category, a.row.money_in], [[], 'CARD', 201.21]);
 });
+
+test('suggests each bank line once, sure only for one clear match', () => {
+  const items = [{ id: 1, payee: 'Rent', day: '2026-12-10', left: 5000 }, { id: 2, payee: 'DEWA', day: '2026-12-12', left: 300 }, { id: 3, payee: 'Nobody', day: '2026-12-01', left: 77 }];
+  const lines = [{ day: '2026-12-11', payee: 'Rent December', money_out: 5000 }, { day: '2026-12-13', payee: 'DEWA', money_out: 297 }, { day: '2026-12-02', payee: 'Other', money_out: 90 }];
+  const out = books.suggest(items, lines);
+  require('node:assert').deepStrictEqual([out.get(1).line, out.get(1).sure, out.get(2).line, out.get(2).sure, out.has(3)], [lines[0], true, lines[1], false, false]);
+  const twice = books.suggest([items[0]], [lines[0], { ...lines[0], day: '2026-12-09' }]);
+  require('node:assert').strictEqual(twice.get(1).sure, false);
+});
