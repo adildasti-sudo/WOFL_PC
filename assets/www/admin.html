@@ -397,6 +397,17 @@
             <p class="meter-note" id="mDbNote"></p>
           </div>
           <p class="meter-note" id="mCounts" role="status"></p>
+          <div class="meter">
+            <div class="meter-head"><strong>Cash Desk storage</strong><span id="mCdStorageText">Loading…</span></div>
+            <div class="meter-track" aria-hidden="true"><div class="meter-fill" id="mCdStorageFill" style="width:0"></div></div>
+            <p class="meter-note" id="mCdStorageNote"></p>
+          </div>
+          <div class="meter">
+            <div class="meter-head"><strong>Cash Desk database</strong><span id="mCdDbText">Loading…</span></div>
+            <div class="meter-track" aria-hidden="true"><div class="meter-fill" id="mCdDbFill" style="width:0"></div></div>
+            <p class="meter-note" id="mCdDbNote"></p>
+          </div>
+          <p class="meter-note" id="mCdCounts" role="status"></p>
         </div>
       </section>
 
@@ -487,6 +498,7 @@
 <script src="./lib/wofl-logo-data.js"></script>
 <script src="./export.js"></script>
 <script src="./config.js?v=2"></script>
+<script src="./cashdesk/config.js"></script>
 <script src="./lib/supabase.min.js"></script>
 <script src="./split.js"></script>
 <script src="./admin.js?v=7"></script>
@@ -502,7 +514,7 @@
 <script src="./publish.js"></script>
 <script src="./admin-report-center.js"></script>
 <script src="./admin-reports.js?v=13"></script>
-<script src="./admin-cashdesk.js"></script>
+<script src="./admin-cashdesk.js?v=2"></script>
 <script>
   try {
     const appearance = localStorage.getItem('wofl-appearance');
