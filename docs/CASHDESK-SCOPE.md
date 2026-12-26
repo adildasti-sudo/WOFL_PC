@@ -15,8 +15,8 @@ Replace `WOFL_Cashflow_Tracker.xlsx` with an app on its own Supabase tables. Exc
 |---|---|---|
 | 1. Daily work | Sales Input, Bank Ledger, cash deposits | In GitHub |
 | 2. Payables | Bills, Supplier Ledger, Cheque Tracker | In GitHub |
-| 3. Reconciliation | Aggregator Statements, Aggregator Recon, Supplier Statement, bank statement matching | Built, to install |
-| 4. Accounting | Accruals, P&L, Balance Sheet, Cash Flow Statement, Branch Alloc | Planned |
+| 3. Reconciliation | Aggregator Statements, Aggregator Recon, Supplier Statement, bank statement matching | In GitHub |
+| 4. Accounting | Accruals, P&L, Balance Sheet, Cash Flow Statement, Branch Alloc | Built, to install (actuals) |
 | 5. Management | Summary, Branch Report and branch P&Ls, 5-Minute Brief, monthly forecast and budget, Feasibility, Owner Contributions | Planned |
 | 6. Switch off Excel | Settings screens, Excel/PDF export, backups, month-end lock, activity log | Planned |
 
@@ -42,7 +42,7 @@ Replace `WOFL_Cashflow_Tracker.xlsx` with an app on its own Supabase tables. Exc
 Done when: commission differences and supplier balances agree with Excel for the same period.
 
 ## Stage 4: accounting
-Spread rent and other costs over the months they belong to, then live P&L, Balance Sheet and Cash Flow, by branch and for the company.
+Actuals only: rent cheques spread over their service period, then monthly P&L, Balance Sheet, Cash Flow and profit by branch. The remaining-plan part of the Excel "Live" columns moves to stage 5. Depreciation, loans and release of opening prepayments are not yet handled.
 
 ## Stage 5: management
 Dashboards, branch profitability, budget against actual, forecast, feasibility and owner contributions.

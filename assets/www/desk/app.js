@@ -8,7 +8,7 @@ const money = n => (+n || 0).toLocaleString('en-US', { minimumFractionDigits: 2,
 const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
 const nice = d => new Date(d + 'T00:00').toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit' });
 const sum = a => a.reduce((t, x) => t + (+x || 0), 0);
-let setup, sales, bank, suppliers, bills, cheques, statements, month = '', channelPick = '', checkAccount = '', tab = 'Home';
+let setup, sales, bank, suppliers, bills, cheques, statements, month = '', channelPick = '', checkAccount = '', report = 'Profit and loss', tab = 'Home';
 
 async function all(table) {
   const out = [];
@@ -274,6 +274,41 @@ const screens = {
     f.oninput = calc; show(); calc();
     return [f];
   },
+  Accounts() {
+    const data = { setup: { ...setup, suppliers }, sales, bank, bills, cheques, statements };
+    const first = (setup.opening?.start || '2026-10-01').slice(0, 7), months = [];
+    for (let d = new Date(first + '-15T00:00:00Z'); d.toISOString().slice(0, 7) <= today().slice(0, 7); d.setUTCMonth(d.getUTCMonth() + 1)) months.push(d.toISOString().slice(0, 7));
+    const end = m => { const e = new Date(Date.UTC(+m.slice(0, 4), +m.slice(5), 0)).toISOString().slice(0, 10); return e > today() ? today() : e; };
+    const at = months.map(m => books(data, end(m))), zero = books(data, '1900-01-01');
+    const [vl, view] = field('Report', '', ['Profit and loss', 'Balance sheet', 'Cash flow', 'By branch']);
+    view.value = report; view.onchange = () => { report = view.value; draw(); };
+    const name = m => new Date(m + '-15').toLocaleDateString('en-GB', { month: 'short', year: '2-digit' });
+    // flows: each month is this month-end less the one before (the first month also takes anything earlier)
+    const flow = (label, get) => [label, ...at.map((t, i) => get(t) - get(i ? at[i - 1] : zero)), get(at.at(-1)) - get(zero)];
+    const level = (label, get) => [label, ...at.map(get)];
+    const grid = (rows, total) => table([['AED', r => r[0]], ...months.map((m, i) => [name(m), r => money(r[i + 1]), 1]), ...(total ? [['Total', r => money(r[months.length + 1]), 1]] : [])], rows);
+    const out = [h('div', { className: 'card grid' }, vl)];
+    if (!setup.opening) out.push(h('p', { className: 'msg' }, 'Opening balances are not loaded yet. Run the opening-balances file in Supabase.'));
+    if (report === 'Profit and loss') out.push(grid([flow('Sales', t => t.revenue), flow('Commission', t => t.commission),
+      ...Object.keys(at.at(-1).costs).sort().map(c => flow(c, t => t.costs[c] || 0)), flow('Total costs', t => t.costTotal), flow('NET PROFIT', t => t.profit)], true));
+    else if (report === 'Balance sheet') out.push(grid([level('Cash and bank', t => t.cash), level('Owed to you (incl. cash not banked)', t => t.receivables), level('Prepayments and deposits', t => t.prepayments),
+      level('Equipment and fit-out', t => t.assets), level('TOTAL ASSETS', t => t.totalAssets), level('Bills and accruals unpaid', t => t.payables), level('VAT / tax (minus = paid ahead)', t => t.vat),
+      level('Owner capital and funding', t => t.capital), level('Profit to date', t => t.profit), level('TOTAL LIABILITIES AND EQUITY', t => t.totalFunds), level('Difference (should be 0)', t => Math.round((t.totalAssets - t.totalFunds) * 100) / 100 || 0)]));
+    else if (report === 'Cash flow') out.push(grid([flow('Received from sales', t => t.receipts), flow('Paid to run the business', t => -(t.paid + t.tax)), flow('Equipment and fit-out', t => -t.capexPaid),
+      flow('Owner funding and other receipts', t => t.funding + t.transfers), flow('NET CASH CHANGE', t => t.receipts - t.paid - t.tax - t.capexPaid + t.funding + t.transfers), level('Closing cash', t => t.cash)], false));
+    else {
+      const [ml, pick] = field('Month (blank = all)', 'month'); pick.value = month; pick.onchange = () => { month = pick.value; draw(); }; out[0].append(ml);
+      const i = months.indexOf(month), now = i < 0 ? at.at(-1) : at[i], before = i > 0 ? at[i - 1] : zero;
+      const get = (s, k) => (now.sites[s]?.[k] || 0) - (before.sites[s]?.[k] || 0);
+      const places = Object.keys(now.sites).filter(s => s !== 'Shared'), totalSales = sum(places.map(s => get(s, 'revenue')));
+      // shared costs are split by each branch's share of sales
+      const rows = places.map(s => { const revenue = get(s, 'revenue'), share = totalSales ? revenue / totalSales : 0, fees = get(s, 'commission') + get('Shared', 'commission') * share,
+        direct = get(s, 'costs'), shared = get('Shared', 'costs') * share; return { s, revenue, fees, direct, shared, profit: revenue - fees - direct - shared }; });
+      out.push(table([['Branch', r => r.s], ['Sales', r => money(r.revenue), 1], ['Commission', r => money(r.fees), 1], ['Own costs', r => money(r.direct), 1], ['Shared costs', r => money(r.shared), 1], ['Profit', r => money(r.profit), 1]], rows));
+    }
+    out.push(h('p', {}, 'Actuals only: what has been entered up to today. Budget and forecast come in stage 5.'));
+    return out;
+  },
 };
 
 // supplier statement: invoices and payments with a running balance
@@ -289,7 +324,7 @@ function statement(s) {
 function draw(row) {
   if (row instanceof Event) row = undefined;
   const nav = h('nav', {}, h('button', { onclick: () => { location.href = '../admin.html'; } }, 'Admin'),
-    Object.keys(screens).filter(n => (bills || !['Bills', 'Cheques', 'Suppliers'].includes(n)) && (statements || n !== 'Aggregators')).map(n => h('button', { className: n === tab ? 'on' : '', onclick: () => { tab = n; draw(); } }, n)));
+    Object.keys(screens).filter(n => (bills || !['Bills', 'Cheques', 'Suppliers'].includes(n)) && (statements || n !== 'Aggregators') && (bills || n !== 'Accounts')).map(n => h('button', { className: n === tab ? 'on' : '', onclick: () => { tab = n; draw(); } }, n)));
   main.replaceChildren(nav, ...screens[tab](row), h('p', {}, h('a', { href: '../cashdesk/index.html' }, 'Open the old workbook view')));
   if (row) scrollTo(0, 0);
 }
