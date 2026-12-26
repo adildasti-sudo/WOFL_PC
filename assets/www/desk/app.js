@@ -8,7 +8,7 @@ const money = n => (+n || 0).toLocaleString('en-US', { minimumFractionDigits: 2,
 const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
 const nice = d => new Date(d + 'T00:00').toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit' });
 const sum = a => a.reduce((t, x) => t + (+x || 0), 0);
-let setup, sales, bank, suppliers, bills, cheques, statements, month = '', channelPick = '', checkAccount = '', report = 'Profit and loss', budget, planMonth = '', planView = 'Summary', tab = 'Home';
+let plan, dayPick = '', setup, sales, bank, suppliers, bills, cheques, statements, month = '', channelPick = '', checkAccount = '', report = 'Profit and loss', budget, planMonth = '', planView = 'Summary', tab = 'Home';
 
 async function all(table) {
   const out = [];
@@ -26,6 +26,8 @@ async function reload() {
   catch (e) { if (!/cd_(suppliers|bills|cheques)/.test(e.message)) throw e; suppliers = bills = cheques = null; }
   try { budget = await all('cd_budget'); }
   catch (e) { if (!/cd_budget/.test(e.message)) throw e; budget = null; }
+  try { plan = await all('cd_plan'); }
+  catch (e) { if (!/cd_plan/.test(e.message)) throw e; plan = null; }
   try { statements = await all('cd_statements'); }
   catch (e) { if (!/cd_statements/.test(e.message)) throw e; statements = null; }
 }
@@ -98,6 +100,38 @@ const screens = {
       bills ? [card('Bills unpaid', sum(bills.map(b => Math.max(0, owing(b))))), card('Bills overdue', sum(bills.filter(b => billStatus(b) === 'OVERDUE').map(owing))),
         card('Cheques due in 30 days', sum(cheques.filter(c => chequeStatus(c) === 'Pending' && (c.revised || c.day) <= later(30)).map(c => c.amount)))] : []),
     table([['Branch', b => b], ['Gross', b => money(sum(m.filter(s => s.branch === b).map(gross))), 1], ['Net', b => money(sum(m.filter(s => s.branch === b).map(net))), 1]], setup.branches)];
+  },
+  Monthly(row) {
+    const [ml, pick] = field('Select month', '', [...new Set(budget.map(b => b.day.slice(0, 7)))].sort());
+    if ([...pick.options].some(o => o.value === (month || today().slice(0, 7)))) pick.value = month || today().slice(0, 7);
+    const m = pick.value; pick.onchange = () => { month = pick.value; dayPick = ''; draw(); };
+    if (!m) return [h('p', { className: 'msg' }, 'Load the budget first.')];
+    const r = books.monthly({ setup: { ...setup, suppliers }, bank, bills, cheques }, plan, budget, m, today());
+    const day = row ? row.day : dayPick.startsWith(m) ? dayPick : today().startsWith(m) ? today() : m + '-01', d = r.days.find(x => x.day === day);
+    const glance = [['Opening balance', 'opening'], ['Sales receipts', 'receipts'], ['Other inflows', 'other'], ['Total inflows', 'inflows'], ['Payments and bills', 'pay'], ['Cheques', 'chq'], ['Commission', 'fee'], ['Total outflows', 'outflows'], ['Closing balance', 'closing']];
+    const low = r.days.reduce((a, x) => x.live < a.live ? x : a);
+    const show = v => v ? money(v) : '';
+    const remarks = x => [...x.planned.filter(p => p.status === 'Scheduled').map(p => p.payee || p.category), ...x.cheques.map(c => c.payee)].join(', ').slice(0, 60);
+    // entry for the chosen day
+    const [dl, date] = field('Date', 'date'), [kl, kind] = field('Type', '', ['out', 'in']), [pl, payee] = field('Payee / description'), [al, amount] = field('Amount', 'number');
+    const [cl, category] = field('Category', '', ['', ...setup.categories]), [sl, site] = field('Site', '', ['', ...setup.sites]), [tl, status] = field('Status', '', ['Scheduled', 'Postponed', 'Cancelled']), [rl, ref] = field('Invoice / ref'), [nl, notes] = field('Notes');
+    date.value = day;
+    if (row) setValues([[kind, row.kind], [payee, row.payee], [amount, row.amount], [category, row.category], [site, row.site], [status, row.status], [ref, row.ref], [notes, row.notes]]);
+    const f = form([h('b', {}, row ? 'Edit entry' : 'Add payment or receipt'), h('div', { className: 'grid' }, dl, kl, pl, al, cl, sl, tl, rl, nl)], async () => {
+      if (!date.value || !payee.value.trim() || !(+amount.value > 0)) throw new Error('Enter date, payee and amount.');
+      await write('cd_plan', { day: date.value, kind: kind.value, payee: payee.value.trim(), amount: +amount.value, category: category.value || null, site: site.value || null, status: status.value, ref: ref.value.trim() || null, notes: notes.value || null }, row?.id);
+      dayPick = date.value; month = date.value.slice(0, 7);
+    }, row && (async () => { ok(await sb.from('cd_plan').delete().eq('id', row.id)); }));
+    if (row && row.kind !== 'in') f.lastChild.append(h('button', { type: 'button', onclick: () => { tab = 'Bank'; draw({ day: today(), account: setup.accounts[0].name, type: 'Supplier payment', category: row.category, site: row.site, payee: row.payee, ref: row.ref || 'P' + row.id, money_out: row.amount }); } }, 'Record as paid'));
+    const note = x => h('p', {}, x);
+    return [h('div', { className: 'card grid' }, ml),
+      table([['AED', x => x[0]], ['Forecast', x => money(r.forecast[x[1]]), 1], ['Actual to date', x => money(r.actual[x[1]]), 1], ['Live month-end', x => money(r.live[x[1]]), 1], ['Live - forecast', x => money(r.live[x[1]] - r.forecast[x[1]]), 1]], glance),
+      note(`Lowest live balance ${money(low.live)} on ${nice(low.day)}. Due up to today and unpaid: ${money(r.overdue)} (not in the live balance; move it to a future date).`),
+      table([['Date', x => nice(x.day)], ['Remarks', remarks], ['Plan sales', x => money(x.sales), 1], ['Plan in', x => show(x.other), 1], ['Plan out', x => show(x.sched + x.chq), 1], ['Forecast bal.', x => money(x.forecast), 1],
+        ['Actual in', x => show(x.receipts + x.otherIn), 1], ['Actual out', x => show(x.paid + x.paidChq), 1], ['Live bal.', x => money(x.live), 1]], r.days, x => { dayPick = x.day; draw(); }),
+      h('h3', {}, nice(day)),
+      d.planned.length ? table([['Payee', p => p.payee], ['Type', p => p.kind], ['Amount', p => money(p.amount), 1], ['Status', p => p.status]], d.planned, draw) : note('No entries for this day. Tap a date to change day.'),
+      ...d.cheques.map(c => note(`Cheque: ${c.payee} ${money(c.amount)} (edit in Cheques)`)), f];
   },
   Sales(row) {
     const [dl, day] = field('Date', 'date'), [bl, branch] = field('Branch', '', setup.branches);
@@ -396,7 +430,7 @@ function statement(s) {
 function draw(row) {
   if (row instanceof Event) row = undefined;
   const nav = h('nav', {}, h('button', { onclick: () => { location.href = '../admin.html'; } }, 'Admin'),
-    Object.keys(screens).filter(n => (bills || !['Bills', 'Cheques', 'Suppliers'].includes(n)) && (statements || n !== 'Aggregators') && (bills || n !== 'Accounts') && ((bills && budget) || n !== 'Plan')).map(n => h('button', { className: n === tab ? 'on' : '', onclick: () => { tab = n; draw(); } }, n)));
+    Object.keys(screens).filter(n => (bills || !['Bills', 'Cheques', 'Suppliers'].includes(n)) && (statements || n !== 'Aggregators') && (bills || n !== 'Accounts') && ((bills && budget && plan) || n !== 'Monthly') && ((bills && budget) || n !== 'Plan')).map(n => h('button', { className: n === tab ? 'on' : '', onclick: () => { tab = n; draw(); } }, n)));
   main.replaceChildren(nav, ...screens[tab](row), h('p', {}, h('a', { href: '../cashdesk/index.html' }, 'Open the old workbook view')));
   if (row) scrollTo(0, 0);
 }
