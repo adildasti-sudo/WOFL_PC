@@ -128,6 +128,14 @@ const detailFields = (list, saved) => {
   return { grid: h('div', { className: 'grid' }, made.map(x => x[1])), read: () => Object.fromEntries(made.map(([key, , i]) => [key, i.value.trim()])) };
 };
 const openPanels = new Set();
+// company and delivery details are typed once on Home and read from there
+const companyLines = co => [co.address, co.tel && 'Tel: ' + co.tel, co.phone && 'Phone: ' + co.phone, co.email && 'Email: ' + co.email, co.trn && 'TRN: ' + co.trn].filter(Boolean);
+const deliveryLines = branch => {
+  const b = setup.branch_info?.[branch] || {};
+  const address = [b.building, b.street, b.area, b.city, b.country, b.pobox && 'PO Box ' + b.pobox].filter(Boolean).join(', ');
+  const contact = [b.contact, b.tel && 'Tel: ' + b.tel, b.phone && 'Phone: ' + b.phone, b.email].filter(Boolean).join(', ');
+  return [address, contact && 'Contact: ' + contact].filter(Boolean);
+};
 const panel = (id, title, ...body) => h('details', { className: 'card', open: openPanels.has(id), ontoggle: e => openPanels[e.target.open ? 'add' : 'delete'](id) }, h('summary', {}, title), body);
 
 function companyDetails() {
@@ -240,10 +248,9 @@ let poEdit = null;
 const poStatus = p => p.cancelled ? 'Cancelled' : bills.some(b => b.po_no === p.po_no) ? 'Billed' : 'Open';
 function purchase(v) {
   const p = poEdit?.supplier === v.name ? poEdit : null, co = setup.company || {};
-  const [dl, day] = field('PO date', 'date'), [nl, no] = field('PO no.'), [el, due] = field('Delivery date', 'date'), [tl, to] = field('Deliver to (branch)', '', ['', ...active(setup.sites)]);
+  const [dl, day] = field('PO date', 'date'), [nl, no] = field('PO no.'), [el, due] = field('Delivery date', 'date'), [tl, to] = field('Deliver to (branch)', '', ['', ...active(setup.branches)]);
   const [ql, quote] = field('Quotation ref.'), [ml, terms] = field('Payment terms'), [vl, vat] = field('VAT %', '', ['5', '0']), [xl, notes] = field('Notes / conditions');
-  const [c1, cName] = field('Your company name'), [c2, cTrn] = field('Your TRN'), [c3, cAddr] = field('Your address and phone');
-  setValues([[cName, co.name], [cTrn, co.trn], [cAddr, co.address], [day, p?.day || today()], [no, p?.po_no || 'PO-' + String(Math.max(0, ...pos.map(x => +x.po_no.replace(/\D/g, ''))) + 1).padStart(4, '0')],
+  setValues([[day, p?.day || today()], [no, p?.po_no || 'PO-' + String(Math.max(0, ...pos.map(x => +x.po_no.replace(/\D/g, ''))) + 1).padStart(4, '0')],
     [due, p?.delivery_date], [to, p?.branch], [quote, p?.quote_ref], [terms, p ? p.terms : v.terms_days ? v.terms_days + ' days from invoice' : 'Cash'], [vat, p ? String(+p.vat_rate) : v.not_vat ? '0' : '5'], [notes, p?.notes]]);
   const lines = [], box = h('div', {}), total = h('p', { className: 'big' });
   const clean = () => lines.filter(l => l[0].value).map(([item, desc, qty, unit, price]) => {
@@ -268,13 +275,19 @@ function purchase(v) {
     lines.push([item, ...f.map(x => x[1])]); box.append(h('div', { className: 'grid' }, h('label', {}, 'Item', item), f.map(x => x[0])));
   };
   (p?.lines?.length ? p.lines : [{}]).forEach(add); vat.onchange = show; show();
+  const delivery = h('div', {});
   const body = h('div', {}, h('div', { className: 'grid' }, dl, nl, el, tl, ql, ml, vl, xl), h('h3', {}, 'Items'), usable.length ? '' : h('p', { className: 'msg' }, petty ? 'No active items. Create them under Items.' : 'Sign in on the Admin page to load items.'), box,
     h('button', { type: 'button', onclick: () => add() }, '+ Add item'), total,
-    h('details', {}, h('summary', {}, 'Company details on the printed order'), h('div', { className: 'grid' }, c1, c2, c3)));
+    h('h3', {}, 'From'), co.name ? [co.name, ...companyLines(co)].map(t => h('div', {}, t)) : h('p', { className: 'msg' }, 'Add your company details on Home first.'), delivery);
+  const showDelivery = () => {
+    const found = deliveryLines(to.value);
+    delivery.replaceChildren(...(to.value ? [h('h3', {}, 'Deliver to: ' + to.value), ...(found.length ? found.map(t => h('div', {}, t)) : [h('p', { className: 'msg' }, 'No address saved for this branch. Add it on Home.')])] : []));
+  };
+  to.onchange = showDelivery; showDelivery();
   const f = form(body, async () => {
     const items = clean();
     if (!day.value || !no.value.trim() || !items.length || items.some(l => !(l.qty > 0) || !(l.price > 0))) throw new Error('Enter date, PO no., and a quantity and price for every item.');
-    ok(await sb.from('cd_setup').upsert({ key: 'company', value: { ...co, name: cName.value.trim(), trn: cTrn.value.trim(), address: cAddr.value.trim() } }));
+    if (!co.name) throw new Error('Add your company details on Home first.');
     await write('cd_pos', { day: day.value, po_no: no.value.trim(), supplier: v.name, lines: items, vat_rate: +vat.value, amount: sums().gross, delivery_date: due.value || null, branch: to.value || null, quote_ref: quote.value || null, terms: terms.value || null, notes: notes.value || null }, p?.id);
     poEdit = null;
   });
@@ -293,7 +306,7 @@ function printPo(p, v) {
     h('div', { className: 'po' }, h('style', { textContent: '.po{background:#fff;color:#000;padding:24px;max-width:800px;margin:12px auto}.po table{margin:16px 0}.po th,.po td{position:static;background:#fff;color:#000;border-bottom:1px solid #999;white-space:normal}' }),
       h('h2', {}, co.name || ''), line('Address', co.address), line('Tel', co.tel), line('Phone', co.phone), line('Email', co.email), line('TRN', co.trn), h('h3', {}, `Purchase Order ${p.po_no}${p.cancelled ? ' (CANCELLED)' : ''}`), line('Date', nice(p.day)), line('Quotation ref.', p.quote_ref),
       h('p', {}, h('b', {}, 'Vendor: ' + v.name), line('Address', v.address), line('TRN', v.trn), line('Contact', [v.contact_name, v.phone].filter(Boolean).join(', '))),
-      line('Deliver to', p.branch), line('Delivery date', p.delivery_date && nice(p.delivery_date)), line('Payment terms', p.terms),
+      line('Deliver to', p.branch), deliveryLines(p.branch).map(t => h('div', {}, t)), line('Delivery date', p.delivery_date && nice(p.delivery_date)), line('Payment terms', p.terms),
       h('table', {}, [['#', 'Item and description', 'Qty', 'Unit', 'Unit price', 'Amount'], ...lines.map((l, n) => [n + 1, [l.item, l.description].filter(Boolean).join(' – '), l.qty, l.unit, money(l.price), money(l.qty * l.price)])].map((r, n) => h('tr', {}, r.map((c, k) => h(n ? 'td' : 'th', { className: k > 3 ? 'n' : '' }, String(c)))))),
       h('p', { style: 'text-align:right' }, line('Subtotal (AED)', money(net)), line(`VAT ${+p.vat_rate}% (AED)`, money(p.amount - net)), h('b', {}, `Total (AED): ${money(p.amount)}`)),
       line('Notes', p.notes), h('p', { style: 'margin-top:48px' }, 'Prepared by: ______________     Approved by: ______________     Vendor acceptance: ______________')));
