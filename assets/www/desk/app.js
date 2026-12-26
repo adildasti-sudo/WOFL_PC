@@ -63,13 +63,15 @@ async function reload() {
 // payments are never typed twice: they are read from the bank ledger by invoice or cheque number
 const outs = () => bank.filter(b => +b.money_out && b.type !== 'Inter-account transfer');
 const paid = (ref, type) => ref ? sum(outs().filter(b => b.ref === ref && (!type || b.type === type)).map(b => b.money_out)) : 0;
-const settled = b => books.allocate(bank, bills, cheques, suppliers).paid.get(b) || 0;
+let cache = null, openVendor = '';
+const alloc = () => cache ||= books.allocate(bank, bills, cheques, suppliers);
+const settled = b => alloc().paid.get(b) || 0;
 const owing = b => Math.round((b.amount - settled(b)) * 100) / 100;
 const dueDate = b => b.due || b.day;
 const billStatus = b => !+b.amount ? 'NO AMOUNT' : owing(b) < -0.005 ? 'OVERPAID' : owing(b) <= 0.005 ? 'Paid' : dueDate(b) < today() ? 'OVERDUE' : owing(b) < b.amount ? 'Part paid' : 'Unpaid';
 const chequeStatus = c => paid(c.cheque_no, 'Cheque cleared') ? 'Cleared' : c.status;
 const paymentsTo = name => outs().filter(b => {
-  const bill = books.allocate(bank, bills, cheques, suppliers).by.get(b)?.find(x => x.invoice_no);
+  const bill = alloc().by.get(b)?.find(x => x.invoice_no);
   const chq = !bill && b.type === 'Cheque cleared' && b.ref && cheques.find(x => x.cheque_no === b.ref);
   // names match ignoring capitals, as the workbook does
   return String((bill ? bill.supplier : chq ? chq.payee : b.payee) || '').trim().toLowerCase() === name.trim().toLowerCase();
@@ -119,6 +121,24 @@ const write = async (name, row, id) => {
   const res = ok(await (id ? sb.from(name).update(row).eq('id', id) : sb.from(name).insert(row)).select('id'));
   if (!res.length) throw new Error('This entry no longer exists. Reload the page.');
 };
+
+function vendorBills(vendor, row) {
+    const [dl, day] = field('Invoice date', 'date'), [il, inv] = field('Invoice no.');
+    const [al, amount] = field('Amount', 'number'), [ul, due] = field('Due date', 'date'), [bl, branch] = field('Branch', '', ['', ...setup.sites]), [nl, notes] = field('Notes');
+    if (row) setValues([[day, row.day], [inv, row.invoice_no], [amount, row.amount], [due, row.due], [branch, row.branch], [notes, row.notes]]);
+    else day.value = today();
+    day.onchange = () => { if (day.value) due.value = new Date(Date.parse(day.value) + vendor.terms_days * 864e5).toISOString().slice(0, 10); };
+    if (!row) day.onchange();
+    const f = form(h('div', { className: 'grid' }, dl, il, al, ul, bl, nl), async () => {
+      if (!day.value || !inv.value.trim() || !(+amount.value)) throw new Error('Enter date, invoice no. and amount.');
+      if (bills.some(b => b.invoice_no === inv.value.trim() && b.id !== row?.id)) throw new Error('This invoice number is already entered.');
+      await write('cd_bills', { day: day.value, invoice_no: inv.value.trim(), supplier: vendor.name, amount: +amount.value, due: due.value || null, branch: branch.value || null, notes: notes.value || null }, row?.id);
+    }, row && (async () => { ok(await sb.from('cd_bills').delete().eq('id', row.id)); }));
+    if (row && owing(row) > 0) f.lastChild.append(h('button', { type: 'button', onclick: () => { tab = 'Bank'; draw({ day: today(), account: setup.accounts[0].name, type: 'Supplier payment',
+      category: suppliers.find(s => s.name === row.supplier)?.category, site: row.branch, payee: row.supplier, ref: row.invoice_no, money_out: owing(row) }); } }, 'Pay ' + money(owing(row))));
+    const list = bills.filter(x => x.supplier === vendor.name).sort((a, b) => (owing(a) <= 0) - (owing(b) <= 0) || dueDate(a).localeCompare(dueDate(b)));
+    return [h('h3', {}, row ? 'Edit bill' : 'Add bill'), f, table([['Invoice', r => r.invoice_no], ['Due', r => nice(dueDate(r))], ['Amount', r => money(r.amount), 1], ['Owing', r => money(owing(r)), 1], ['Status', billStatus]], list, draw)];
+}
 
 const screens = {
   Home() {
@@ -327,25 +347,6 @@ const screens = {
     return [f, table([['Date', r => nice(r.day)], ['Account', r => r.account], ['Type', r => r.type], ['Channel', r => r.category], ['In', r => r.money_in && money(r.money_in), 1],
       ['Out', r => r.money_out && money(r.money_out), 1], ['Balance', r => money(after.get(r.id)), 1], ['Payee / notes', r => r.payee || r.notes]], bank.slice(-200).reverse(), draw)];
   },
-  Bills(row) {
-    const [dl, day] = field('Invoice date', 'date'), [il, inv] = field('Invoice no.'), [sl, supplier] = field('Supplier', '', ['', ...suppliers.map(s => s.name).sort()]);
-    const [al, amount] = field('Amount', 'number'), [ul, due] = field('Due date', 'date'), [bl, branch] = field('Branch', '', ['', ...setup.sites]), [nl, notes] = field('Notes');
-    if (row) setValues([[day, row.day], [inv, row.invoice_no], [supplier, row.supplier], [amount, row.amount], [due, row.due], [branch, row.branch], [notes, row.notes]]);
-    else day.value = today();
-    supplier.onchange = day.onchange = () => {
-      const s = suppliers.find(x => x.name === supplier.value);
-      if (s && day.value) due.value = new Date(Date.parse(day.value) + s.terms_days * 864e5).toISOString().slice(0, 10);
-    };
-    const f = form(h('div', { className: 'grid' }, dl, il, sl, al, ul, bl, nl), async () => {
-      if (!day.value || !inv.value.trim() || !supplier.value || !(+amount.value)) throw new Error('Enter date, invoice no., supplier and amount.');
-      if (bills.some(b => b.invoice_no === inv.value.trim() && b.id !== row?.id)) throw new Error('This invoice number is already entered.');
-      await write('cd_bills', { day: day.value, invoice_no: inv.value.trim(), supplier: supplier.value, amount: +amount.value, due: due.value || null, branch: branch.value || null, notes: notes.value || null }, row?.id);
-    }, row && (async () => { ok(await sb.from('cd_bills').delete().eq('id', row.id)); }));
-    if (row && owing(row) > 0) f.lastChild.append(h('button', { type: 'button', onclick: () => { tab = 'Bank'; draw({ day: today(), account: setup.accounts[0].name, type: 'Supplier payment',
-      category: suppliers.find(s => s.name === row.supplier)?.category, site: row.branch, payee: row.supplier, ref: row.invoice_no, money_out: owing(row) }); } }, 'Pay ' + money(owing(row))));
-    const list = [...bills].sort((a, b) => (owing(a) <= 0) - (owing(b) <= 0) || dueDate(a).localeCompare(dueDate(b)));
-    return [f, table([['Supplier', r => r.supplier], ['Invoice', r => r.invoice_no], ['Due', r => nice(dueDate(r))], ['Amount', r => money(r.amount), 1], ['Owing', r => money(owing(r)), 1], ['Status', billStatus]], list, draw)];
-  },
   Cheques(row) {
     const [dl, day] = field('Cheque date', 'date'), [no, num] = field('Cheque no.'), [pl, payee] = field('Payee'), [al, amount] = field('Amount', 'number');
     const [bl, account] = field('Bank', '', setup.accounts.map(a => a.name)), [sl, site] = field('Site', '', ['', ...setup.sites]), [cl, category] = field('Category', '', ['', ...setup.categories]);
@@ -368,6 +369,10 @@ const screens = {
     return [f, table([['Payee', r => r.payee], ['No.', r => r.cheque_no], ['Due', r => nice(r.revised || r.day)], ['Amount', r => money(r.amount), 1], ['Status', chequeStatus]], list, draw)];
   },
   Vendors(row) {
+    const bill = row?.invoice_no !== undefined ? row : null;
+    if (bill) row = null;
+    else if (row) openVendor = row.id ? row.name : '';
+    if (!row && openVendor) row = suppliers.find(s => s.name === openVendor);
     const [nl, name] = field('Vendor name'), [yl, type] = field('Pays by', '', ['Credit', 'Cash']), [cl, category] = field('Category', '', ['', ...setup.categories]);
     const [tl, terms] = field('Payment days', 'number'), [ll, limit] = field('Credit limit', 'number'), [rl, trn] = field('TRN (15 digits)'), [vl, vat] = field('VAT', '', ['Registered', 'Not registered']);
     const [pl, contact] = field('Contact person'), [hl, phone] = field('Phone', 'tel'), [al, address] = field('Address'), [sl, state] = field('Status', '', ['Active', 'Archived']);
@@ -396,14 +401,21 @@ const screens = {
       if (linked(row)) throw new Error('This vendor is linked to Petty Cash. Set its status to Archived instead.');
       ok(await sb.from('cd_suppliers').delete().eq('id', row.id));
     }));
-    const only = (petty || []).filter(v => !v.credit && !suppliers.some(s => linked(s) === v));
-    const extra = !petty ? [h('p', { className: 'msg' }, 'Sign in on the Admin page to send vendors to Petty Cash.')]
-      : only.length ? [h('h3', {}, 'In Petty Cash only (tap to add)'), table([['Vendor', v => v.name], ['TRN', v => v.vendor_trn]], only,
-        v => draw({ name: v.name, pay_type: 'Cash', trn: v.vendor_trn, not_vat: v.not_vat, contact_name: v.contact_name, phone: v.phone, address: v.address, active: v.active, petty_id: v.id, terms_days: 0 }))] : [];
-    const rows = suppliers.map(s => { const billed = sum(bills.filter(b => b.supplier === s.name && b.day <= today()).map(b => b.amount)), p = paidTo(s.name); return { ...s, billed, p, balance: billed - p }; })
-      .sort((a, b) => b.balance - a.balance);
-    return [f, table([['Vendor', r => r.name], ['Pays', r => r.pay_type], ['Petty Cash', r => sync(r)], ['Billed', r => money(r.billed), 1], ['Paid', r => money(r.p), 1], ['Balance', r => money(r.balance), 1],
-      ['Limit', r => r.credit_limit && r.balance > r.credit_limit ? 'OVER LIMIT' : '']], rows, draw), ...extra, ...(row?.id ? statement(row) : [])];
+    const note = petty ? [] : [h('p', { className: 'msg' }, 'Sign in on the Admin page to send vendors to Petty Cash.')];
+    if (row) {
+      const back = h('button', { type: 'button', onclick: () => { openVendor = ''; draw(); } }, 'All vendors');
+      if (!row.id) return [back, h('h3', {}, `${row.name}: save to add bills`), f, ...note];
+      return [back, h('h3', {}, row.name), ...note, ...vendorBills(row, bill), h('details', { className: 'card' }, h('summary', {}, 'Vendor details'), f), ...statement(row)];
+    }
+    const extra = (petty || []).filter(v => !v.credit && !suppliers.some(s => linked(s) === v))
+      .map(v => ({ name: v.name, pay_type: 'Cash', trn: v.vendor_trn, not_vat: v.not_vat, contact_name: v.contact_name, phone: v.phone, address: v.address, active: v.active, petty_id: v.id, terms_days: 0 }));
+    const rows = [...suppliers, ...extra].map(s => {
+      const own = bills.filter(b => b.supplier === s.name), billed = sum(own.filter(b => b.day <= today()).map(b => b.amount)), p = s.id ? paidTo(s.name) : 0;
+      return { ...s, billed, p, balance: billed - p, late: own.filter(b => billStatus(b) === 'OVERDUE').length };
+    }).sort((a, b) => b.balance - a.balance || a.name.localeCompare(b.name));
+    return [h('details', { className: 'card' }, h('summary', {}, 'Add vendor'), f), ...note,
+      table([['Vendor', r => r.name], ['Pays', r => r.pay_type], ['Petty Cash', r => r.id ? sync(r) : 'Not saved here'], ['Billed', r => money(r.billed), 1], ['Paid', r => money(r.p), 1], ['Balance', r => money(r.balance), 1],
+        ['Overdue bills', r => r.late || '', 1], ['Limit', r => r.credit_limit && r.balance > r.credit_limit ? 'OVER LIMIT' : '']], rows, r => { const { billed, p, balance, late, ...v } = r; draw(v); })];
   },
   Aggregators(row) {
     const inMonth = d => !month || d.startsWith(month);
@@ -592,9 +604,10 @@ menu.setAttribute('aria-expanded', document.body.classList.contains('side'));
 addEventListener('keydown', e => { if (e.key === 'Escape' && main.querySelector('.over')) draw(); });
 function draw(row) {
   if (row instanceof Event) row = undefined;
+  cache = null;
   const kept = [...main.querySelectorAll('.scroll')].map(e => e.scrollTop);
   const nav = h('nav', {}, h('button', { onclick: () => { location.href = '../admin.html'; } }, 'Admin'),
-    Object.keys(screens).filter(n => (bills || !['Bills', 'Cheques', 'Vendors'].includes(n)) && (statements || n !== 'Aggregators') && (bills || n !== 'Accounts') && ((bills && budget && plan) || n !== 'Monthly') && ((bills && budget) || n !== 'Plan')).map(n => h('button', { className: n === tab ? 'on' : '', onclick: () => { tab = n; if (phone()) document.body.classList.remove('side'); draw(); } }, n)));
+    Object.keys(screens).filter(n => (bills || !['Cheques', 'Vendors'].includes(n)) && (statements || n !== 'Aggregators') && (bills || n !== 'Accounts') && ((bills && budget && plan) || n !== 'Monthly') && ((bills && budget) || n !== 'Plan')).map(n => h('button', { className: n === tab ? 'on' : '', onclick: () => { tab = n; openVendor = ''; if (phone()) document.body.classList.remove('side'); draw(); } }, n)));
   main.replaceChildren(menu, nav, ...screens[tab](row), h('p', {}, h('a', { href: '../cashdesk/index.html' }, 'Open the old workbook view')));
   if (row && tab !== 'Monthly') scrollTo(0, 0);
   if (tab === 'Monthly') main.querySelectorAll('.scroll').forEach((e, i) => { e.scrollTop = kept[i] || 0; });
