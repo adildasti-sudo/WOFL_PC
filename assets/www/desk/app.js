@@ -118,7 +118,21 @@ const screens = {
     date.value = day;
     const edit = row?.id && !row.typed ? row : null;
     if (row && !row.typed) setValues([[kind, row.kind], [payee, row.payee], [amount, row.amount], [category, row.category], [site, row.site], [status, row.status], [ref, row.ref], [notes, row.notes]]);
-    const f = form([h('b', {}, edit ? 'Edit entry' : 'Add payment or receipt'), h('div', { className: 'grid' }, dl, kl, pl, al, cl, sl, tl, rl, nl)], async () => {
+    const same = (x, y) => String(x || '').trim().toLowerCase() === String(y || '').trim().toLowerCase();
+    const names = h('datalist', { id: 'plan-payees' }, [...new Set([...suppliers.map(s => s.name), ...owed.map(o => o.payee), ...plan.map(p => p.payee)])].sort().map(v => new Option(v)));
+    payee.setAttribute('list', 'plan-payees');
+    const hint = h('p');
+    const known = () => {
+      const sup = suppliers.find(s => same(s.name, payee.value)), past = [...bank, ...plan].filter(x => same(x.payee, payee.value)).sort((a, b) => b.day.localeCompare(a.day));
+      const last = key => past.find(x => x[key])?.[key] || '';
+      const typedDue = books.remaining(owed, bank, o => 'O' + o.id), balance = owed.find(o => same(o.payee, payee.value) && typedDue.get(o) > 0);
+      const due = sum(bills.filter(b => same(b.supplier, payee.value)).map(b => Math.max(0, owing(b)))) + sum(owed.filter(o => same(o.payee, payee.value)).map(o => typedDue.get(o)));
+      return { category: sup?.category || last('category'), site: last('site'), ref: balance ? 'O' + balance.id : '', due };
+    };
+    const tell = () => { hint.textContent = payee.value ? [category.value || 'No category', site.value || 'Shared', 'Owed ' + money(known().due)].join(' · ') : 'Choose a payee and enter the amount.'; };
+    payee.onchange = () => { const k = known(); setValues([[category, k.category], [site, k.site], [ref, k.ref]]); tell(); };
+    category.onchange = site.onchange = tell; tell();
+    const f = form([h('b', {}, edit ? 'Edit entry' : 'Add payment or receipt'), h('div', { className: 'grid' }, dl, pl, al), hint, h('details', {}, h('summary', {}, 'More details (filled automatically)'), h('div', { className: 'grid' }, kl, cl, sl, tl, rl, nl)), names], async () => {
       if (!date.value || !payee.value.trim() || !(+amount.value > 0)) throw new Error('Enter date, payee and amount.');
       await write('cd_plan', { day: date.value, kind: kind.value, payee: payee.value.trim(), amount: +amount.value, category: category.value || null, site: site.value || null, status: status.value, ref: ref.value.trim() || null, notes: notes.value || null }, edit?.id);
       dayPick = date.value; month = date.value.slice(0, 7);
@@ -203,10 +217,10 @@ const screens = {
       table([['Payee', x => x.payee], ['Ref', x => x.ref], ['Owed', x => money(x.owe), 1], ['Scheduled', x => show(x.set), 1], ['Not scheduled', x => money(Math.max(0, x.owe - x.set)), 1]], owe,
         x => draw({ day: today(), kind: 'out', payee: x.payee, amount: Math.max(0, Math.round((x.owe - x.set) * 100) / 100) || '', ref: x.ref, site: x.site, category: x.category, status: 'Scheduled' })),
       balanceForm, ...(owed.length ? [table([['Typed balance', o => o.payee], ['Total', o => money(o.amount), 1], ['Still owed', o => money(balances.get(o)), 1]], owed, o => draw({ ...o, typed: true, day }))] : []),
-      ...(r.lapsed.length ? [h('div', { className: 'card' }, h('b', {}, 'Lapsed payments'), r.lapsed.map(move))] : []),
-      ...(late.length ? [h('div', { className: 'card' }, h('b', {}, 'Cheques not yet cleared'), late.map(matchCheque))] : []),
       h('h3', {}, 'Paid this month'),
-      done.length ? table([['Paid on', x => nice(x.on)], ['Payee', x => x.payee], ['Amount', x => money(x.amount), 1], ['How', x => x.how], ['Status', () => 'Paid']], done, unmatch) : note('Nothing paid yet.'), undo];
+      done.length ? table([['Paid on', x => nice(x.on)], ['Payee', x => x.payee], ['Amount', x => money(x.amount), 1], ['How', x => x.how], ['Status', () => 'Paid']], done, unmatch) : note('Nothing paid yet.'), undo,
+      ...(r.lapsed.length ? [h('div', { className: 'card' }, h('b', {}, 'Lapsed payments'), r.lapsed.map(move))] : []),
+      ...(late.length ? [h('div', { className: 'card' }, h('b', {}, 'Cheques not yet cleared'), late.map(matchCheque))] : [])];
   },
   Sales(row) {
     const [dl, day] = field('Date', 'date'), [bl, branch] = field('Branch', '', setup.branches);
