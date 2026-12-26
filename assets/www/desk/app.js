@@ -255,6 +255,7 @@ function unitsOf(x) {
   const pack = (name, factor, price) => ({ label: factor === 1 && name === base ? base : `${name} (${+factor} ${base})`, factor: +factor, price: Math.round((+price || each * factor) * 100) / 100 });
   return [pack(base, 1), ...(size !== 1 ? [pack('Pack', size, x.price)] : []), ...(x.units || []).map(u => pack(u.name, u.factor, u.price))];
 }
+const uomList = () => ['', ...uoms.filter(u => u.status === 'approved').map(u => u.name)];
 function uomBox() {
   const [l, i] = field('New unit (kg, carton, bag)'), msg = h('span', { className: 'msg' });
   const add = h('button', { type: 'button', onclick: async () => {
@@ -267,23 +268,25 @@ function uomBox() {
 function itemScreen() {
   if (!petty) return [h('p', { className: 'msg' }, 'Sign in on the Admin page to manage items.')];
   const it = itemEdit;
-  const [nl, name] = field('Item name'), [dl, desc] = field('Description'), [ul, unit] = field('Base unit (e.g. kg, pcs)'), [sl, size] = field('Pack size', 'number'), [pl, price] = field('Price per pack', 'number'), [al, state] = field('Status', '', ['Active', 'Inactive']);
+  const [nl, name] = field('Item name'), [dl, desc] = field('Description'), [ul, unit] = field('Base unit', '', uomList()), [sl, size] = field('Pack size', 'number'), [pl, price] = field('Price per pack', 'number'), [al, state] = field('Status', '', ['Active', 'Inactive']);
   size.step = '0.001';
   if (it) setValues([[name, it.name], [desc, it.description], [unit, uomName(it.uom_id)], [size, it.pack_size], [state, it.active ? 'Active' : 'Inactive']]);
   price.value = it ? it.price : ''; size.value ||= 1;
   const packs = [], box = h('div', {});
   const addPack = (p = {}) => {
-    const f = [field('Packing name (bag, carton)'), field('Holds how many base units', 'number'), field('Price (blank = worked out)', 'number')];
-    f.forEach(([, i], n) => { i.value = [p.name, p.factor, p.price || ''][n] ?? ''; });
+    const f = [field('Packing unit', '', uomList()), field('Holds how many base units', 'number'), field('Price (blank = worked out)', 'number')];
+    setValues(f.map(([, i], n) => [i, [p.name, p.factor, p.price || ''][n]]));
     f[1][1].step = '0.001'; packs.push(f.map(x => x[1])); box.append(h('div', { className: 'grid' }, f.map(x => x[0])));
   };
   (it?.units || []).forEach(addPack);
   const f = form(h('div', {}, h('div', { className: 'grid' }, nl, dl, ul, sl, pl, al), h('h3', {}, 'Other packing sizes'), box, h('button', { type: 'button', onclick: () => addPack() }, '+ Add packing size')), async () => {
     const units = packs.map(([n, q, p]) => ({ name: n.value.trim(), factor: +q.value, price: +p.value || 0 })).filter(p => p.name);
+    if (packs.some(([n, q]) => !n.value && +q.value > 0)) throw new Error('Choose the unit for every packing size.');
     if (units.some(p => !(p.factor > 0))) throw new Error('Enter how many base units each packing holds.');
     const u = unit.value.trim();
     if (!name.value.trim() || !u || !(+size.value > 0)) throw new Error('Enter the item name, unit and pack size.');
-    const uom = uoms.find(x => same(x.name, u) && x.status === 'approved') || ok(await pc.from('uoms').insert({ name: u, status: 'approved' }).select().single());
+    const uom = uoms.find(x => same(x.name, u) && x.status === 'approved');
+    if (!uom) throw new Error('Choose a unit from the list. Add it under Units of measure first.');
     const rec = { units, name: name.value.trim(), description: desc.value.trim() || null, uom_id: uom.id, pack_size: +size.value, price: +price.value || 0, status: 'approved', active: state.value === 'Active' };
     const res = ok(await (it ? pc.from('items').update(rec).eq('id', it.id) : pc.from('items').insert(rec)).select('id'));
     if (!res.length) throw new Error('Not saved. Sign in on the Admin page as admin.');
