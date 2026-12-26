@@ -1600,7 +1600,7 @@ function draw(row) {
   const kept = [...main.querySelectorAll('.scroll')].map(e => e.scrollTop);
   const nav = h('nav', {}, h('button', { onclick: () => { location.href = '../admin.html'; } }, 'Admin'),
     Object.keys(screens).filter(n => (bills || !['Cheques', 'Vendors'].includes(n)) && (statements || n !== 'Aggregators') && (bills || !['Accounts', 'Reports'].includes(n)) && ((bills && budget && plan) || n !== 'Monthly') && ((bills && budget) || n !== 'Plan')).map(n => h('button', { className: n === tab ? 'on' : '', onclick: () => { tab = n; moved = null; openVendor = ''; mode = ''; itemEdit = null; if (phone()) document.body.classList.remove('side'); draw(); } }, n)));
-  main.replaceChildren(menu, nav, ...screens[tab](row), h('p', {}, h('a', { href: '../cashdesk/index.html' }, 'Open the old workbook view')));
+  main.replaceChildren(menu, nav, ...screens[tab](row));
   if (row && tab !== 'Monthly') scrollTo(0, 0);
   if (tab === 'Monthly') main.querySelectorAll('.scroll').forEach((e, i) => { e.scrollTop = kept[i] || 0; });
 }
@@ -1612,7 +1612,7 @@ async function open() {
   await reload(); draw();
 }
 function fail(e) {
-  main.replaceChildren(h('p', { className: 'msg' }, 'Could not open: ' + e.message), h('a', { href: '../cashdesk/index.html' }, 'Open the old workbook view'));
+  main.replaceChildren(h('p', { className: 'msg' }, 'Could not open: ' + e.message));
 }
 function signIn(text) {
   const [el, email] = field('Email', 'email'), [pl, pass] = field('Password', 'password'), msg = h('p', { className: 'msg' }, text);
