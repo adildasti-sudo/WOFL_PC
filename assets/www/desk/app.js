@@ -106,6 +106,42 @@ const cash = s => Object.entries(s.amounts).reduce((t, [k, v]) => t + (k.toUpper
 const balance = a => +a.opening + sum(bank.filter(b => b.account === a.name).map(b => (+b.money_in || 0) - (+b.money_out || 0)));
 const waiting = () => sales.filter(s => !s.deposit_ref && cash(s) > 0);
 
+// months are stored as 2026-12 and shown as December - 2026
+const monthName = m => new Date(m + '-15T00:00:00Z').toLocaleDateString('en-GB', { month: 'long', timeZone: 'UTC' }) + ' - ' + m.slice(0, 4);
+const monthField = (label, months, all) => {
+  const [el, i] = field(label, '', []);
+  if (all) i.add(new Option('All months', ''));
+  for (const m of months) i.add(new Option(monthName(m), m));
+  return [el, i];
+};
+
+// an inactive branch keeps its old entries but is no longer offered for new ones
+let branchesOpen = false;
+const inactive = () => setup.inactive || [];
+const active = list => list.filter(b => !inactive().includes(b));
+const saveSetup = async (key, value) => ok(await sb.from('cd_setup').upsert({ key, value }));
+function branchPanel() {
+  const [nl, name] = field('New branch name'), msg = h('span', { className: 'msg', role: 'status' });
+  const run = async job => {
+    try { await job(); await reload(); draw(); }
+    catch (e) { msg.textContent = e.message; }
+  };
+  const add = h('form', { className: 'bar' }, nl, h('button', { className: 'main' }, 'Add branch'));
+  add.onsubmit = e => {
+    e.preventDefault();
+    const n = name.value.trim();
+    if (!n) { msg.textContent = 'Type the branch name.'; return; }
+    if ([...setup.branches, ...setup.sites].some(b => b.toLowerCase() === n.toLowerCase())) { msg.textContent = 'This name already exists.'; return; }
+    run(async () => { await saveSetup('sites', [...setup.sites, n]); await saveSetup('branches', [...setup.branches, n]); });
+  };
+  const list = setup.branches.map(b => {
+    const off = inactive().includes(b);
+    return h('div', { className: 'bar' }, h('span', {}, off ? `${b} (inactive)` : b),
+      h('button', { type: 'button', onclick: () => run(() => saveSetup('inactive', off ? inactive().filter(x => x !== b) : [...inactive(), b])) }, off ? 'Make active' : 'Make inactive'));
+  });
+  return h('details', { className: 'card', open: branchesOpen, ontoggle: e => { branchesOpen = e.target.open; } }, h('summary', {}, 'Branches'), list, add, msg);
+}
+
 const field = (label, type = 'text', options) => {
   const i = options ? h('select', {}, options.map(o => new Option(o || '—', o))) : h('input', { type, inputMode: type === 'text' ? 'text' : '', autocomplete: 'off' });
   if (type === 'number') Object.assign(i, { step: '0.01', min: '0', inputMode: 'decimal' });
@@ -187,7 +223,7 @@ let poEdit = null;
 const poStatus = p => p.cancelled ? 'Cancelled' : bills.some(b => b.po_no === p.po_no) ? 'Billed' : 'Open';
 function purchase(v) {
   const p = poEdit?.supplier === v.name ? poEdit : null, co = setup.company || {};
-  const [dl, day] = field('PO date', 'date'), [nl, no] = field('PO no.'), [el, due] = field('Delivery date', 'date'), [tl, to] = field('Deliver to (branch)', '', ['', ...setup.sites]);
+  const [dl, day] = field('PO date', 'date'), [nl, no] = field('PO no.'), [el, due] = field('Delivery date', 'date'), [tl, to] = field('Deliver to (branch)', '', ['', ...active(setup.sites)]);
   const [ql, quote] = field('Quotation ref.'), [ml, terms] = field('Payment terms'), [vl, vat] = field('VAT %', '', ['5', '0']), [xl, notes] = field('Notes / conditions');
   const [c1, cName] = field('Your company name'), [c2, cTrn] = field('Your TRN'), [c3, cAddr] = field('Your address and phone');
   setValues([[cName, co.name], [cTrn, co.trn], [cAddr, co.address], [day, p?.day || today()], [no, p?.po_no || 'PO-' + String(Math.max(0, ...pos.map(x => +x.po_no.replace(/\D/g, ''))) + 1).padStart(4, '0')],
@@ -355,7 +391,7 @@ function actions() {
 }
 function vendorBills(vendor, row, po) {
     const [dl, day] = field('Invoice date', 'date'), [il, inv] = field('Invoice no.');
-    const [al, amount] = field('Amount', 'number'), [ul, due] = field('Due date', 'date'), [bl, branch] = field('Branch', '', ['', ...setup.sites]), [nl, notes] = field('Notes');
+    const [al, amount] = field('Amount', 'number'), [ul, due] = field('Due date', 'date'), [bl, branch] = field('Branch', '', ['', ...active(setup.sites)]), [nl, notes] = field('Notes');
     if (row) setValues([[day, row.day], [inv, row.invoice_no], [amount, row.gross], [due, row.due], [branch, row.branch], [notes, row.notes]]);
     else day.value = today();
     day.onchange = () => { if (day.value) due.value = new Date(Date.parse(day.value) + vendor.terms_days * 864e5).toISOString().slice(0, 10); };
@@ -381,10 +417,10 @@ const screens = {
       card('Sales this month', sum(m.map(gross))), card('Net after commission', sum(m.map(net))), card('Cash not yet deposited', sum(waiting().map(cash))),
       bills ? [card('Bills unpaid', sum(bills.map(b => Math.max(0, owing(b))))), card('Bills overdue', sum(bills.filter(b => billStatus(b) === 'OVERDUE').map(owing))),
         card('Cheques due in 30 days', sum(cheques.filter(c => chequeStatus(c) === 'Pending' && (c.revised || c.day) <= later(30)).map(c => c.amount)))] : []),
-    table([['Branch', b => b], ['Gross', b => money(sum(m.filter(s => s.branch === b).map(gross))), 1], ['Net', b => money(sum(m.filter(s => s.branch === b).map(net))), 1]], setup.branches)];
+    table([['Branch', b => b], ['Gross', b => money(sum(m.filter(s => s.branch === b).map(gross))), 1], ['Net', b => money(sum(m.filter(s => s.branch === b).map(net))), 1]], setup.branches.filter(b => !inactive().includes(b) || m.some(s => s.branch === b)))];
   },
   Monthly(row) {
-    const [ml, pick] = field('Select month', '', [...new Set(budget.map(b => b.day.slice(0, 7)))].sort());
+    const [ml, pick] = monthField('Select month', [...new Set(budget.map(b => b.day.slice(0, 7)))].sort());
     if ([...pick.options].some(o => o.value === (month || today().slice(0, 7)))) pick.value = month || today().slice(0, 7);
     const m = pick.value; pick.onchange = () => { month = pick.value; dayPick = ''; draw(); };
     if (!m) return [h('p', { className: 'msg' }, 'Load the budget first.')];
@@ -399,7 +435,7 @@ const screens = {
     const fresh = on => ({ day: on, kind: 'out', status: 'Scheduled' });
     // entry for the chosen day
     const [dl, date] = field('Date', 'date'), [kl, kind] = field('Type', '', ['out', 'in']), [pl, payee] = field('Payee / description'), [al, amount] = field('Amount', 'number');
-    const [cl, category] = field('Category', '', ['', ...setup.categories]), [sl, site] = field('Site', '', ['', ...setup.sites]), [tl, status] = field('Status', '', ['Scheduled', 'Postponed', 'Cancelled']), [rl, ref] = field('Invoice / ref'), [nl, notes] = field('Notes');
+    const [cl, category] = field('Category', '', ['', ...setup.categories]), [sl, site] = field('Site', '', ['', ...active(setup.sites)]), [tl, status] = field('Status', '', ['Scheduled', 'Postponed', 'Cancelled']), [rl, ref] = field('Invoice / ref'), [nl, notes] = field('Notes');
     date.value = day;
     const edit = row?.id && !row.typed ? row : null;
     if (row && !row.typed) setValues([[kind, row.kind], [payee, row.payee], [amount, row.amount], [category, row.category], [site, row.site], [status, row.status], [ref, row.ref], [notes, row.notes]]);
@@ -498,6 +534,7 @@ const screens = {
       day < today() ? note('This date has passed: an unpaid entry here is listed as lapsed.') : [],
       d.planned.map(entry), d.cheques.map(c => h('div', { className: 'card bar' }, `Cheque: ${c.payee} · ${money(c.amount)}`, chip('Open cheque', () => { tab = 'Cheques'; draw(c); }))), f));
     return [...(panel ? [panel] : []), h('div', { className: 'card grid' }, ml, h('button', { type: 'button', className: 'main', onclick: () => draw(fresh(day)) }, '+ Add payment or receipt')),
+      branchPanel(),
       table([['AED', x => x[0]], ['Forecast', x => money(r.forecast[x[1]]), 1], ['Actual to date', x => money(r.actual[x[1]]), 1], ['Live month-end', x => money(r.live[x[1]]), 1], ['Live - forecast', x => money(r.live[x[1]] - r.forecast[x[1]]), 1]], glance),
       note(`Lowest live balance ${money(low.live)} on ${nice(low.day)}. Lapsed, not in the balance: ${money(sum(r.lapsed.map(p => p.left)))}.`),
       table([['Date', x => nice(x.day)], ['Remarks', remarks], ['Plan sales', x => money(x.sales), 1], ['Plan in', x => show(x.other), 1], ['Plan out', x => show(x.day >= today() ? x.dueSched + x.dueChq : x.sched + x.chq), 1], ['Forecast bal.', x => money(x.forecast), 1],
@@ -512,20 +549,20 @@ const screens = {
       ...(late.length ? [h('div', { className: 'card' }, h('b', {}, 'Cheques not yet cleared'), late.map(matchCheque))] : [])];
   },
   Sales(row) {
-    const [dl, day] = field('Date', 'date'), [bl, branch] = field('Branch', '', setup.branches);
+    const [dl, day] = field('Date', 'date'), [bl, branch] = field('Branch', '', active(setup.branches));
     const inputs = setup.channels.map(c => [c.name, ...field(c.name, 'number')]), [nl, notes] = field('Notes');
     const total = h('b'), add = () => { total.textContent = 'Total ' + money(sum(inputs.map(x => x[2].value))); };
-    const fill = r => { day.value = r.day; branch.value = r.branch; inputs.forEach(x => { x[2].value = r.amounts[x[0]] ?? ''; }); notes.value = r.notes || ''; };
+    const fill = r => { day.value = r.day; setValues([[branch, r.branch]]); inputs.forEach(x => { x[2].value = r.amounts[x[0]] ?? ''; }); notes.value = r.notes || ''; };
     if (row) fill(row); else {
       // next missing day and branch after the latest entry, never in the future
-      const last = sales.at(-1)?.day, done = sales.filter(s => s.day === last).map(s => s.branch), active = setup.branches.filter(b => sales.slice(-40).some(s => s.branch === b)), left = active.find(b => !done.includes(b));
+      const last = sales.at(-1)?.day, done = sales.filter(s => s.day === last).map(s => s.branch), open = active(setup.branches), recent = open.filter(b => sales.slice(-40).some(s => s.branch === b)), left = recent.find(b => !done.includes(b));
       const next = last && new Date(Date.parse(last) + 864e5).toISOString().slice(0, 10);
       day.value = !last ? today() : left || next > today() ? last : next;
-      branch.value = left && last ? left : active[0] || setup.branches[0];
+      branch.value = left && last ? left : recent[0] || open[0] || '';
     }
     const f = form([h('div', { className: 'grid', oninput: add }, dl, bl, inputs.map(x => x[1]), nl), total], async () => {
       const amounts = Object.fromEntries(inputs.filter(x => +x[2].value).map(x => [x[0], +x[2].value]));
-      if (!day.value || !Object.keys(amounts).length) throw new Error('Enter a date and at least one amount.');
+      if (!day.value || !branch.value || !Object.keys(amounts).length) throw new Error('Enter a date, a branch and at least one amount.');
       await write('cd_sales', { day: day.value, branch: branch.value, amounts, notes: notes.value || null }, row?.id);
     }, row && (async () => { ok(await sb.from('cd_sales').delete().eq('id', row.id)); }));
     day.onchange = branch.onchange = () => { const r = !row && sales.find(s => s.day === day.value && s.branch === branch.value); if (r) draw(r); };
@@ -557,7 +594,7 @@ const screens = {
     const [dl, day] = field('Date', 'date'), [al, account] = field('Account', '', setup.accounts.map(a => a.name));
     const [tl, type] = field('Type', '', setup.types.map(t => t.name)), [ml, amount] = field('Amount', 'number');
     const [wl, way] = field('Direction', '', ['In', 'Out']), [cl, category] = field('Channel / category', '', ['', ...setup.categories]);
-    const [sl, site] = field('Site', '', ['', ...setup.sites]), [pl, payee] = field('Payee'), names = h('datalist', { id: 'payees' }, (suppliers || []).map(s => new Option(s.name))), [rl, ref] = field('Invoice / cheque / ref');
+    const [sl, site] = field('Site', '', ['', ...active(setup.sites)]), [pl, payee] = field('Payee'), names = h('datalist', { id: 'payees' }, (suppliers || []).map(s => new Option(s.name))), [rl, ref] = field('Invoice / cheque / ref');
     const [bl, stmt] = field('Bank statement date', 'date'), [nl, notes] = field('Notes');
     payee.setAttribute('list', 'payees');
     const direction = () => { const d = setup.types.find(t => t.name === type.value)?.dir; way.disabled = d !== 'Either'; if (way.disabled) way.value = d; };
@@ -582,7 +619,7 @@ const screens = {
   },
   Cheques(row) {
     const [dl, day] = field('Cheque date', 'date'), [no, num] = field('Cheque no.'), [pl, payee] = field('Payee'), [al, amount] = field('Amount', 'number');
-    const [bl, account] = field('Bank', '', setup.accounts.map(a => a.name)), [sl, site] = field('Site', '', ['', ...setup.sites]), [cl, category] = field('Category', '', ['', ...setup.categories]);
+    const [bl, account] = field('Bank', '', setup.accounts.map(a => a.name)), [sl, site] = field('Site', '', ['', ...active(setup.sites)]), [cl, category] = field('Category', '', ['', ...setup.categories]);
     const [tl, status] = field('Status', '', ['Pending', 'Returned', 'Cancelled']), [rl, revised] = field('New date (if postponed)', 'date'), [nl, notes] = field('Notes');
     const [kl, kind] = field('Cheque for', '', ['', 'Rent', 'Security Deposit']), [fl, from] = field('Service from', 'date'), [ul, upto] = field('Service to', 'date'), [il, invs] = field('Invoices it pays (comma separated)');
     if (row) setValues([[kind, row.lease_type], [from, row.expense_from], [upto, row.expense_to], [invs, row.bill_refs]]);
@@ -669,7 +706,7 @@ const screens = {
       const received = sum(bank.filter(b => String(b.category).toLowerCase() === c.toLowerCase() && /^(aggregator|card) settlement$/i.test(b.type) && inMonth(b.day)).map(b => b.money_in));
       return { c, booked: sum(l.map(x => x.booked)), waiting: l.filter(x => !x.st).length, charged: sum(st.map(x => +x.commission + +x.other)), diff: sum(st.map(diff)), net, received };
     });
-    const [ml, m] = field('Month (blank = all)', 'month'), [cl, pick] = field('Aggregator', '', ['', ...channels]);
+    const [ml, m] = monthField('Select month', [...new Set([...lines.map(l => l.day.slice(0, 7)), ...bank.map(b => b.day.slice(0, 7)), ...(month ? [month] : [])])].sort(), true), [cl, pick] = field('Aggregator', '', ['', ...channels]);
     m.value = month; pick.value = channelPick;
     m.onchange = () => { month = m.value; draw(); };
     pick.onchange = () => { channelPick = pick.value; draw(); };
@@ -727,11 +764,10 @@ const screens = {
     const at = months.map(m => books(data, end(m))), zero = books(data, '1900-01-01');
     const [vl, view] = field('Report', '', ['Profit and loss', 'Balance sheet', 'Cash flow', 'By branch']);
     view.value = report; view.onchange = () => { report = view.value; draw(); };
-    const name = m => new Date(m + '-15').toLocaleDateString('en-GB', { month: 'short', year: '2-digit' });
-    // flows: each month is this month-end less the one before (the first month also takes anything earlier)
+        // flows: each month is this month-end less the one before (the first month also takes anything earlier)
     const flow = (label, get) => [label, ...at.map((t, i) => get(t) - get(i ? at[i - 1] : zero)), get(at.at(-1)) - get(zero)];
     const level = (label, get) => [label, ...at.map(get)];
-    const grid = (rows, total) => table([['AED', r => r[0]], ...months.map((m, i) => [name(m), r => money(r[i + 1]), 1]), ...(total ? [['Total', r => money(r[months.length + 1]), 1]] : [])], rows);
+    const grid = (rows, total) => table([['AED', r => r[0]], ...months.map((m, i) => [monthName(m), r => money(r[i + 1]), 1]), ...(total ? [['Total', r => money(r[months.length + 1]), 1]] : [])], rows);
     const out = [h('div', { className: 'card grid' }, vl)];
     if (!setup.opening) out.push(h('p', { className: 'msg' }, 'Opening balances are not loaded yet. Run the opening-balances file in Supabase.'));
     if (report === 'Profit and loss') out.push(grid([flow('Sales', t => t.revenue), flow('Commission', t => t.commission),
@@ -742,7 +778,7 @@ const screens = {
     else if (report === 'Cash flow') out.push(grid([flow('Received from sales', t => t.receipts), flow('Paid to run the business', t => -(t.paid + t.tax)), flow('Equipment and fit-out', t => -t.capexPaid),
       flow('Loans, drawings and deposits paid', t => -t.other), flow('Owner funding and other receipts', t => t.funding + t.transfers), flow('NET CASH CHANGE', t => t.receipts - t.paid - t.tax - t.capexPaid + t.funding + t.transfers - t.other), level('Closing cash', t => t.cash)], false));
     else {
-      const [ml, pick] = field('Month (blank = all)', 'month'); pick.value = month; pick.onchange = () => { month = pick.value; draw(); }; out[0].append(ml);
+      const [ml, pick] = monthField('Select month', months, true); pick.value = months.includes(month) ? month : ''; pick.onchange = () => { month = pick.value; draw(); }; out[0].append(ml);
       const i = months.indexOf(month), now = i < 0 ? at.at(-1) : at[i], before = i > 0 ? at[i - 1] : zero;
       const get = (s, k) => (now.sites[s]?.[k] || 0) - (before.sites[s]?.[k] || 0);
       const places = Object.keys(now.sites).filter(s => s !== 'Shared'), totalSales = sum(places.map(s => get(s, 'revenue')));
@@ -764,7 +800,7 @@ const screens = {
     const plan = (m, line) => sum(budget.filter(b => b.day.startsWith(m) && b.line === line).map(b => b.amount));
     const ahead = books.forecast(data, budget, today());
     const monthEnd = m => new Date(Date.UTC(+m.slice(0, 4), +m.slice(5), 0)).toISOString().slice(0, 10);
-    const chooser = () => { const [ml, pick] = field('Month', '', months); planMonth = months.includes(planMonth) ? planMonth : months.includes(now) ? now : months[0]; pick.value = planMonth; pick.onchange = () => { planMonth = pick.value; draw(); }; head.append(ml); };
+    const chooser = () => { const [ml, pick] = monthField('Select month', months); planMonth = months.includes(planMonth) ? planMonth : months.includes(now) ? now : months[0]; pick.value = planMonth; pick.onchange = () => { planMonth = pick.value; draw(); }; head.append(ml); };
     if (planView === 'Summary') {
       const t = books(data, today()), before = books(data, new Date(Date.parse(now + '-01') - 864e5).toISOString().slice(0, 10));
       const card = (label, value) => h('div', { className: 'card' }, h('div', {}, label), h('div', { className: 'big' }, value));
@@ -775,9 +811,9 @@ const screens = {
       out.push(h('div', { className: 'grid' }, card('Cash and bank today', money(t.cash)), card('Profit to date (actual)', money(t.profit)),
         card('Sales this month', money(t.revenue - before.revenue)), card('Budget to today', money(plan(now, 'Sales') * share)),
         card('Cheques due in 90 days', money(sum(soon.map(c => c.amount)))), card('Bills unpaid', money(t.billsDue)),
-        low ? card('Lowest forecast cash, ' + low.month, money(low.closing)) : []));
+        low ? card('Lowest forecast cash, ' + monthName(low.month), money(low.closing)) : []));
       const alerts = [
-        ahead.find(r => r.closing < 0) && `Cash is forecast to go below zero in ${ahead.find(r => r.closing < 0).month}.`,
+        ahead.find(r => r.closing < 0) && `Cash is forecast to go below zero in ${monthName(ahead.find(r => r.closing < 0).month)}.`,
         open.some(c => (c.revised || c.day) < today()) && `${open.filter(c => (c.revised || c.day) < today()).length} cheque(s) past their date are still pending.`,
         bills.some(b => billStatus(b) === 'OVERDUE') && `${bills.filter(b => billStatus(b) === 'OVERDUE').length} bill(s) are overdue.`,
         bills.some(b => billStatus(b) === 'NO AMOUNT') && `${bills.filter(b => billStatus(b) === 'NO AMOUNT').length} bill(s) have no amount, so the forecast leaves them out.`,
@@ -797,7 +833,7 @@ const screens = {
       out.push(table([['AED', r => r.label], ['Budget', r => money(r.b), 1], ['Actual', r => started ? money(r.a) : '', 1], ['Better / worse', r => started ? money(r.diff) : '', 1]], rows));
       if (planMonth === now) out.push(h('p', {}, 'This month is not finished: actuals are up to today, the budget is for the whole month.'));
     } else if (planView === 'Cash forecast') {
-      out.push(table([['Month', r => r.month], ['Opening', r => money(r.opening), 1], ['From sales', r => money(r.sales), 1], ['Funding', r => money(r.funding), 1], ['Cheques', r => money(r.cheques), 1],
+      out.push(table([['Month', r => monthName(r.month)], ['Opening', r => money(r.opening), 1], ['From sales', r => money(r.sales), 1], ['Funding', r => money(r.funding), 1], ['Cheques', r => money(r.cheques), 1],
         ['Unpaid bills', r => money(r.bills), 1], ['Other costs', r => money(r.other), 1], ['Closing', r => money(r.closing), 1]], ahead));
       out.push(h('p', {}, 'Starts from today’s cash. Cheques and bills use their real dates; sales and other costs follow the budget. Rent is counted only from cheques entered.'));
     } else {
