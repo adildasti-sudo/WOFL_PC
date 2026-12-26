@@ -22,3 +22,31 @@ test('forecast uses dated cheques and the unused budget', () => {
   assert.equal(first.closing, 1100);
   assert.equal(second.closing, 750);
 });
+
+const base = { setup: { accounts: [{ name: 'A', opening: 100000 }], channels: [], suppliers: [{ name: 'S', category: 'Food' }] }, sales: [], bank: [], bills: [], cheques: [] };
+const run = o => books({ ...base, ...o }, '2026-10-31');
+const balanced = t => assert.ok(Math.abs(t.totalAssets - t.totalFunds) < 0.001);
+const bill = { day: '2026-10-02', invoice_no: '100', supplier: 'S', amount: 10000 };
+const pay = x => ({ day: '2026-10-06', money_out: 10000, ...x });
+test('a bill is costed once however it is paid', () => {
+  for (const o of [{ cheques: [{ day: '2026-10-05', cheque_no: '7', amount: 10000, status: 'Pending', bill_refs: '100' }], bank: [pay({ type: 'Cheque cleared', ref: '7' })] },
+    { bank: [pay({ type: 'Supplier payment', payee: 's' })] }]) {
+    const t = run({ bills: [bill], ...o }); balanced(t);
+    assert.deepEqual([t.costTotal, t.payables], [10000, 0]);
+  }
+});
+test('cheque number never matches an invoice number', () => {
+  const t = run({ bills: [bill], cheques: [{ day: '2026-10-05', cheque_no: '100', amount: 10000, status: 'Pending' }], bank: [pay({ type: 'Cheque cleared', ref: '100' })] });
+  assert.equal(t.billsDue, 10000);
+});
+test('returned cheques, loans and old settlements', () => {
+  const c = { day: '2026-10-01', amount: 60000, status: 'Pending' };
+  assert.equal(run({ cheques: [{ ...c, status: 'Returned' }, c] }).costTotal, 60000);
+  const loan = run({ bank: [pay({ type: 'Loan repayment' })] }); balanced(loan); assert.equal(loan.costTotal, 0);
+  const t = run({ setup: { ...base.setup, opening: { receivables: 30000 } }, bank: [{ day: '2026-10-02', type: 'Card settlement', money_in: 30000 }] });
+  balanced(t); assert.equal(t.receivables, 0);
+});
+test('forecast counts a due cheque once', () => {
+  const [m] = books.forecast({ ...base, cheques: [{ day: '2026-10-20', amount: 60000, status: 'Pending' }] }, [{ day: '2026-10-01', line: 'Sales', amount: 0 }], '2026-10-25');
+  assert.equal(m.closing, 40000);
+});

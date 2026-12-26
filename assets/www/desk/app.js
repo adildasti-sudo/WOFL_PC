@@ -32,12 +32,13 @@ async function reload() {
 // payments are never typed twice: they are read from the bank ledger by invoice or cheque number
 const outs = () => bank.filter(b => +b.money_out && b.type !== 'Inter-account transfer');
 const paid = (ref, type) => ref ? sum(outs().filter(b => b.ref === ref && (!type || b.type === type)).map(b => b.money_out)) : 0;
-const owing = b => Math.round((b.amount - paid(b.invoice_no)) * 100) / 100;
+const settled = b => books.allocate(bank, bills, cheques, suppliers).paid.get(b) || 0;
+const owing = b => Math.round((b.amount - settled(b)) * 100) / 100;
 const dueDate = b => b.due || b.day;
 const billStatus = b => !+b.amount ? 'NO AMOUNT' : owing(b) < -0.005 ? 'OVERPAID' : owing(b) <= 0.005 ? 'Paid' : dueDate(b) < today() ? 'OVERDUE' : owing(b) < b.amount ? 'Part paid' : 'Unpaid';
 const chequeStatus = c => paid(c.cheque_no, 'Cheque cleared') ? 'Cleared' : c.status;
 const paymentsTo = name => outs().filter(b => {
-  const bill = b.ref && bills.find(x => x.invoice_no === b.ref);
+  const bill = books.allocate(bank, bills, cheques, suppliers).by.get(b)?.find(x => x.invoice_no);
   const chq = !bill && b.type === 'Cheque cleared' && b.ref && cheques.find(x => x.cheque_no === b.ref);
   // names match ignoring capitals, as the workbook does
   return String((bill ? bill.supplier : chq ? chq.payee : b.payee) || '').trim().toLowerCase() === name.trim().toLowerCase();
@@ -76,7 +77,7 @@ function form(body, save, remove) {
   const run = async job => {
     btn.disabled = true; msg.textContent = 'Saving…';
     try { await job(); await reload(); draw(); }
-    catch (e) { msg.textContent = e.code === '23505' ? 'That date and branch is already entered.' : e.message; btn.disabled = false; }
+    catch (e) { msg.textContent = e.code === '23505' ? 'Already entered: same date and branch, or same number.' : e.message; btn.disabled = false; }
   };
   f.onsubmit = e => { e.preventDefault(); run(save); };
   if (remove) bar.append(h('button', { type: 'button', onclick: () => draw() }, 'Cancel'),
@@ -133,10 +134,12 @@ const screens = {
     const list = h('div', {}, rows.map(x => h('label', { className: 'pick' }, x.box, `${nice(x.s.day)} · ${x.s.branch} · ${money(cash(x.s))}`)));
     const f = form([h('div', { className: 'grid' }, dl, al, ml, rl, nl), info, h('b', {}, 'Which cash sales are in this deposit?'), list], async () => {
       if (!(+amount.value > 0)) throw new Error('Enter the amount banked.');
+      if (Math.abs(+amount.value - sum(picked().map(x => cash(x.s)))) > 0.005 && !notes.value.trim()) throw new Error('Amount differs from ticked sales. Write the reason in Notes.');
       ok(await sb.rpc('cd_deposit', { p_day: day.value, p_account: account.value, p_amount: +amount.value, p_ref: ref.value.trim(), p_notes: notes.value || null, p_sales: picked().map(x => x.s.id) }));
     });
     f.oninput = calc; calc();
-    return [f];
+    const short = bank.filter(b => b.type === 'Cash deposit' && b.ref).map(b => ({ b, d: b.money_in - sum(sales.filter(s => s.deposit_ref === b.ref).map(cash)) })).filter(x => Math.abs(x.d) > 0.005);
+    return [f, ...(short.length ? [h('h3', {}, 'Deposits that do not match their sales'), table([['Date', x => nice(x.b.day)], ['Slip', x => x.b.ref], ['Banked', x => money(x.b.money_in), 1], ['Over / short', x => money(x.d), 1], ['Reason', x => x.b.notes]], short.reverse())] : [])];
   },
   Bank(row) {
     const [dl, day] = field('Date', 'date'), [al, account] = field('Account', '', setup.accounts.map(a => a.name));
@@ -188,11 +191,16 @@ const screens = {
     const [dl, day] = field('Cheque date', 'date'), [no, num] = field('Cheque no.'), [pl, payee] = field('Payee'), [al, amount] = field('Amount', 'number');
     const [bl, account] = field('Bank', '', setup.accounts.map(a => a.name)), [sl, site] = field('Site', '', ['', ...setup.sites]), [cl, category] = field('Category', '', ['', ...setup.categories]);
     const [tl, status] = field('Status', '', ['Pending', 'Returned', 'Cancelled']), [rl, revised] = field('New date (if postponed)', 'date'), [nl, notes] = field('Notes');
+    const [kl, kind] = field('Cheque for', '', ['', 'Rent', 'Security Deposit']), [fl, from] = field('Service from', 'date'), [ul, upto] = field('Service to', 'date'), [il, invs] = field('Invoices it pays (comma separated)');
+    if (row) setValues([[kind, row.lease_type], [from, row.expense_from], [upto, row.expense_to], [invs, row.bill_refs]]);
     if (row) setValues([[day, row.day], [num, row.cheque_no], [payee, row.payee], [amount, row.amount], [account, row.account], [site, row.site], [category, row.category], [status, row.status], [revised, row.revised], [notes, row.notes]]);
     else day.value = today();
-    const f = form(h('div', { className: 'grid' }, dl, no, pl, al, bl, sl, cl, tl, rl, nl), async () => {
+    const f = form(h('div', { className: 'grid' }, dl, no, pl, al, bl, sl, cl, tl, rl, kl, fl, ul, il, nl), async () => {
       if (!day.value || !payee.value.trim() || !(+amount.value > 0)) throw new Error('Enter date, payee and amount.');
-      await write('cd_cheques', { day: day.value, cheque_no: num.value.trim() || null, payee: payee.value.trim(), amount: +amount.value, account: account.value, site: site.value || null,
+      if (!from.value !== !upto.value || upto.value < from.value) throw new Error('Enter both service dates, in order.');
+      const missing = invs.value.split(',').map(x => x.trim()).filter(x => x && !bills.some(b => b.invoice_no.toLowerCase() === x.toLowerCase()));
+      if (missing.length) throw new Error('Unknown invoice: ' + missing.join(', '));
+      await write('cd_cheques', { lease_type: kind.value || null, expense_from: from.value || null, expense_to: upto.value || null, bill_refs: invs.value.trim() || null, day: day.value, cheque_no: num.value.trim() || null, payee: payee.value.trim(), amount: +amount.value, account: account.value, site: site.value || null,
         category: category.value || null, status: status.value, revised: revised.value || null, notes: notes.value || null }, row?.id);
     }, row && (async () => { ok(await sb.from('cd_cheques').delete().eq('id', row.id)); }));
     if (row && chequeStatus(row) === 'Pending') f.lastChild.append(row.cheque_no ? h('button', { type: 'button', onclick: () => { tab = 'Bank'; draw({ day: today(), account: row.account, type: 'Cheque cleared',
@@ -218,8 +226,10 @@ const screens = {
     // one line per sales day, branch and channel (cash is handled by Deposit)
     const lines = sales.flatMap(s => Object.entries(s.amounts).filter(([c, v]) => v && c.toUpperCase() !== 'CASH').map(([channel, booked]) =>
       ({ day: s.day, branch: s.branch, channel, booked, st: statements.find(x => x.day === s.day && x.branch === s.branch && x.channel === channel) })));
+    for (const st of statements) if (!lines.some(l => l.st === st)) lines.push({ day: st.day, branch: st.branch, channel: st.channel, booked: 0, st });
+    lines.sort((a, b) => a.day.localeCompare(b.day));
     const rate = c => +setup.channels.find(x => x.name === c)?.rate || 0;
-    const diff = st => +st.commission + +st.other - st.gross * rate(st.channel);
+    const diff = st => +st.commission - st.gross * rate(st.channel);
     const channels = setup.channels.map(c => c.name).filter(c => lines.some(l => l.channel === c));
     const summary = channels.map(c => {
       const l = lines.filter(x => x.channel === c && inMonth(x.day)), st = l.filter(x => x.st).map(x => x.st);
@@ -259,7 +269,7 @@ const screens = {
     account.value = checkAccount; date.value = today(); closing.inputMode = 'decimal';
     account.onchange = () => { checkAccount = account.value; draw(); };
     const mine = bank.filter(b => b.account === checkAccount), value = b => (+b.money_in || 0) - (+b.money_out || 0);
-    const start = +setup.accounts.find(a => a.name === checkAccount).opening + sum(mine.filter(b => b.stmt_date).map(value));
+    const start = +setup.accounts.find(a => a.name === checkAccount).opening + sum(mine.filter(b => b.stmt_date && b.stmt_date <= date.value).map(value));
     const rows = mine.filter(b => !b.stmt_date).map(b => ({ b, box: h('input', { type: 'checkbox' }) })), info = h('p', { className: 'big' }), list = h('div');
     const calc = () => {
       const cleared = start + sum(rows.filter(x => x.box.checked).map(x => value(x.b)));
@@ -270,6 +280,8 @@ const screens = {
     const f = form([h('div', { className: 'grid' }, al, dl, bl), info, h('b', {}, 'Tick what appears on the bank statement'), list], async () => {
       const ids = rows.filter(x => x.box.checked && x.b.day <= date.value).map(x => x.b.id);
       if (!ids.length) throw new Error('Tick at least one entry.');
+      const ticked = start + sum(rows.filter(x => ids.includes(x.b.id)).map(x => value(x.b)));
+      if (!closing.value || !(Math.abs(Number(closing.value.replace(/,/g, '')) - ticked) < 0.005)) throw new Error('Not saved: enter the closing balance and clear the difference first.');
       ok(await sb.from('cd_bank').update({ stmt_date: date.value }).in('id', ids));
     });
     date.onchange = () => { rows.forEach(x => { if (x.b.day > date.value) x.box.checked = false; }); show(); calc(); };
@@ -294,10 +306,10 @@ const screens = {
     if (report === 'Profit and loss') out.push(grid([flow('Sales', t => t.revenue), flow('Commission', t => t.commission),
       ...Object.keys(at.at(-1).costs).sort().map(c => flow(c, t => t.costs[c] || 0)), flow('Total costs', t => t.costTotal), flow('NET PROFIT', t => t.profit)], true));
     else if (report === 'Balance sheet') out.push(grid([level('Cash and bank', t => t.cash), level('Owed to you (incl. cash not banked)', t => t.receivables), level('Prepayments and deposits', t => t.prepayments),
-      level('Equipment and fit-out', t => t.assets), level('TOTAL ASSETS', t => t.totalAssets), level('Bills and accruals unpaid', t => t.payables), level('VAT / tax (minus = paid ahead)', t => t.vat),
+      level('Equipment and fit-out', t => t.assets), level('Loans, drawings and deposits paid', t => t.other), level('TOTAL ASSETS', t => t.totalAssets), level('Bills and accruals unpaid', t => t.payables), level('VAT / tax (minus = paid ahead)', t => t.vat),
       level('Owner capital and funding', t => t.capital), level('Profit to date', t => t.profit), level('TOTAL LIABILITIES AND EQUITY', t => t.totalFunds), level('Difference (should be 0)', t => Math.round((t.totalAssets - t.totalFunds) * 100) / 100 || 0)]));
     else if (report === 'Cash flow') out.push(grid([flow('Received from sales', t => t.receipts), flow('Paid to run the business', t => -(t.paid + t.tax)), flow('Equipment and fit-out', t => -t.capexPaid),
-      flow('Owner funding and other receipts', t => t.funding + t.transfers), flow('NET CASH CHANGE', t => t.receipts - t.paid - t.tax - t.capexPaid + t.funding + t.transfers), level('Closing cash', t => t.cash)], false));
+      flow('Loans, drawings and deposits paid', t => -t.other), flow('Owner funding and other receipts', t => t.funding + t.transfers), flow('NET CASH CHANGE', t => t.receipts - t.paid - t.tax - t.capexPaid + t.funding + t.transfers - t.other), level('Closing cash', t => t.cash)], false));
     else {
       const [ml, pick] = field('Month (blank = all)', 'month'); pick.value = month; pick.onchange = () => { month = pick.value; draw(); }; out[0].append(ml);
       const i = months.indexOf(month), now = i < 0 ? at.at(-1) : at[i], before = i > 0 ? at[i - 1] : zero;
@@ -331,7 +343,7 @@ const screens = {
       const share = +today().slice(8) / +monthEnd(now).slice(8);
       out.push(h('div', { className: 'grid' }, card('Cash and bank today', money(t.cash)), card('Profit to date (actual)', money(t.profit)),
         card('Sales this month', money(t.revenue - before.revenue)), card('Budget to today', money(plan(now, 'Sales') * share)),
-        card('Cheques due in 90 days', money(sum(soon.map(c => c.amount)))), card('Bills unpaid', money(t.payables)),
+        card('Cheques due in 90 days', money(sum(soon.map(c => c.amount)))), card('Bills unpaid', money(t.billsDue)),
         low ? card('Lowest forecast cash, ' + low.month, money(low.closing)) : []));
       const alerts = [
         ahead.find(r => r.closing < 0) && `Cash is forecast to go below zero in ${ahead.find(r => r.closing < 0).month}.`,

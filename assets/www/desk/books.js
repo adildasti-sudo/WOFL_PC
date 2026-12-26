@@ -1,9 +1,38 @@
 // Actuals accounting. books(data, date) = everything from the start up to that date; a month is the difference of two dates.
 (root => {
 const DAY = 864e5, n = v => +v || 0, low = v => String(v || '').trim().toLowerCase();
+// one rule for what each payment settles, shared by screens and accounts
+const refs = v => String(v || '').split(',').map(low).filter(Boolean);
+function allocate(bank, bills, cheques, suppliers) {
+  const paid = new Map(), by = new Map(), add = (item, amt, line) => { paid.set(item, n(paid.get(item)) + amt); (by.get(line) || by.set(line, []).get(line)).push(item); };
+  const open = b => Math.max(0, n(b.amount) - n(paid.get(b)));
+  const spread = (list, line, amt) => { for (const b of list) { const x = Math.min(amt, open(b)); if (x > 0) { add(b, x, line); amt -= x; } } return amt; };
+  const known = new Set((suppliers || []).map(s => low(s.name))), advance = new Map();
+  for (const line of [...bank].sort((a, b) => a.day.localeCompare(b.day))) {
+    const out = n(line.money_out), type = low(line.type);
+    if (!out || type === 'inter-account transfer') continue;
+    let list, cheque;
+    if (type === 'cheque cleared') {
+      // here the reference is always a cheque number, never an invoice number
+      cheque = line.ref && cheques.find(c => low(c.cheque_no) === low(line.ref));
+      if (!cheque) continue;
+      list = refs(cheque.bill_refs).map(r => bills.find(b => low(b.invoice_no) === r)).filter(Boolean);
+      if (!list.length) { add(cheque, out, line); continue; }
+    } else list = refs(line.ref).map(r => bills.find(b => low(b.invoice_no) === r)).filter(Boolean);
+    const who = low(list[0]?.supplier || line.payee);
+    let left = spread(list, line, out);
+    const own = bills.filter(b => low(b.supplier) === who).sort((a, b) => a.day.localeCompare(b.day));
+    if (!list.length && !(type === 'supplier payment' && known.has(who) && own.length)) continue;
+    if (!list.length) left = spread(own, line, left);
+    if (left > 0.005) { if (list.length) add(list.at(-1), left, line); else advance.set(line, left); by.has(line) || by.set(line, []); }
+    else by.has(line) || by.set(line, []);
+  }
+  return { paid, by, advance };
+}
+const balanceSheetOnly = b => /loan|drawing|dividend|security deposit/i.test(b.type + ' ' + (b.category || '')) && !/interest|charge|fee/i.test(b.type + ' ' + (b.category || ''));
 function books({ setup, sales, bank, bills, cheques, statements }, to) {
   const start = setup.opening?.start || '2026-10-01', prepaidOpening = n(setup.opening?.prepayments);
-  const t = { revenue: 0, commission: 0, costs: {}, sites: {}, receipts: 0, funding: 0, tax: 0, paid: 0, capexPaid: 0, assets: 0, prepaid: 0, payables: 0, preStart: 0, transfers: 0 };
+  const t = { revenue: 0, commission: 0, costs: {}, sites: {}, receipts: 0, funding: 0, tax: 0, paid: 0, capexPaid: 0, assets: 0, prepaid: 0, payables: 0, preStart: 0, transfers: 0, other: 0, billsDue: 0 };
   const site = s => t.sites[s || 'Shared'] ||= { revenue: 0, commission: 0, costs: 0 };
   const cost = (cat, where, amount) => {
     if (!amount) return;
@@ -18,19 +47,19 @@ function books({ setup, sales, bank, bills, cheques, statements }, to) {
     t.revenue += v; t.commission += fee; site(s.branch).revenue += v; site(s.branch).commission += fee;
   }
   const moves = bank.filter(b => b.day <= to);
-  const invoices = new Map(bills.map(b => [b.invoice_no, b])), chq = new Map(cheques.filter(c => c.cheque_no).map(c => [c.cheque_no, c]));
-  const linked = new Map();
+  const alloc = allocate(moves, bills, cheques, setup.suppliers), linked = alloc.paid;
   for (const b of moves) {
     const out = n(b.money_out), into = n(b.money_in), type = low(b.type);
     if (type === 'inter-account transfer') { t.transfers += into - out; continue; }
     if (into) {
       if (/settlement$|^cash deposit$/.test(type)) t.receipts += into;
       else if (type.startsWith('petty cash')) { cost(b.category === 'CASH' ? 'Petty Cash & Misc' : b.category, b.site, -into); t.paid -= into; }
+      else if (balanceSheetOnly(b) && !/loan/i.test(type + b.category)) t.other -= into;
       else t.funding += into;
       continue;
     }
-    const target = (b.ref && invoices.get(b.ref)) || (b.ref && type === 'cheque cleared' && chq.get(b.ref));
-    if (target) { linked.set(target, n(linked.get(target)) + out); continue; }
+    if (alloc.by.has(b)) { const a = n(alloc.advance.get(b)); t.paid += a; t.prepaid += a; continue; }
+    if (balanceSheetOnly(b)) { t.other += out; continue; }
     if (low(b.category) === 'vat & taxes') { t.tax += out; continue; }
     const cat = type === 'cheque cleared' ? 'Rent & Lease' : b.category === 'CASH' ? 'Petty Cash & Misc' : b.category;
     if (/^capex/i.test(cat)) t.capexPaid += out; else t.paid += out;
@@ -43,12 +72,15 @@ function books({ setup, sales, bank, bills, cheques, statements }, to) {
   const supplierCategory = Object.fromEntries((setup.suppliers || []).map(s => [s.name, s.category]));
   for (const b of bills) {
     const r = b.day <= to ? n(b.amount) : 0;
-    cost(supplierCategory[b.supplier], b.branch, r); settle(b, r);
+    // bills dated before the start are opening payables, not this period's cost
+    if (b.day < start) t.preStart += r; else cost(supplierCategory[b.supplier], b.branch, r);
+    t.billsDue += Math.max(0, r - n(linked.get(b))); settle(b, r);
   }
   for (const c of cheques) {
     const amount = n(c.amount), deposit = c.lease_type === 'Security Deposit' || (!c.lease_type && /deposit/i.test(c.notes || ''));
     let r = 0;
-    if (!deposit && c.status !== 'Cancelled') {
+    // a cheque that pays bills adds no cost of its own; a returned one is replaced by another
+    if (!deposit && !refs(c.bill_refs).length && c.status !== 'Cancelled' && c.status !== 'Returned') {
       if (c.expense_from && c.expense_to >= c.expense_from) {
         // spread evenly by day over the service period; the part before the start belongs to opening balances
         const from = Date.parse(c.expense_from), days = (Date.parse(c.expense_to) - from) / DAY + 1;
@@ -56,7 +88,8 @@ function books({ setup, sales, bank, bills, cheques, statements }, to) {
         r = upto(Date.parse(to));
         const before = Math.min(r, upto(Date.parse(start) - DAY));
         t.preStart += before; cost(c.category || 'Rent & Lease', c.site, r - before);
-      } else { r = (c.revised || c.day) <= to ? amount : 0; cost(c.category || 'Rent & Lease', c.site, r); }
+      } else if ((c.revised || c.day) < start) { r = amount; t.preStart += r; }
+      else { r = (c.revised || c.day) <= to ? amount : 0; cost(c.category || 'Rent & Lease', c.site, r); }
     }
     settle(c, r);
   }
@@ -64,11 +97,12 @@ function books({ setup, sales, bank, bills, cheques, statements }, to) {
   t.costTotal = Object.values(t.costs).reduce((a, v) => a + v, 0);
   t.profit = t.revenue - t.commission - t.costTotal;
   t.cash = openingCash + moves.reduce((a, b) => a + n(b.money_in) - n(b.money_out), 0);
-  t.receivables = t.revenue - t.commission - t.receipts + (t.expoFees || 0);
+  const openingDue = n(setup.opening?.receivables);
+  t.receivables = openingDue + t.revenue - t.commission - t.receipts + (t.expoFees || 0);
   t.prepayments = prepaidOpening + t.prepaid;
   t.vat = -t.tax;
-  t.capital = openingCash + prepaidOpening - t.preStart + t.funding + t.transfers;
-  t.totalAssets = t.cash + t.receivables + t.prepayments + t.assets;
+  t.capital = openingCash + openingDue + prepaidOpening - t.preStart + t.funding + t.transfers;
+  t.totalAssets = t.cash + t.receivables + t.prepayments + t.assets + t.other;
   t.totalFunds = t.payables + t.vat + t.capital + t.profit;
   return t;
 }
@@ -86,7 +120,9 @@ books.forecast = (data, budget, today) => {
     const sold = left('Sales', t.revenue - before.revenue), fees = plan.Sales ? sold * n(plan.Commission) / plan.Sales : 0;
     const sales = sold - fees + (current ? Math.max(0, t.receivables) : 0);
     const due = pending.filter(c => { const d = (c.revised || c.day).slice(0, 7); return d === m || (current && d < m); });
-    const cheques = due.reduce((a, c) => a + n(c.amount), 0), bills = current ? t.payables : 0;
+    const cheques = due.reduce((a, c) => a + n(c.amount), 0);
+    // unpaid bills not already covered by a pending cheque
+    const covered = pending.filter(c => refs(c.bill_refs).length).reduce((a, c) => a + n(c.amount), 0), bills = current ? Math.max(0, t.billsDue - covered) : 0;
     let other = 0;
     for (const line of Object.keys(plan)) {
       if (['Sales', 'Commission', 'Rent & Lease', 'Capex', 'Owner funding', 'Loans (net in)'].includes(line)) continue;
@@ -99,6 +135,7 @@ books.forecast = (data, budget, today) => {
     return { month: m, opening, sales, funding, cheques, bills, other: other + capex, closing: cash };
   });
 };
+books.allocate = allocate;
 root.books = books;
 if (typeof module !== 'undefined') module.exports = books;
 })(typeof window === 'undefined' ? {} : window);
