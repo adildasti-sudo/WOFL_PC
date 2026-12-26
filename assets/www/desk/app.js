@@ -170,8 +170,59 @@ function pettyPurchases(vendor) {
   return box;
 }
 
+let poEdit = null;
+const poStatus = p => p.cancelled ? 'Cancelled' : bills.some(b => b.po_no === p.po_no) ? 'Billed' : 'Open';
+function purchase(v) {
+  const p = poEdit?.supplier === v.name ? poEdit : null, co = setup.company || {};
+  const [dl, day] = field('PO date', 'date'), [nl, no] = field('PO no.'), [el, due] = field('Delivery date', 'date'), [tl, to] = field('Deliver to (branch)', '', ['', ...setup.sites]);
+  const [ql, quote] = field('Quotation ref.'), [ml, terms] = field('Payment terms'), [vl, vat] = field('VAT %', '', ['5', '0']), [xl, notes] = field('Notes / conditions');
+  const [c1, cName] = field('Your company name'), [c2, cTrn] = field('Your TRN'), [c3, cAddr] = field('Your address and phone');
+  setValues([[cName, co.name], [cTrn, co.trn], [cAddr, co.address], [day, p?.day || today()], [no, p?.po_no || 'PO-' + String(Math.max(0, ...pos.map(x => +x.po_no.replace(/\D/g, ''))) + 1).padStart(4, '0')],
+    [due, p?.delivery_date], [to, p?.branch], [quote, p?.quote_ref], [terms, p ? p.terms : v.terms_days ? v.terms_days + ' days from invoice' : 'Cash'], [vat, p ? String(+p.vat_rate) : v.not_vat ? '0' : '5'], [notes, p?.notes]]);
+  const lines = [], box = h('div', {}), total = h('p', { className: 'big' });
+  const clean = () => lines.map(l => ({ item: l[0].value.trim(), qty: +l[1].value, unit: l[2].value.trim(), price: +l[3].value })).filter(l => l.item);
+  const sums = () => { const net = Math.round(sum(clean().map(l => l.qty * l.price)) * 100) / 100, tax = Math.round(net * vat.value) / 100; return { net, tax, gross: Math.round((net + tax) * 100) / 100 }; };
+  const show = () => { const t = sums(); total.textContent = `Subtotal ${money(t.net)} · VAT ${money(t.tax)} · Total ${money(t.gross)}`; };
+  const add = (l = {}) => {
+    const f = [field('Item / description'), field('Quantity', 'number'), field('Unit'), field('Unit price', 'number')];
+    f.forEach(([, i], n) => { i.value = [l.item, l.qty, l.unit, l.price][n] ?? ''; i.oninput = show; });
+    lines.push(f.map(x => x[1])); box.append(h('div', { className: 'grid' }, f.map(x => x[0])));
+  };
+  (p?.lines?.length ? p.lines : [{}]).forEach(add); vat.onchange = show; show();
+  const body = h('div', {}, h('div', { className: 'grid' }, dl, nl, el, tl, ql, ml, vl, xl), h('h3', {}, 'Items'), box,
+    h('button', { type: 'button', onclick: () => add() }, '+ Add item'), total,
+    h('details', {}, h('summary', {}, 'Company details on the printed order'), h('div', { className: 'grid' }, c1, c2, c3)));
+  const f = form(body, async () => {
+    const items = clean();
+    if (!day.value || !no.value.trim() || !items.length || items.some(l => !(l.qty > 0) || !(l.price > 0))) throw new Error('Enter date, PO no., and a quantity and price for every item.');
+    ok(await sb.from('cd_setup').upsert({ key: 'company', value: { name: cName.value.trim(), trn: cTrn.value.trim(), address: cAddr.value.trim() } }));
+    await write('cd_pos', { day: day.value, po_no: no.value.trim(), supplier: v.name, lines: items, vat_rate: +vat.value, amount: sums().gross, delivery_date: due.value || null, branch: to.value || null, quote_ref: quote.value || null, terms: terms.value || null, notes: notes.value || null }, p?.id);
+    poEdit = null;
+  });
+  if (p) f.lastChild.append(h('button', { type: 'button', onclick: () => printPo(p, v) }, 'View / print'),
+    h('button', { type: 'button', onclick: async e => { if (e.target.textContent !== 'Tap again to cancel') { e.target.textContent = 'Tap again to cancel'; return; }
+      await write('cd_pos', { cancelled: true }, p.id); poEdit = null; await reload(); draw(); } }, 'Cancel order'));
+  const own = pos.filter(x => x.supplier === v.name);
+  return [f, h('h3', {}, 'Purchase orders (tap to open)'), table([['PO', x => x.po_no], ['Date', x => nice(x.day)], ['Total', x => money(x.amount), 1], ['Status', poStatus]], own,
+    x => { if (poStatus(x) === 'Open') { poEdit = x; draw(); } else printPo(x, v); })];
+}
+// a clean black-on-white page; the browser's print dialog saves it as PDF
+function printPo(p, v) {
+  const co = setup.company || {}, lines = p.lines || [], net = sum(lines.map(l => l.qty * l.price));
+  const line = (label, value) => value ? h('div', {}, `${label}: ${value}`) : '';
+  main.replaceChildren(h('div', { className: 'bar noprint' }, h('button', { onclick: () => draw() }, 'Back'), h('button', { className: 'main', onclick: () => print() }, 'Print / save PDF')),
+    h('div', { className: 'po' }, h('style', { textContent: '.po{background:#fff;color:#000;padding:24px;max-width:800px;margin:12px auto}.po table{margin:16px 0}.po th,.po td{position:static;background:#fff;color:#000;border-bottom:1px solid #999;white-space:normal}' }),
+      h('h2', {}, co.name || ''), line('Address', co.address), line('TRN', co.trn), h('h3', {}, `Purchase Order ${p.po_no}${p.cancelled ? ' (CANCELLED)' : ''}`), line('Date', nice(p.day)), line('Quotation ref.', p.quote_ref),
+      h('p', {}, h('b', {}, 'Vendor: ' + v.name), line('Address', v.address), line('TRN', v.trn), line('Contact', [v.contact_name, v.phone].filter(Boolean).join(', '))),
+      line('Deliver to', p.branch), line('Delivery date', p.delivery_date && nice(p.delivery_date)), line('Payment terms', p.terms),
+      h('table', {}, [['#', 'Item', 'Qty', 'Unit', 'Unit price', 'Amount'], ...lines.map((l, n) => [n + 1, l.item, l.qty, l.unit, money(l.price), money(l.qty * l.price)])].map((r, n) => h('tr', {}, r.map((c, k) => h(n ? 'td' : 'th', { className: k > 3 ? 'n' : '' }, String(c)))))),
+      h('p', { style: 'text-align:right' }, line('Subtotal (AED)', money(net)), line(`VAT ${+p.vat_rate}% (AED)`, money(p.amount - net)), h('b', {}, `Total (AED): ${money(p.amount)}`)),
+      line('Notes', p.notes), h('p', { style: 'margin-top:48px' }, 'Prepared by: ______________     Approved by: ______________     Vendor acceptance: ______________')));
+  scrollTo(0, 0);
+}
 // the four actions at the top of Vendors
 function actions() {
+  if (mode !== 'Create Purchase') poEdit = null;
   const bar = h('div', { className: 'bar card' }, ['Create Purchase', 'Record Bill', 'Record Credit Note', 'Record Payments'].map(n =>
     h('button', { type: 'button', className: n === mode ? 'on' : '', onclick: () => { mode = mode === n ? '' : n; billType = ''; draw(); } }, n)));
   if (!mode) return [bar];
@@ -187,18 +238,10 @@ function actions() {
   if (!v) return [...head, h('p', {}, 'Choose a vendor. A vendor marked "Not saved here" must be saved first.')];
   const [dl, day] = field('Date', 'date'), [al, amount] = field('Amount', 'number'), [nl, notes] = field('Description');
   day.value = today();
-  if (mode === 'Create Purchase') {
-    const [pl, no] = field('PO no.'), [bl, branch] = field('Branch', '', ['', ...setup.sites]);
-    no.value = 'PO-' + String(Math.max(0, ...pos.map(p => +p.po_no.replace(/\D/g, ''))) + 1).padStart(4, '0');
-    return [...head, form(h('div', { className: 'grid' }, dl, pl, al, bl, nl), async () => {
-      if (!day.value || !no.value.trim() || !(+amount.value > 0)) throw new Error('Enter date, PO no. and amount.');
-      await write('cd_pos', { day: day.value, po_no: no.value.trim(), supplier: v.name, amount: +amount.value, branch: branch.value || null, notes: notes.value || null });
-      mode = '';
-    })];
-  }
+  if (mode === 'Create Purchase') return [...head, ...purchase(v)];
   if (mode === 'Record Bill') {
     if (billType === 'Without Purchase Order') return [...head, ...vendorBills(v, null).slice(0, 2)];
-    const open = pos.filter(p => p.supplier === v.name && !bills.some(b => b.po_no === p.po_no));
+    const open = pos.filter(p => p.supplier === v.name && !p.cancelled && !bills.some(b => b.po_no === p.po_no));
     return [...head, h('h3', {}, open.length ? 'Tap the purchase order being billed' : 'No open purchase orders'),
       table([['PO', p => p.po_no], ['Date', p => nice(p.day)], ['Amount', p => money(p.amount), 1], ['Description', p => p.notes]], open,
         p => main.querySelector('#pobill').replaceChildren(...vendorBills(v, null, p).slice(0, 2))), h('div', { id: 'pobill' })];
