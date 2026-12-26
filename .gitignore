@@ -4,3 +4,4 @@ keystore-password.txt
 *.idsig
 classes.dex
 obj/
+cashdesk-bundle.json

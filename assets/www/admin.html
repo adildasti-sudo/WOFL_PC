@@ -312,6 +312,8 @@
   @media (max-width: 760px) {
     .adm-request .adm-table tbody td:first-child { display: block; text-align: left; }
   }
+  #cashDeskFrame { grid-column: 1 / -1; width: 100%; height: max(420px, calc(100vh - 210px)); border: 1px solid var(--border); border-radius: 14px; background: #fff; }
+  .adm-content:has(#admView-cashdesk:not([hidden])) :is(.adm-top, .adm-main) { max-width: none; }
 </style>
 <link rel="stylesheet" href="./admin.css">
 </head>
@@ -335,6 +337,7 @@
       <button type="button" data-adm-view="people">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="9" cy="8" r="3"/><path d="M3.5 19c0-3 2.5-5 5.5-5s5.5 2 5.5 5"/><circle cx="17" cy="8.5" r="2.3"/><path d="M15.5 13.3c2.4.2 4 1.9 4.2 4.4"/></svg><span>People</span>
       </button>
+      <button type="button" data-adm-view="cashdesk"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="6" width="18" height="13" rx="2"/><circle cx="12" cy="12.5" r="2.5"/></svg><span>Cash Desk</span></button>
       <button type="button" data-adm-view="settings">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="m19.4 15 .1.1 1.2 1-1.2 2-1.5-.5a7.5 7.5 0 0 1-1.7 1l-.3 1.6h-2.4l-.3-1.6a7.5 7.5 0 0 1-1.7-1l-1.5.5-1.2-2 1.2-1a7.7 7.7 0 0 1 0-2l-1.2-1 1.2-2 1.5.5a7.5 7.5 0 0 1 1.7-1l.3-1.6h2.4l.3 1.6a7.5 7.5 0 0 1 1.7 1l1.5-.5 1.2 2-1.2 1a7.7 7.7 0 0 1 0 2Z" transform="translate(-1 -1)"/></svg><span>Settings</span>
       </button>
@@ -429,6 +432,10 @@
         <p class="adm-view-title">Catalogue, prices, units, requests and item rules.</p>
       </section>
 
+      <section class="adm-view" id="admView-cashdesk" aria-labelledby="admPageTitle" hidden>
+        <iframe id="cashDeskFrame" title="WOFL Cash Desk"></iframe>
+      </section>
+
       <section class="adm-view" id="admView-settings" aria-labelledby="admPageTitle" hidden>
         <p class="adm-view-title">Keep your data backed up and manage receipt storage.</p>
         <div class="adm-card">
@@ -470,6 +477,7 @@
   <div id="admMoreMenu" class="adm-more" hidden>
     <button type="button" data-adm-view="payslips"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6"/></svg><span>Payslips</span></button>
       <button type="button" data-adm-view="people"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="9" cy="8" r="3"/><path d="M3.5 19c0-3 2.5-5 5.5-5s5.5 2 5.5 5"/><circle cx="17" cy="8.5" r="2.3"/><path d="M15.5 13.3c2.4.2 4 1.9 4.2 4.4"/></svg><span>People</span></button>
+    <button type="button" data-adm-view="cashdesk"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="6" width="18" height="13" rx="2"/><circle cx="12" cy="12.5" r="2.5"/></svg><span>Cash Desk</span></button>
     <button type="button" data-adm-view="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="m19.4 15 .1.1 1.2 1-1.2 2-1.5-.5a7.5 7.5 0 0 1-1.7 1l-.3 1.6h-2.4l-.3-1.6a7.5 7.5 0 0 1-1.7-1l-1.5.5-1.2-2 1.2-1a7.7 7.7 0 0 1 0-2l-1.2-1 1.2-2 1.5.5a7.5 7.5 0 0 1 1.7-1l.3-1.6h2.4l.3 1.6a7.5 7.5 0 0 1 1.7 1l1.5-.5 1.2 2-1.2 1a7.7 7.7 0 0 1 0 2Z" transform="translate(-1 -1)"/></svg><span>Settings</span></button>
   </div>
 </nav>
@@ -500,6 +508,7 @@
 <script src="./publish.js"></script>
 <script src="./admin-report-center.js"></script>
 <script src="./admin-reports.js?v=13"></script>
+<script src="./admin-cashdesk.js"></script>
 <script>
   try {
     const appearance = localStorage.getItem('wofl-appearance');
