@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>WOFL Cash Desk</title>
+<style>
+:root{--bg:#FFF6F0;--card:#FFF;--ink:#291C22;--soft:#69545C;--line:#e8dcd8;--brand:#C9293B}
+:root[data-theme=dark]{color-scheme:dark;--bg:#171319;--card:#241D28;--ink:#FFF7F2;--soft:#C9BACB;--line:#3b3240;--brand:#D33B4B}
+*{box-sizing:border-box}body{margin:0 auto;max-width:960px;padding:0 10px 30px;background:var(--bg);color:var(--ink);font:15px Inter,system-ui,sans-serif}
+nav{position:sticky;top:0;z-index:5;display:flex;gap:6px;overflow-x:auto;padding:10px 0;background:var(--bg)}
+button,input,select{font:inherit;min-height:42px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink);padding:0 12px}
+button{cursor:pointer;white-space:nowrap}.on,.main{background:var(--brand);color:#fff;font-weight:700}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;margin-bottom:12px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}label{display:grid;gap:4px;align-content:end;font-size:12px;color:var(--soft)}label input,label select{width:100%;font-size:16px}
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:12px}.big{font-size:22px;font-weight:700}
+.scroll{overflow:auto;max-height:60vh;padding:0}table{width:100%;border-collapse:separate;border-spacing:0;font-variant-numeric:tabular-nums}
+th,td{padding:8px 10px;border-bottom:1px solid var(--line);white-space:nowrap;text-align:left}th{position:sticky;top:0;background:var(--card);font-size:12px}
+td.n,th.n{text-align:right}tr[tabindex]{cursor:pointer}td.first,th.first{position:sticky;left:0;background:var(--card)}th.first{z-index:2}
+.pick{display:flex;gap:8px;align-items:center;padding:6px 0;color:var(--ink);font-size:14px}.pick input{width:20px;min-height:20px}.msg{color:var(--brand)}a{color:var(--soft)}
+</style>
+<script>try{document.documentElement.dataset.theme=localStorage.getItem("wofl-appearance")||(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light")}catch(e){}</script></head>
+<body><main id="main"><p>Loading…</p></main>
+<script src="../lib/supabase.min.js"></script><script src="../cashdesk/config.js"></script><script src="app.js"></script>
+</body></html>
