@@ -9,6 +9,7 @@ const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).
 const nice = d => new Date(d + 'T00:00').toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit' });
 const sum = a => a.reduce((t, x) => t + (+x || 0), 0);
 let owed, plan, dayPick = '', setup, sales, bank, suppliers, bills, cheques, statements, month = '', channelPick = '', checkAccount = '', report = 'Profit and loss', budget, planMonth = '', planView = 'Summary', tab = 'Home';
+let drill = ''; // the Home figure that is opened
 let moved = null; // last drag on the Monthly tab, kept for Undo
 
 // Petty Cash project: reuses the admin sign-in made on the Admin page
@@ -558,12 +559,53 @@ function vendorBills(vendor, row, po) {
 const screens = {
   Home() {
     const month = today().slice(0, 7), m = sales.filter(s => s.day.startsWith(month));
-    const card = (t, v) => h('div', { className: 'card' }, h('div', {}, t), h('div', { className: 'big' }, money(v)));
-    return [companyDetails(), ...branchDetails(), h('h3', {}, 'Summary'), h('div', { className: 'grid' }, setup.accounts.map(a => card(a.name + ' balance', balance(a))),
-      card('Sales this month', sum(m.map(gross))), card('Net after commission', sum(m.map(net))), card('Cash not yet deposited', sum(waiting().map(cash))),
-      bills ? [card('Bills unpaid', sum(bills.map(b => Math.max(0, owing(b))))), card('Bills overdue', sum(bills.filter(b => billStatus(b) === 'OVERDUE').map(owing))),
-        card('Cheques due in 30 days', sum(cheques.filter(c => chequeStatus(c) === 'Pending' && (c.revised || c.day) <= later(30)).map(c => c.amount)))] : []),
-    ...(tracking() ? [table([['Branch', b => b], ['Gross', b => money(sum(m.filter(s => s.branch === b).map(gross))), 1], ['Net', b => money(sum(m.filter(s => s.branch === b).map(net))), 1]], setup.branches.filter(b => !inactive().includes(b) || m.some(s => s.branch === b)))] : [])];
+    const show = key => { drill = drill === key ? '' : key; draw(); main.querySelector('#drill')?.scrollIntoView({ block: 'nearest' }); };
+    const card = (key, t, v) => h('button', { type: 'button', className: 'card' + (drill === key ? ' on' : ''), ariaExpanded: String(drill === key), onclick: () => show(key) }, h('div', {}, t), h('div', { className: 'big' }, money(v)));
+    const go = name => row => { tab = name; draw(row); };
+    const openBill = b => { tab = 'Vendors'; openVendor = b.supplier; mode = ''; draw(b); };
+    const dueCheques = cheques ? cheques.filter(c => chequeStatus(c) === 'Pending' && (c.revised || c.day) <= later(30)) : [];
+    const latest = list => [...list].sort((a, b) => b.day.localeCompare(a.day));
+    const salesList = list => table([['Date', r => nice(r.day)], ['Branch', r => r.branch], ['Gross', r => money(gross(r)), 1], ['Commission', r => money(gross(r) - net(r)), 1], ['Net', r => money(net(r)), 1]], latest(list), go('Sales'));
+    const billList = list => table([['Vendor', b => b.supplier], ['Invoice', b => b.invoice_no], ['Due', b => nice(dueDate(b))], ['Amount', b => money(b.amount), 1], ['Owing', b => money(owing(b)), 1], ['Status', billStatus]],
+      [...list].sort((a, b) => dueDate(a).localeCompare(dueDate(b))), openBill);
+    // the entries behind the opened figure
+    const detail = () => {
+      if (!drill) return [];
+      const [kind, name] = [drill.split(':')[0], drill.slice(drill.indexOf(':') + 1)];
+      let title, note = '', body, count;
+      if (kind === 'account') {
+        const a = setup.accounts.find(x => x.name === name); if (!a) return [];
+        let run = +a.opening;
+        const after = new Map(), list = bank.filter(b => b.account === name).sort((x, y) => x.day.localeCompare(y.day));
+        for (const b of list) after.set(b, run += (+b.money_in || 0) - (+b.money_out || 0));
+        title = name + ' entries'; count = list.length; note = `Opening balance ${money(a.opening)}`;
+        body = table([['Date', r => nice(r.day)], ['Type', r => r.type], ['Payee / notes', r => r.payee || r.notes], ['In', r => r.money_in ? money(r.money_in) : '', 1], ['Out', r => r.money_out ? money(r.money_out) : '', 1], ['Balance', r => money(after.get(r)), 1]], [...list].reverse(), go('Bank'));
+      } else if (kind === 'sales' || kind === 'net' || kind === 'branch') {
+        const list = kind === 'branch' ? m.filter(s => s.branch === name) : m;
+        title = (kind === 'branch' ? name + ' sales' : 'Sales') + ' this month'; count = list.length; body = salesList(list);
+        note = `Gross ${money(sum(list.map(gross)))} · Commission ${money(sum(list.map(s => gross(s) - net(s))))} · Net ${money(sum(list.map(net)))}`;
+      } else if (kind === 'cash') {
+        const list = waiting(); title = 'Cash not yet deposited'; count = list.length;
+        body = table([['Date', r => nice(r.day)], ['Branch', r => r.branch], ['Cash', r => money(cash(r)), 1]], latest(list), go('Sales'));
+      } else if ((kind === 'unpaid' || kind === 'overdue') && bills) {
+        const list = bills.filter(b => kind === 'unpaid' ? owing(b) > 0 : billStatus(b) === 'OVERDUE');
+        title = kind === 'unpaid' ? 'Unpaid bills' : 'Overdue bills'; count = list.length; body = billList(list);
+      } else if (kind === 'cheques' && cheques) {
+        title = 'Cheques due in 30 days'; count = dueCheques.length;
+        body = table([['Payee', c => c.payee], ['No.', c => c.cheque_no], ['Due', c => nice(c.revised || c.day)], ['Amount', c => money(c.amount), 1]], [...dueCheques].sort((a, b) => (a.revised || a.day).localeCompare(b.revised || b.day)), go('Cheques'));
+      } else return [];
+      return [h('section', { id: 'drill' }, h('div', { className: 'bar' }, h('h3', {}, title), h('button', { type: 'button', onclick: () => show(drill) }, 'Close')),
+        note ? h('p', {}, note) : '', count ? [h('p', {}, `${count} ${count === 1 ? 'entry' : 'entries'}. Tap one to open it.`), body] : h('p', {}, 'No entries.'))];
+    };
+    const branchTable = () => {
+      const list = setup.branches.filter(b => !inactive().includes(b) || m.some(s => s.branch === b));
+      return table([['Branch', b => b], ['Gross', b => money(sum(m.filter(s => s.branch === b).map(gross))), 1], ['Net', b => money(sum(m.filter(s => s.branch === b).map(net))), 1]], list, b => show('branch:' + b));
+    };
+    return [companyDetails(), ...branchDetails(), h('h3', {}, 'Summary'), h('p', {}, 'Tap a figure to see what makes it up.'), h('div', { className: 'grid' }, setup.accounts.map(a => card('account:' + a.name, a.name + ' balance', balance(a))),
+      card('sales', 'Sales this month', sum(m.map(gross))), card('net', 'Net after commission', sum(m.map(net))), card('cash', 'Cash not yet deposited', sum(waiting().map(cash))),
+      bills ? [card('unpaid', 'Bills unpaid', sum(bills.map(b => Math.max(0, owing(b))))), card('overdue', 'Bills overdue', sum(bills.filter(b => billStatus(b) === 'OVERDUE').map(owing))),
+        card('cheques', 'Cheques due in 30 days', sum(dueCheques.map(c => c.amount)))] : []),
+    ...(tracking() ? [branchTable()] : []), ...detail()];
   },
   Monthly(row) {
     const [ml, pick] = monthField('Select month', [...new Set(budget.map(b => b.day.slice(0, 7)))].sort());
