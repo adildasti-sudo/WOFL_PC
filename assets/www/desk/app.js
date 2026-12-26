@@ -502,11 +502,23 @@ function statement(s) {
     table([['Date', r => nice(r.day)], ['Type', r => r.what], ['Ref', r => r.ref], ['Invoice', r => r.debit ? money(r.debit) : '', 1], ['Paid', r => r.credit ? money(r.credit) : '', 1], ['Balance', r => money(r.balance), 1]], rows)];
 }
 
+// side panel: remembered on this device; on a phone it starts closed and closes after a choice
+const phone = () => window.matchMedia?.('(max-width:700px)').matches;
+let side;
+try { side = localStorage.getItem('wofl-cashdesk-side'); } catch (_) {}
+document.body.classList.toggle('side', !phone() && side !== 'hidden');
+const menu = h('button', { id: 'menu', type: 'button', textContent: '☰ Menu', onclick: () => {
+  const open = document.body.classList.toggle('side');
+  menu.setAttribute('aria-expanded', open);
+  if (!phone()) try { localStorage.setItem('wofl-cashdesk-side', open ? 'shown' : 'hidden'); } catch (_) {}
+} });
+menu.setAttribute('aria-expanded', document.body.classList.contains('side'));
+
 function draw(row) {
   if (row instanceof Event) row = undefined;
   const nav = h('nav', {}, h('button', { onclick: () => { location.href = '../admin.html'; } }, 'Admin'),
-    Object.keys(screens).filter(n => (bills || !['Bills', 'Cheques', 'Suppliers'].includes(n)) && (statements || n !== 'Aggregators') && (bills || n !== 'Accounts') && ((bills && budget && plan) || n !== 'Monthly') && ((bills && budget) || n !== 'Plan')).map(n => h('button', { className: n === tab ? 'on' : '', onclick: () => { tab = n; draw(); } }, n)));
-  main.replaceChildren(nav, ...screens[tab](row), h('p', {}, h('a', { href: '../cashdesk/index.html' }, 'Open the old workbook view')));
+    Object.keys(screens).filter(n => (bills || !['Bills', 'Cheques', 'Suppliers'].includes(n)) && (statements || n !== 'Aggregators') && (bills || n !== 'Accounts') && ((bills && budget && plan) || n !== 'Monthly') && ((bills && budget) || n !== 'Plan')).map(n => h('button', { className: n === tab ? 'on' : '', onclick: () => { tab = n; if (phone()) document.body.classList.remove('side'); draw(); } }, n)));
+  main.replaceChildren(menu, nav, ...screens[tab](row), h('p', {}, h('a', { href: '../cashdesk/index.html' }, 'Open the old workbook view')));
   if (row) scrollTo(0, 0);
 }
 
