@@ -66,8 +66,8 @@ const field = (label, type = 'text', options) => {
 const table = (cols, rows, pick) => h('div', { className: 'card scroll' }, h('table', {},
   h('thead', {}, h('tr', {}, cols.map((c, n) => h('th', { className: (c[2] ? 'n' : '') + (n ? '' : ' first') }, c[0])))),
   h('tbody', {}, rows.map(r => {
-    const tr = h('tr', {}, cols.map((c, n) => h('td', { className: (c[2] ? 'n' : '') + (n ? '' : ' first') }, String(c[1](r) ?? ''))));
-    if (pick) { tr.tabIndex = 0; tr.onclick = () => pick(r); tr.onkeydown = e => { if (e.key === 'Enter') pick(r); }; }
+    const tr = h('tr', {}, cols.map((c, n) => h('td', { className: (c[2] ? 'n' : '') + (n ? '' : ' first') }, [c[1](r) ?? ''].flat())));
+    if (pick) { tr.tabIndex = 0; tr.onclick = () => pick(r); tr.onkeydown = e => { if (e.key === 'Enter' && e.target === tr) pick(r); }; }
     return tr;
   }))));
 
@@ -111,7 +111,10 @@ const screens = {
     const glance = [['Opening balance', 'opening'], ['Sales receipts', 'receipts'], ['Other inflows', 'other'], ['Total inflows', 'inflows'], ['Payments and bills', 'pay'], ['Cheques', 'chq'], ['Commission', 'fee'], ['Total outflows', 'outflows'], ['Closing balance', 'closing']];
     const low = r.days.reduce((a, x) => x.live < a.live ? x : a);
     const show = v => v ? money(v) : '';
-    const remarks = x => [...x.planned.filter(p => p.status === 'Scheduled').map(p => p.payee || p.category), ...x.cheques.map(c => c.payee)].join(', ').slice(0, 60);
+    const chip = (text, go) => h('button', { type: 'button', className: 'chip', onclick: e => { e.stopPropagation(); go(); } }, text);
+    const remarks = x => [...x.planned.filter(p => p.status === 'Scheduled').map(p => chip(`${p.payee} ${money(p.amount)}`, () => draw(p))),
+      ...x.cheques.map(c => chip(`Cheque ${c.payee} ${money(c.amount)}`, () => { tab = 'Cheques'; draw(c); }))];
+    const fresh = on => ({ day: on, kind: 'out', status: 'Scheduled' });
     // entry for the chosen day
     const [dl, date] = field('Date', 'date'), [kl, kind] = field('Type', '', ['out', 'in']), [pl, payee] = field('Payee / description'), [al, amount] = field('Amount', 'number');
     const [cl, category] = field('Category', '', ['', ...setup.categories]), [sl, site] = field('Site', '', ['', ...setup.sites]), [tl, status] = field('Status', '', ['Scheduled', 'Postponed', 'Cancelled']), [rl, ref] = field('Invoice / ref'), [nl, notes] = field('Notes');
@@ -205,14 +208,18 @@ const screens = {
       if (!who.value.trim() || !(+much.value > 0)) throw new Error('Enter who and how much.');
       await write('cd_owed', { payee: who.value.trim(), amount: +much.value, notes: why.value || null }, typed?.id);
     }, typed && (async () => { ok(await sb.from('cd_owed').delete().eq('id', typed.id)); }));
-    return [h('div', { className: 'card grid' }, ml),
+    const entry = p => p.status === 'Scheduled' && unpaidNow.get(p) !== 0
+      ? h('div', { className: 'card' }, move({ ...p, left: unpaidNow.get(p) ?? p.amount }), chip('Edit', () => draw(p)))
+      : h('div', { className: 'card bar' }, `${p.payee} · ${money(p.amount)} · ${unpaidNow.get(p) === 0 ? 'Paid' : p.status}`, chip('Edit', () => draw(p)));
+    const panel = row && !row.typed && h('div', { className: 'over', role: 'dialog' }, h('div', {},
+      h('div', { className: 'bar' }, h('b', { className: 'big' }, nice(day)), chip('Close', () => draw())),
+      day < today() ? note('This date has passed: an unpaid entry here is listed as lapsed.') : [],
+      d.planned.map(entry), d.cheques.map(c => h('div', { className: 'card bar' }, `Cheque: ${c.payee} · ${money(c.amount)}`, chip('Open cheque', () => { tab = 'Cheques'; draw(c); }))), f));
+    return [...(panel ? [panel] : []), h('div', { className: 'card grid' }, ml, h('button', { type: 'button', className: 'main', onclick: () => draw(fresh(day)) }, '+ Add payment or receipt')),
       table([['AED', x => x[0]], ['Forecast', x => money(r.forecast[x[1]]), 1], ['Actual to date', x => money(r.actual[x[1]]), 1], ['Live month-end', x => money(r.live[x[1]]), 1], ['Live - forecast', x => money(r.live[x[1]] - r.forecast[x[1]]), 1]], glance),
       note(`Lowest live balance ${money(low.live)} on ${nice(low.day)}. Lapsed, not in the balance: ${money(sum(r.lapsed.map(p => p.left)))}.`),
       table([['Date', x => nice(x.day)], ['Remarks', remarks], ['Plan sales', x => money(x.sales), 1], ['Plan in', x => show(x.other), 1], ['Plan out', x => show(x.day >= today() ? x.dueSched + x.dueChq : x.sched + x.chq), 1], ['Forecast bal.', x => money(x.forecast), 1],
-        ['Actual in', x => show(x.receipts + x.otherIn), 1], ['Actual out', x => show(x.paid + x.paidChq), 1], ['Live bal.', x => money(x.live), 1]], r.days, x => { dayPick = x.day; draw(); }),
-      h('h3', {}, nice(day)),
-      d.planned.length ? table([['Payee', p => p.payee], ['Type', p => p.kind], ['Amount', p => money(p.amount), 1], ['Status', p => unpaidNow.get(p) <= 0 ? 'Paid' : p.status]], d.planned, draw) : note('No entries for this day. Tap a date to change day.'),
-      ...d.cheques.map(c => note(`Cheque: ${c.payee} ${money(c.amount)} (edit in Cheques)`)), f,
+        ['Actual in', x => show(x.receipts + x.otherIn), 1], ['Actual out', x => show(x.paid + x.paidChq), 1], ['Live bal.', x => money(x.live), 1]], r.days, x => { dayPick = x.day; draw(fresh(x.day)); }),
       h('h3', {}, 'Who we owe (tap to schedule)'),
       table([['Payee', x => x.payee], ['Ref', x => x.ref], ['Owed', x => money(x.owe), 1], ['Scheduled', x => show(x.set), 1], ['Not scheduled', x => money(Math.max(0, x.owe - x.set)), 1]], owe,
         x => draw({ day: today(), kind: 'out', payee: x.payee, amount: Math.max(0, Math.round((x.owe - x.set) * 100) / 100) || '', ref: x.ref, site: x.site, category: x.category, status: 'Scheduled' })),
@@ -528,12 +535,15 @@ const menu = h('button', { id: 'menu', type: 'button', textContent: '☰ Menu', 
 } });
 menu.setAttribute('aria-expanded', document.body.classList.contains('side'));
 
+addEventListener('keydown', e => { if (e.key === 'Escape' && main.querySelector('.over')) draw(); });
 function draw(row) {
   if (row instanceof Event) row = undefined;
+  const kept = [...main.querySelectorAll('.scroll')].map(e => e.scrollTop);
   const nav = h('nav', {}, h('button', { onclick: () => { location.href = '../admin.html'; } }, 'Admin'),
     Object.keys(screens).filter(n => (bills || !['Bills', 'Cheques', 'Suppliers'].includes(n)) && (statements || n !== 'Aggregators') && (bills || n !== 'Accounts') && ((bills && budget && plan) || n !== 'Monthly') && ((bills && budget) || n !== 'Plan')).map(n => h('button', { className: n === tab ? 'on' : '', onclick: () => { tab = n; if (phone()) document.body.classList.remove('side'); draw(); } }, n)));
   main.replaceChildren(menu, nav, ...screens[tab](row), h('p', {}, h('a', { href: '../cashdesk/index.html' }, 'Open the old workbook view')));
-  if (row) scrollTo(0, 0);
+  if (row && tab !== 'Monthly') scrollTo(0, 0);
+  if (tab === 'Monthly') main.querySelectorAll('.scroll').forEach((e, i) => { e.scrollTop = kept[i] || 0; });
 }
 
 async function open() {

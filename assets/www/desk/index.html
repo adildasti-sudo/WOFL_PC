@@ -19,7 +19,8 @@ button{cursor:pointer;white-space:nowrap}.on,.main{background:var(--brand);color
 .scroll{overflow:auto;max-height:70vh;padding:0}table{width:100%;border-collapse:separate;border-spacing:0;font-variant-numeric:tabular-nums}
 th,td{padding:8px 10px;border-bottom:1px solid var(--line);white-space:nowrap;text-align:left}th{position:sticky;top:0;background:var(--card);font-size:12px}
 td.n,th.n{text-align:right}tr[tabindex]{cursor:pointer}td.first,th.first{position:sticky;left:0;background:var(--card)}th.first{z-index:2}
-.pick{display:flex;gap:8px;align-items:center;padding:6px 0;color:var(--ink);font-size:14px}.pick input{width:20px;min-height:20px}.msg{color:var(--brand)}@media print{#menu,nav,form,a,.noprint{display:none}.scroll{max-height:none;overflow:visible}body{background:#fff;color:#000}body.side main,main{margin:0;padding:0}}a{color:var(--soft)}
+.pick{display:flex;gap:8px;align-items:center;padding:6px 0;color:var(--ink);font-size:14px}.pick input{width:20px;min-height:20px}.msg{color:var(--brand)}.over{position:fixed;inset:0;z-index:40;overflow:auto;padding:12px;background:rgba(0,0,0,.5)}.over>div{max-width:720px;margin:auto;padding:12px;border-radius:14px;background:var(--bg)}.chip{min-height:32px;padding:0 8px;margin-right:4px;font-size:12px}
+@media print{.over,#menu,nav,form,a,.noprint{display:none}.scroll{max-height:none;overflow:visible}body{background:#fff;color:#000}body.side main,main{margin:0;padding:0}}a{color:var(--soft)}
 </style>
 <script>try{document.documentElement.dataset.theme=localStorage.getItem("wofl-appearance")||(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light")}catch(e){}</script></head>
 <body><main id="main"><p>Loading…</p></main>
