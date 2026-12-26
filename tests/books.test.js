@@ -125,3 +125,16 @@ test('suggests each bank line once, sure only for one clear match', () => {
   const twice = books.suggest([items[0]], [lines[0], { ...lines[0], day: '2026-12-09' }]);
   require('node:assert').strictEqual(twice.get(1).sure, false);
 });
+
+test('parts and combined payments add up exactly', () => {
+  const assert = require('node:assert');
+  const parts = books.suggestGroups([{ id: 1, payee: 'Rent', day: '2026-12-10', left: 5000 }], [{ day: '2026-12-09', payee: 'Rent', money_out: 3000 }, { day: '2026-12-15', payee: 'Rent', money_out: 2000 }]);
+  assert.deepStrictEqual([parts.length, parts[0].lines.length, parts[0].items.length], [1, 2, 1]);
+  const items = [{ id: 1, payee: 'DEWA', day: '2026-12-01', left: 100.1, amount: 100.1, kind: 'out' }, { id: 2, payee: 'DEWA', day: '2026-12-05', left: 200.2, amount: 200.2, kind: 'out' }];
+  const together = books.suggestGroups(items, [{ day: '2026-12-06', payee: 'DEWA', money_out: 300.3 }]);
+  assert.deepStrictEqual([together.length, together[0].items.length], [1, 2]);
+  // one line naming both entries pays both; a short one leaves the second part-paid
+  const left = paid => [...books.remaining(items, [{ money_out: paid, ref: 'P1, P2' }], p => p.ref || 'P' + p.id).values()];
+  assert.deepStrictEqual(left(300.3), [0, 0]);
+  assert.deepStrictEqual(left(150), [0, 150.3]);
+});

@@ -156,7 +156,16 @@ books.remaining = (items, bank, key) => {
   // a bank entry matched by hand counts for that entry only
   const linked = new Map();
   for (const b of bank) if (b.plan_id) linked.set(b.plan_id, n(linked.get(b.plan_id)) + n(b.money_out));
-  for (const b of bank) if (!b.plan_id && n(b.money_out) && b.ref && !['cheque cleared', 'inter-account transfer'].includes(low(b.type))) pot.set(low(b.ref), n(pot.get(low(b.ref))) + n(b.money_out));
+  // a line can name several entries ("P4, P7"): it fills what each still needs, in the order written
+  const shared = [], need = new Map();
+  for (const p of items) need.set(low(key(p)), n(need.get(low(key(p)))) + Math.max(0, n(p.amount) - (p.kind ? n(linked.get(p.id)) : 0)));
+  for (const b of bank) if (!b.plan_id && n(b.money_out) && b.ref && !['cheque cleared', 'inter-account transfer'].includes(low(b.type))) {
+    if (refs(b.ref).length > 1) shared.push(b); else pot.set(low(b.ref), n(pot.get(low(b.ref))) + n(b.money_out));
+  }
+  for (const b of shared) {
+    let amount = n(b.money_out);
+    for (const k of refs(b.ref)) { const x = Math.min(amount, Math.max(0, n(need.get(k)) - n(pot.get(k)))); pot.set(k, n(pot.get(k)) + x); amount -= x; }
+  }
   for (const p of [...items].sort((a, b) => a.day.localeCompare(b.day) || a.id - b.id)) {
     // typed balances have no kind, so hand matches apply to planned entries only
     const k = low(key(p)), own = p.kind ? n(linked.get(p.id)) : 0, rest = Math.max(0, n(p.amount) - own), x = Math.min(n(pot.get(k)), rest); pot.set(k, n(pot.get(k)) - x); out.set(p, Math.round((rest - x) * 100) / 100);
@@ -196,6 +205,28 @@ books.suggest = (items, lines) => {
     const sure = x.exact && x.who && x.days <= 10 && pairs.filter(y => y.p === x.p && y.exact && y.who && y.days <= 10).length === 1;
     out.set(x.p.id, { line: x.b, sure }); used.add(x.b);
   }
+  return out;
+};
+// two or three bank lines that add up to one entry, or one line that pays two or three entries; same payee, exact total
+books.suggestGroups = (items, lines) => {
+  const cents = v => Math.round(n(v) * 100), near = (a, b) => Math.abs(Date.parse(a) - Date.parse(b)) <= 45 * DAY;
+  const sets = list => {
+    const out = [];
+    for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
+      out.push([list[i], list[j]]);
+      for (let k = j + 1; k < list.length; k++) out.push([list[i], list[j], list[k]]);
+    }
+    return out.sort((a, b) => a.length - b.length);
+  };
+  const out = [], usedP = new Set(), usedB = new Set();
+  const look = (one, many, total, value, fits, make) => {
+    const list = many.filter(x => fits(x) && cents(value(x)) < total).slice(0, 20);
+    const found = sets(list).find(s => s.reduce((t, x) => t + cents(value(x)), 0) === total);
+    if (found) { const g = make(one, found); out.push(g); g.items.forEach(p => usedP.add(p.id)); g.lines.forEach(b => usedB.add(b)); }
+  };
+  const match = (p, b) => books.samePayee(p.payee, b.payee) && near(p.day, b.day);
+  for (const p of items) if (!usedP.has(p.id)) look(p, lines.filter(b => !usedB.has(b)), cents(p.left), b => b.money_out, b => match(p, b), (one, found) => ({ items: [one], lines: found }));
+  for (const b of lines) if (!usedB.has(b)) look(b, items.filter(p => !usedP.has(p.id)), cents(b.money_out), p => p.left, p => match(p, b), (one, found) => ({ items: found, lines: [one] }));
   return out;
 };
 // Monthly Cashflow: daily forecast (plan), actual (bank) and live (actual to today, then what is still due)
