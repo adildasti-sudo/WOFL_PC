@@ -12,7 +12,7 @@ let owed, plan, dayPick = '', setup, sales, bank, suppliers, bills, cheques, sta
 
 // Petty Cash project: reuses the admin sign-in made on the Admin page
 const pc = window.supabase.createClient(window.WOFL_CLOUD.url, window.WOFL_CLOUD.anonKey, { auth: { storageKey: 'wofl-petty-cash-auth', detectSessionInUrl: false } });
-let petty = null, pettyAll = [];
+let petty = null, pettyAll = [], pItems = [], uoms = [], itemEdit = null;
 const same = (a, b) => String(a || '').trim().replace(/\s+/g, ' ').toLowerCase() === String(b || '').trim().replace(/\s+/g, ' ').toLowerCase();
 const linked = s => (petty || []).find(v => s.petty_id ? v.id === s.petty_id : same(v.name, s.name));
 async function loadPetty() {
@@ -20,6 +20,7 @@ async function loadPetty() {
     const { session } = ok(await pc.auth.getSession());
     pettyAll = session ? ok(await pc.from('vendors').select('*').order('name')) : [];
     petty = session ? pettyAll.filter(v => !v.merged_into) : null;
+    [pItems, uoms] = session ? await Promise.all([pc.from('items').select('*').order('name').then(ok), pc.from('uoms').select('*').order('name').then(ok)]) : [[], []];
   } catch (_) { petty = null; }
 }
 // Cash vendors are copied across; Credit vendors are only hidden there, never created
@@ -180,16 +181,25 @@ function purchase(v) {
   setValues([[cName, co.name], [cTrn, co.trn], [cAddr, co.address], [day, p?.day || today()], [no, p?.po_no || 'PO-' + String(Math.max(0, ...pos.map(x => +x.po_no.replace(/\D/g, ''))) + 1).padStart(4, '0')],
     [due, p?.delivery_date], [to, p?.branch], [quote, p?.quote_ref], [terms, p ? p.terms : v.terms_days ? v.terms_days + ' days from invoice' : 'Cash'], [vat, p ? String(+p.vat_rate) : v.not_vat ? '0' : '5'], [notes, p?.notes]]);
   const lines = [], box = h('div', {}), total = h('p', { className: 'big' });
-  const clean = () => lines.map(l => ({ item: l[0].value.trim(), qty: +l[1].value, unit: l[2].value.trim(), price: +l[3].value })).filter(l => l.item);
+  const clean = () => lines.filter(l => l[0].value).map(([item, desc, qty, unit, price]) => {
+    const x = pItems.find(y => y.id === item.value);
+    return { itemId: x?.id || null, item: x?.name || item.selectedOptions[0].text, description: desc.value.trim(), qty: +qty.value, unit: unit.value, price: +price.value };
+  });
   const sums = () => { const net = Math.round(sum(clean().map(l => l.qty * l.price)) * 100) / 100, tax = Math.round(net * vat.value) / 100; return { net, tax, gross: Math.round((net + tax) * 100) / 100 }; };
   const show = () => { const t = sums(); total.textContent = `Subtotal ${money(t.net)} · VAT ${money(t.tax)} · Total ${money(t.gross)}`; };
+  const usable = pItems.filter(x => x.active && x.status === 'approved');
   const add = (l = {}) => {
-    const f = [field('Item / description'), field('Quantity', 'number'), field('Unit'), field('Unit price', 'number')];
-    f.forEach(([, i], n) => { i.value = [l.item, l.qty, l.unit, l.price][n] ?? ''; i.oninput = show; });
-    lines.push(f.map(x => x[1])); box.append(h('div', { className: 'grid' }, f.map(x => x[0])));
+    const item = h('select', {}, new Option('— choose item —', ''), usable.map(x => new Option(`${x.name} (${uomName(x.uom_id)})`, x.id)));
+    if (l.item && !usable.some(x => x.id === l.itemId)) item.add(new Option(l.item, l.itemId || l.item));
+    item.value = l.item ? l.itemId || l.item : '';
+    const f = [field('Description'), field('Quantity', 'number'), field('Unit'), field('Unit price', 'number')];
+    f.forEach(([, i], n) => { i.value = [l.description, l.qty, l.unit, l.price][n] ?? ''; i.oninput = show; });
+    f[2][1].readOnly = true;
+    item.onchange = () => { const x = usable.find(y => y.id === item.value); f[0][1].value = x?.description || ''; f[2][1].value = x ? uomName(x.uom_id) : ''; f[3][1].value = x && +x.price ? x.price : ''; show(); };
+    lines.push([item, ...f.map(x => x[1])]); box.append(h('div', { className: 'grid' }, h('label', {}, 'Item', item), f.map(x => x[0])));
   };
   (p?.lines?.length ? p.lines : [{}]).forEach(add); vat.onchange = show; show();
-  const body = h('div', {}, h('div', { className: 'grid' }, dl, nl, el, tl, ql, ml, vl, xl), h('h3', {}, 'Items'), box,
+  const body = h('div', {}, h('div', { className: 'grid' }, dl, nl, el, tl, ql, ml, vl, xl), h('h3', {}, 'Items'), usable.length ? '' : h('p', { className: 'msg' }, petty ? 'No active items. Create them under Items.' : 'Sign in on the Admin page to load items.'), box,
     h('button', { type: 'button', onclick: () => add() }, '+ Add item'), total,
     h('details', {}, h('summary', {}, 'Company details on the printed order'), h('div', { className: 'grid' }, c1, c2, c3)));
   const f = form(body, async () => {
@@ -215,17 +225,39 @@ function printPo(p, v) {
       h('h2', {}, co.name || ''), line('Address', co.address), line('TRN', co.trn), h('h3', {}, `Purchase Order ${p.po_no}${p.cancelled ? ' (CANCELLED)' : ''}`), line('Date', nice(p.day)), line('Quotation ref.', p.quote_ref),
       h('p', {}, h('b', {}, 'Vendor: ' + v.name), line('Address', v.address), line('TRN', v.trn), line('Contact', [v.contact_name, v.phone].filter(Boolean).join(', '))),
       line('Deliver to', p.branch), line('Delivery date', p.delivery_date && nice(p.delivery_date)), line('Payment terms', p.terms),
-      h('table', {}, [['#', 'Item', 'Qty', 'Unit', 'Unit price', 'Amount'], ...lines.map((l, n) => [n + 1, l.item, l.qty, l.unit, money(l.price), money(l.qty * l.price)])].map((r, n) => h('tr', {}, r.map((c, k) => h(n ? 'td' : 'th', { className: k > 3 ? 'n' : '' }, String(c)))))),
+      h('table', {}, [['#', 'Item and description', 'Qty', 'Unit', 'Unit price', 'Amount'], ...lines.map((l, n) => [n + 1, [l.item, l.description].filter(Boolean).join(' – '), l.qty, l.unit, money(l.price), money(l.qty * l.price)])].map((r, n) => h('tr', {}, r.map((c, k) => h(n ? 'td' : 'th', { className: k > 3 ? 'n' : '' }, String(c)))))),
       h('p', { style: 'text-align:right' }, line('Subtotal (AED)', money(net)), line(`VAT ${+p.vat_rate}% (AED)`, money(p.amount - net)), h('b', {}, `Total (AED): ${money(p.amount)}`)),
       line('Notes', p.notes), h('p', { style: 'margin-top:48px' }, 'Prepared by: ______________     Approved by: ______________     Vendor acceptance: ______________')));
   scrollTo(0, 0);
 }
-// the four actions at the top of Vendors
+// one item list, shared with Petty Cash
+const uomName = id => uoms.find(u => u.id === id)?.name || '';
+function itemScreen() {
+  if (!petty) return [h('p', { className: 'msg' }, 'Sign in on the Admin page to manage items.')];
+  const it = itemEdit;
+  const [nl, name] = field('Item name'), [dl, desc] = field('Description'), [ul, unit] = field('Unit (e.g. kg, pcs)'), [sl, size] = field('Pack size', 'number'), [pl, price] = field('Unit price', 'number'), [al, state] = field('Status', '', ['Active', 'Inactive']);
+  size.step = '0.001';
+  if (it) setValues([[name, it.name], [desc, it.description], [unit, uomName(it.uom_id)], [size, it.pack_size], [state, it.active ? 'Active' : 'Inactive']]);
+  price.value = it ? it.price : ''; size.value ||= 1;
+  const f = form(h('div', { className: 'grid' }, nl, dl, ul, sl, pl, al), async () => {
+    const u = unit.value.trim();
+    if (!name.value.trim() || !u || !(+size.value > 0)) throw new Error('Enter the item name, unit and pack size.');
+    const uom = uoms.find(x => same(x.name, u) && x.status === 'approved') || ok(await pc.from('uoms').insert({ name: u, status: 'approved' }).select().single());
+    const rec = { name: name.value.trim(), description: desc.value.trim() || null, uom_id: uom.id, pack_size: +size.value, price: +price.value || 0, status: 'approved', active: state.value === 'Active' };
+    const res = ok(await (it ? pc.from('items').update(rec).eq('id', it.id) : pc.from('items').insert(rec)).select('id'));
+    if (!res.length) throw new Error('Not saved. Sign in on the Admin page as admin.');
+    itemEdit = null;
+  });
+  return [h('h3', {}, it ? 'Edit item' : 'New item'), f, table([['Item', x => x.name], ['Description', x => x.description], ['Unit', x => uomName(x.uom_id)], ['Price', x => money(x.price), 1], ['Status', x => x.active ? 'Active' : 'Inactive']],
+    pItems.filter(x => x.status === 'approved'), x => { itemEdit = x; draw(); scrollTo(0, 0); })];
+}
+// the actions at the top of Vendors
 function actions() {
   if (mode !== 'Create Purchase') poEdit = null;
-  const bar = h('div', { className: 'bar card' }, ['Create Purchase', 'Record Bill', 'Record Credit Note', 'Record Payments'].map(n =>
-    h('button', { type: 'button', className: n === mode ? 'on' : '', onclick: () => { mode = mode === n ? '' : n; billType = ''; draw(); } }, n)));
+  const bar = h('div', { className: 'bar card' }, ['Create Purchase', 'Record Bill', 'Record Credit Note', 'Record Payments', 'Items'].map(n =>
+    h('button', { type: 'button', className: n === mode ? 'on' : '', onclick: () => { mode = mode === n ? '' : n; billType = ''; itemEdit = null; draw(); } }, n)));
   if (!mode) return [bar];
+  if (mode === 'Items') return [bar, ...itemScreen()];
   const [vl, pick] = field('Vendor', '', ['', ...suppliers.map(s => s.name).sort()]);
   pick.value = openVendor;
   pick.onchange = () => { openVendor = pick.value; draw(); };
@@ -753,7 +785,7 @@ function draw(row) {
   cache = null;
   const kept = [...main.querySelectorAll('.scroll')].map(e => e.scrollTop);
   const nav = h('nav', {}, h('button', { onclick: () => { location.href = '../admin.html'; } }, 'Admin'),
-    Object.keys(screens).filter(n => (bills || !['Cheques', 'Vendors'].includes(n)) && (statements || n !== 'Aggregators') && (bills || n !== 'Accounts') && ((bills && budget && plan) || n !== 'Monthly') && ((bills && budget) || n !== 'Plan')).map(n => h('button', { className: n === tab ? 'on' : '', onclick: () => { tab = n; openVendor = ''; mode = ''; if (phone()) document.body.classList.remove('side'); draw(); } }, n)));
+    Object.keys(screens).filter(n => (bills || !['Cheques', 'Vendors'].includes(n)) && (statements || n !== 'Aggregators') && (bills || n !== 'Accounts') && ((bills && budget && plan) || n !== 'Monthly') && ((bills && budget) || n !== 'Plan')).map(n => h('button', { className: n === tab ? 'on' : '', onclick: () => { tab = n; openVendor = ''; mode = ''; itemEdit = null; if (phone()) document.body.classList.remove('side'); draw(); } }, n)));
   main.replaceChildren(menu, nav, ...screens[tab](row), h('p', {}, h('a', { href: '../cashdesk/index.html' }, 'Open the old workbook view')));
   if (row && tab !== 'Monthly') scrollTo(0, 0);
   if (tab === 'Monthly') main.querySelectorAll('.scroll').forEach((e, i) => { e.scrollTop = kept[i] || 0; });
