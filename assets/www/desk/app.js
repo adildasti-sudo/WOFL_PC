@@ -8,7 +8,7 @@ const money = n => (+n || 0).toLocaleString('en-US', { minimumFractionDigits: 2,
 const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
 const nice = d => new Date(d + 'T00:00').toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit' });
 const sum = a => a.reduce((t, x) => t + (+x || 0), 0);
-let setup, sales, bank, tab = 'Home';
+let setup, sales, bank, suppliers, bills, cheques, tab = 'Home';
 
 async function all(table) {
   const out = [];
@@ -21,7 +21,28 @@ async function reload() {
   setup = Object.fromEntries(ok(await sb.from('cd_setup').select('*')).map(r => [r.key, r.value]));
   if (!setup.channels) throw new Error('No data yet. Run the import file in Supabase.');
   [sales, bank] = await Promise.all([all('cd_sales'), all('cd_bank')]);
+  // stage 2 tables; the other screens keep working if app2.sql has not been run yet
+  try { [suppliers, bills, cheques] = await Promise.all([all('cd_suppliers'), all('cd_bills'), all('cd_cheques')]); }
+  catch (e) { if (!/cd_(suppliers|bills|cheques)/.test(e.message)) throw e; suppliers = bills = cheques = null; }
 }
+// payments are never typed twice: they are read from the bank ledger by invoice or cheque number
+const outs = () => bank.filter(b => +b.money_out && b.type !== 'Inter-account transfer');
+const paid = (ref, type) => ref ? sum(outs().filter(b => b.ref === ref && (!type || b.type === type)).map(b => b.money_out)) : 0;
+const owing = b => Math.round((b.amount - paid(b.invoice_no)) * 100) / 100;
+const dueDate = b => b.due || b.day;
+const billStatus = b => !+b.amount ? 'NO AMOUNT' : owing(b) < -0.005 ? 'OVERPAID' : owing(b) <= 0.005 ? 'Paid' : dueDate(b) < today() ? 'OVERDUE' : owing(b) < b.amount ? 'Part paid' : 'Unpaid';
+const chequeStatus = c => paid(c.cheque_no, 'Cheque cleared') ? 'Cleared' : c.status;
+const paidTo = name => sum(outs().filter(b => {
+  const bill = b.ref && bills.find(x => x.invoice_no === b.ref);
+  const chq = !bill && b.type === 'Cheque cleared' && b.ref && cheques.find(x => x.cheque_no === b.ref);
+  // names match ignoring capitals, as the workbook does
+  return String((bill ? bill.supplier : chq ? chq.payee : b.payee) || '').trim().toLowerCase() === name.trim().toLowerCase();
+}).map(b => b.money_out));
+const later = days => new Date(Date.parse(today()) + days * 864e5).toISOString().slice(0, 10);
+const setValues = pairs => pairs.forEach(([i, v]) => {
+  if (v && i.options && ![...i.options].some(o => o.value === v)) i.add(new Option(v, v));
+  i.value = v ?? '';
+});
 const gross = s => sum(Object.values(s.amounts));
 const net = s => sum(setup.channels.map(c => (s.amounts[c.name] || 0) * (1 - c.rate)));
 const cash = s => Object.entries(s.amounts).reduce((t, [k, v]) => t + (k.toUpperCase() === 'CASH' ? v : 0), 0);
@@ -67,7 +88,9 @@ const screens = {
     const month = today().slice(0, 7), m = sales.filter(s => s.day.startsWith(month));
     const card = (t, v) => h('div', { className: 'card' }, h('div', {}, t), h('div', { className: 'big' }, money(v)));
     return [h('div', { className: 'grid' }, setup.accounts.map(a => card(a.name + ' balance', balance(a))),
-      card('Sales this month', sum(m.map(gross))), card('Net after commission', sum(m.map(net))), card('Cash not yet deposited', sum(waiting().map(cash)))),
+      card('Sales this month', sum(m.map(gross))), card('Net after commission', sum(m.map(net))), card('Cash not yet deposited', sum(waiting().map(cash))),
+      bills ? [card('Bills unpaid', sum(bills.map(b => Math.max(0, owing(b))))), card('Bills overdue', sum(bills.filter(b => billStatus(b) === 'OVERDUE').map(owing))),
+        card('Cheques due in 30 days', sum(cheques.filter(c => chequeStatus(c) === 'Pending' && (c.revised || c.day) <= later(30)).map(c => c.amount)))] : []),
     table([['Branch', b => b], ['Gross', b => money(sum(m.filter(s => s.branch === b).map(gross))), 1], ['Net', b => money(sum(m.filter(s => s.branch === b).map(net))), 1]], setup.branches)];
   },
   Sales(row) {
@@ -114,8 +137,9 @@ const screens = {
     const [dl, day] = field('Date', 'date'), [al, account] = field('Account', '', setup.accounts.map(a => a.name));
     const [tl, type] = field('Type', '', setup.types.map(t => t.name)), [ml, amount] = field('Amount', 'number');
     const [wl, way] = field('Direction', '', ['In', 'Out']), [cl, category] = field('Channel / category', '', ['', ...setup.categories]);
-    const [sl, site] = field('Site', '', ['', ...setup.sites]), [pl, payee] = field('Payee'), [rl, ref] = field('Invoice / cheque / ref');
+    const [sl, site] = field('Site', '', ['', ...setup.sites]), [pl, payee] = field('Payee'), names = h('datalist', { id: 'payees' }, (suppliers || []).map(s => new Option(s.name))), [rl, ref] = field('Invoice / cheque / ref');
     const [bl, stmt] = field('Bank statement date', 'date'), [nl, notes] = field('Notes');
+    payee.setAttribute('list', 'payees');
     const direction = () => { const d = setup.types.find(t => t.name === type.value)?.dir; way.disabled = d !== 'Either'; if (way.disabled) way.value = d; };
     type.onchange = direction;
     if (row) {
@@ -126,22 +150,70 @@ const screens = {
       amount.value = row.money_in || row.money_out;
     } else day.value = today();
     direction(); if (row && way.disabled === false) way.value = row.money_in ? 'In' : 'Out';
-    const f = form(h('div', { className: 'grid' }, dl, al, tl, wl, ml, cl, sl, pl, rl, bl, nl), async () => {
+    const f = form(h('div', { className: 'grid' }, dl, al, tl, wl, ml, cl, sl, pl, rl, bl, nl, names), async () => {
       if (!day.value || !(+amount.value > 0)) throw new Error('Enter a date and an amount.');
       await write('cd_bank', { day: day.value, account: account.value, type: type.value, category: category.value || null, site: site.value || null, payee: payee.value || null,
         money_in: way.value === 'In' ? +amount.value : null, money_out: way.value === 'Out' ? +amount.value : null, stmt_date: stmt.value || null, ref: ref.value || null, notes: notes.value || null }, row?.id);
-    }, row && (async () => { ok(await sb.from('cd_bank').delete().eq('id', row.id)); }));
+    }, row?.id && (async () => { ok(await sb.from('cd_bank').delete().eq('id', row.id)); }));
     const run = Object.fromEntries(setup.accounts.map(a => [a.name, +a.opening])), after = new Map();
     for (const b of bank) after.set(b.id, run[b.account] = (run[b.account] || 0) + (+b.money_in || 0) - (+b.money_out || 0));
     return [f, table([['Date', r => nice(r.day)], ['Account', r => r.account], ['Type', r => r.type], ['Channel', r => r.category], ['In', r => r.money_in && money(r.money_in), 1],
       ['Out', r => r.money_out && money(r.money_out), 1], ['Balance', r => money(after.get(r.id)), 1], ['Payee / notes', r => r.payee || r.notes]], bank.slice(-200).reverse(), draw)];
+  },
+  Bills(row) {
+    const [dl, day] = field('Invoice date', 'date'), [il, inv] = field('Invoice no.'), [sl, supplier] = field('Supplier', '', ['', ...suppliers.map(s => s.name).sort()]);
+    const [al, amount] = field('Amount', 'number'), [ul, due] = field('Due date', 'date'), [bl, branch] = field('Branch', '', ['', ...setup.sites]), [nl, notes] = field('Notes');
+    if (row) setValues([[day, row.day], [inv, row.invoice_no], [supplier, row.supplier], [amount, row.amount], [due, row.due], [branch, row.branch], [notes, row.notes]]);
+    else day.value = today();
+    supplier.onchange = day.onchange = () => {
+      const s = suppliers.find(x => x.name === supplier.value);
+      if (s && day.value) due.value = new Date(Date.parse(day.value) + s.terms_days * 864e5).toISOString().slice(0, 10);
+    };
+    const f = form(h('div', { className: 'grid' }, dl, il, sl, al, ul, bl, nl), async () => {
+      if (!day.value || !inv.value.trim() || !supplier.value || !(+amount.value)) throw new Error('Enter date, invoice no., supplier and amount.');
+      if (bills.some(b => b.invoice_no === inv.value.trim() && b.id !== row?.id)) throw new Error('This invoice number is already entered.');
+      await write('cd_bills', { day: day.value, invoice_no: inv.value.trim(), supplier: supplier.value, amount: +amount.value, due: due.value || null, branch: branch.value || null, notes: notes.value || null }, row?.id);
+    }, row && (async () => { ok(await sb.from('cd_bills').delete().eq('id', row.id)); }));
+    if (row && owing(row) > 0) f.lastChild.append(h('button', { type: 'button', onclick: () => { tab = 'Bank'; draw({ day: today(), account: setup.accounts[0].name, type: 'Supplier payment',
+      category: suppliers.find(s => s.name === row.supplier)?.category, site: row.branch, payee: row.supplier, ref: row.invoice_no, money_out: owing(row) }); } }, 'Pay ' + money(owing(row))));
+    const list = [...bills].sort((a, b) => (owing(a) <= 0) - (owing(b) <= 0) || dueDate(a).localeCompare(dueDate(b)));
+    return [f, table([['Supplier', r => r.supplier], ['Invoice', r => r.invoice_no], ['Due', r => nice(dueDate(r))], ['Amount', r => money(r.amount), 1], ['Owing', r => money(owing(r)), 1], ['Status', billStatus]], list, draw)];
+  },
+  Cheques(row) {
+    const [dl, day] = field('Cheque date', 'date'), [no, num] = field('Cheque no.'), [pl, payee] = field('Payee'), [al, amount] = field('Amount', 'number');
+    const [bl, account] = field('Bank', '', setup.accounts.map(a => a.name)), [sl, site] = field('Site', '', ['', ...setup.sites]), [cl, category] = field('Category', '', ['', ...setup.categories]);
+    const [tl, status] = field('Status', '', ['Pending', 'Returned', 'Cancelled']), [rl, revised] = field('New date (if postponed)', 'date'), [nl, notes] = field('Notes');
+    if (row) setValues([[day, row.day], [num, row.cheque_no], [payee, row.payee], [amount, row.amount], [account, row.account], [site, row.site], [category, row.category], [status, row.status], [revised, row.revised], [notes, row.notes]]);
+    else day.value = today();
+    const f = form(h('div', { className: 'grid' }, dl, no, pl, al, bl, sl, cl, tl, rl, nl), async () => {
+      if (!day.value || !payee.value.trim() || !(+amount.value > 0)) throw new Error('Enter date, payee and amount.');
+      await write('cd_cheques', { day: day.value, cheque_no: num.value.trim() || null, payee: payee.value.trim(), amount: +amount.value, account: account.value, site: site.value || null,
+        category: category.value || null, status: status.value, revised: revised.value || null, notes: notes.value || null }, row?.id);
+    }, row && (async () => { ok(await sb.from('cd_cheques').delete().eq('id', row.id)); }));
+    if (row && chequeStatus(row) === 'Pending') f.lastChild.append(row.cheque_no ? h('button', { type: 'button', onclick: () => { tab = 'Bank'; draw({ day: today(), account: row.account, type: 'Cheque cleared',
+      category: row.category, site: row.site, payee: row.payee, ref: row.cheque_no, money_out: row.amount }); } }, 'Record as cleared') : h('span', {}, 'Save a cheque no. to record clearing'));
+    const list = [...cheques].sort((a, b) => (chequeStatus(a) !== 'Pending') - (chequeStatus(b) !== 'Pending') || (a.revised || a.day).localeCompare(b.revised || b.day));
+    return [f, table([['Payee', r => r.payee], ['No.', r => r.cheque_no], ['Due', r => nice(r.revised || r.day)], ['Amount', r => money(r.amount), 1], ['Status', chequeStatus]], list, draw)];
+  },
+  Suppliers(row) {
+    const [nl, name] = field('Supplier name'), [cl, category] = field('Category', '', ['', ...setup.categories]), [tl, terms] = field('Payment days', 'number'), [ll, limit] = field('Credit limit', 'number');
+    if (row) { setValues([[name, row.name], [category, row.category], [terms, row.terms_days], [limit, row.credit_limit]]); name.readOnly = true; }
+    const f = form(h('div', { className: 'grid' }, nl, cl, tl, ll), async () => {
+      if (!name.value.trim()) throw new Error('Enter the supplier name.');
+      if (!row && suppliers.some(s => s.name.toLowerCase() === name.value.trim().toLowerCase())) throw new Error('This supplier already exists.');
+      await write('cd_suppliers', { name: name.value.trim(), category: category.value || null, terms_days: Math.round(+terms.value || 0), credit_limit: limit.value ? +limit.value : null }, row?.id);
+    }, row && (async () => { ok(await sb.from('cd_suppliers').delete().eq('id', row.id)); }));
+    const rows = suppliers.map(s => { const billed = sum(bills.filter(b => b.supplier === s.name && b.day <= today()).map(b => b.amount)), p = paidTo(s.name); return { ...s, billed, p, balance: billed - p }; })
+      .sort((a, b) => b.balance - a.balance);
+    return [f, table([['Supplier', r => r.name], ['Billed', r => money(r.billed), 1], ['Paid', r => money(r.p), 1], ['Balance', r => money(r.balance), 1],
+      ['Limit', r => r.credit_limit && r.balance > r.credit_limit ? 'OVER LIMIT' : '']], rows, draw)];
   },
 };
 
 function draw(row) {
   if (row instanceof Event) row = undefined;
   const nav = h('nav', {}, h('button', { onclick: () => { location.href = '../admin.html'; } }, 'Admin'),
-    Object.keys(screens).map(n => h('button', { className: n === tab ? 'on' : '', onclick: () => { tab = n; draw(); } }, n)));
+    Object.keys(screens).filter(n => bills || !['Bills', 'Cheques', 'Suppliers'].includes(n)).map(n => h('button', { className: n === tab ? 'on' : '', onclick: () => { tab = n; draw(); } }, n)));
   main.replaceChildren(nav, ...screens[tab](row), h('p', {}, h('a', { href: '../cashdesk/index.html' }, 'Open the old workbook view')));
   if (row) scrollTo(0, 0);
 }
