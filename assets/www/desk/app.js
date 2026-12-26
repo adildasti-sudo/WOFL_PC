@@ -117,6 +117,8 @@ const monthField = (label, months, all) => {
 
 // an inactive branch keeps its old entries but is no longer offered for new ones
 const inactive = () => setup.inactive || [];
+const tracking = () => setup.track_branches !== false;
+const salesBranches = () => tracking() ? active(setup.branches) : ['Main'];
 const active = list => list.filter(b => !inactive().includes(b));
 const saveSetup = async (key, value) => ok(await sb.from('cd_setup').upsert({ key, value }));
 const COMPANY = [['name', 'Company name'], ['address', 'Address'], ['tel', 'Tel', 'tel'], ['phone', 'Phone number', 'tel'], ['email', 'Email address', 'email'], ['trn', 'TRN no.']];
@@ -164,13 +166,56 @@ function branchDetails() {
     await saveSetup('branches', [...setup.branches, n]);
   });
   add.lastChild.firstChild.textContent = 'Add branch';
-  return [h('h3', {}, 'Branches'), ...rows, panel('new branch', '+ Add branch', add)];
+  const [tl, track] = field('Track figures by branch', '', ['Yes', 'No']);
+  track.value = tracking() ? 'Yes' : 'No';
+  track.onchange = async () => { try { await saveSetup('track_branches', track.value === 'Yes'); await reload(); draw(); } catch (e) { tl.append(h('span', { className: 'msg' }, e.message)); } };
+  return [h('h3', {}, 'Branches'), h('div', { className: 'card grid' }, tl), ...rows, panel('new branch', '+ Add branch', add)];
+}
+
+// chart of accounts: the account names are the categories the reports already total by; codes are kept beside them
+const codeOf = name => setup.account_codes?.[name] || '';
+const accountName = name => [codeOf(name), name].filter(Boolean).join(' ');
+const accountField = label => {
+  const [el, i] = field(label, '', []);
+  const open = setup.categories.filter(c => !(setup.inactive_accounts || []).includes(c)).sort((a, b) => accountName(a).localeCompare(accountName(b)));
+  i.add(new Option('—', ''));
+  for (const c of open) i.add(new Option(accountName(c), c));
+  return [el, i];
+};
+function chartOfAccounts(row) {
+  const off = setup.inactive_accounts || [], codes = setup.account_codes || {};
+  const info = setup.account_info || {}, types = [...new Set(['Expense', 'Cost of Goods Sold', 'Income', 'Bank', 'Other Current Asset', 'Fixed Asset', 'Other Asset', 'Accounts Payable', 'Other Current Liability', 'Equity', 'Non-Posting', ...Object.values(info).map(a => a.type).filter(Boolean)])];
+  const [yl, type] = field('Account type', '', ['', ...types]);
+  const [cl, code] = field('Account code'), [nl, name] = field('Account name'), [sl, state] = field('Status', '', ['Active', 'Inactive']);
+  if (row) { setValues([[code, codes[row.name]], [name, row.name], [state, off.includes(row.name) ? 'Inactive' : 'Active'], [type, info[row.name]?.type]]); name.readOnly = true; }
+  const f = form([h('b', {}, row ? 'Edit account' : 'Add account'), h('div', { className: 'grid' }, cl, nl, yl, sl)], async () => {
+    const n = row ? row.name : name.value.trim(), c = code.value.trim();
+    if (!n) throw new Error('Type the account name.');
+    if (!row && setup.categories.some(x => x.toLowerCase() === n.toLowerCase())) throw new Error('This account already exists.');
+    if (c && setup.categories.some(x => x !== n && codes[x] === c)) throw new Error('This code is already used.');
+    await saveSetup('account_codes', { ...codes, [n]: c });
+    await saveSetup('inactive_accounts', [...off.filter(x => x !== n), ...(state.value === 'Inactive' ? [n] : [])]);
+    await saveSetup('account_info', { ...info, [n]: { ...info[n], type: type.value } });
+    if (!row) await saveSetup('categories', [...setup.categories, n]);
+  }, row && (async () => {
+    // entries already posted keep the account name, so past reports do not change
+    await saveSetup('categories', setup.categories.filter(x => x !== row.name));
+    await saveSetup('inactive_accounts', off.filter(x => x !== row.name));
+    const { [row.name]: c, ...restCodes } = codes, { [row.name]: i, ...restInfo } = info;
+    await saveSetup('account_codes', restCodes);
+    await saveSetup('account_info', restInfo);
+  }));
+  const vendors = a => (suppliers || []).filter(v => v.category === a.name).map(v => v.name).join(', ');
+  return [f, table([['Account', a => accountName(a.name)], ['Type', a => info[a.name]?.type], ['Vendors', vendors], ['Status', a => off.includes(a.name) ? 'Inactive' : 'Active']],
+    setup.categories.map(name => ({ name })).sort((a, b) => accountName(a.name).localeCompare(accountName(b.name))), draw)];
 }
 
 const field = (label, type = 'text', options) => {
   const i = options ? h('select', {}, options.map(o => new Option(o || '—', o))) : h('input', { type, inputMode: type === 'text' ? 'text' : '', autocomplete: 'off' });
   if (type === 'number') Object.assign(i, { step: '0.01', min: '0', inputMode: 'decimal' });
-  return [h('label', {}, label, i), i];
+  const el = h('label', {}, label, i);
+  if (!tracking() && (label === 'Branch' || label === 'Site')) el.style.display = 'none';
+  return [el, i];
 };
 // table: cols = [title, value(row), isNumber]
 const table = (cols, rows, pick) => h('div', { className: 'card scroll' }, h('table', {},
@@ -447,7 +492,7 @@ const screens = {
       card('Sales this month', sum(m.map(gross))), card('Net after commission', sum(m.map(net))), card('Cash not yet deposited', sum(waiting().map(cash))),
       bills ? [card('Bills unpaid', sum(bills.map(b => Math.max(0, owing(b))))), card('Bills overdue', sum(bills.filter(b => billStatus(b) === 'OVERDUE').map(owing))),
         card('Cheques due in 30 days', sum(cheques.filter(c => chequeStatus(c) === 'Pending' && (c.revised || c.day) <= later(30)).map(c => c.amount)))] : []),
-    table([['Branch', b => b], ['Gross', b => money(sum(m.filter(s => s.branch === b).map(gross))), 1], ['Net', b => money(sum(m.filter(s => s.branch === b).map(net))), 1]], setup.branches.filter(b => !inactive().includes(b) || m.some(s => s.branch === b)))];
+    ...(tracking() ? [table([['Branch', b => b], ['Gross', b => money(sum(m.filter(s => s.branch === b).map(gross))), 1], ['Net', b => money(sum(m.filter(s => s.branch === b).map(net))), 1]], setup.branches.filter(b => !inactive().includes(b) || m.some(s => s.branch === b)))] : [])];
   },
   Monthly(row) {
     const [ml, pick] = monthField('Select month', [...new Set(budget.map(b => b.day.slice(0, 7)))].sort());
@@ -465,7 +510,7 @@ const screens = {
     const fresh = on => ({ day: on, kind: 'out', status: 'Scheduled' });
     // entry for the chosen day
     const [dl, date] = field('Date', 'date'), [kl, kind] = field('Type', '', ['out', 'in']), [pl, payee] = field('Payee / description'), [al, amount] = field('Amount', 'number');
-    const [cl, category] = field('Category', '', ['', ...setup.categories]), [sl, site] = field('Site', '', ['', ...active(setup.sites)]), [tl, status] = field('Status', '', ['Scheduled', 'Postponed', 'Cancelled']), [rl, ref] = field('Invoice / ref'), [nl, notes] = field('Notes');
+    const [cl, category] = accountField('Account (chart of accounts)'), [sl, site] = field('Site', '', ['', ...active(setup.sites)]), [tl, status] = field('Status', '', ['Scheduled', 'Postponed', 'Cancelled']), [rl, ref] = field('Invoice / ref'), [nl, notes] = field('Notes');
     date.value = day;
     const edit = row?.id && !row.typed ? row : null;
     if (row && !row.typed) setValues([[kind, row.kind], [payee, row.payee], [amount, row.amount], [category, row.category], [site, row.site], [status, row.status], [ref, row.ref], [notes, row.notes]]);
@@ -578,13 +623,13 @@ const screens = {
       ...(late.length ? [h('div', { className: 'card' }, h('b', {}, 'Cheques not yet cleared'), late.map(matchCheque))] : [])];
   },
   Sales(row) {
-    const [dl, day] = field('Date', 'date'), [bl, branch] = field('Branch', '', active(setup.branches));
+    const [dl, day] = field('Date', 'date'), [bl, branch] = field('Branch', '', salesBranches());
     const inputs = setup.channels.map(c => [c.name, ...field(c.name, 'number')]), [nl, notes] = field('Notes');
     const total = h('b'), add = () => { total.textContent = 'Total ' + money(sum(inputs.map(x => x[2].value))); };
     const fill = r => { day.value = r.day; setValues([[branch, r.branch]]); inputs.forEach(x => { x[2].value = r.amounts[x[0]] ?? ''; }); notes.value = r.notes || ''; };
     if (row) fill(row); else {
       // next missing day and branch after the latest entry, never in the future
-      const last = sales.at(-1)?.day, done = sales.filter(s => s.day === last).map(s => s.branch), open = active(setup.branches), recent = open.filter(b => sales.slice(-40).some(s => s.branch === b)), left = recent.find(b => !done.includes(b));
+      const last = sales.at(-1)?.day, done = sales.filter(s => s.day === last).map(s => s.branch), open = salesBranches(), recent = open.filter(b => sales.slice(-40).some(s => s.branch === b)), left = recent.find(b => !done.includes(b));
       const next = last && new Date(Date.parse(last) + 864e5).toISOString().slice(0, 10);
       day.value = !last ? today() : left || next > today() ? last : next;
       branch.value = left && last ? left : recent[0] || open[0] || '';
@@ -622,7 +667,7 @@ const screens = {
   Bank(row) {
     const [dl, day] = field('Date', 'date'), [al, account] = field('Account', '', setup.accounts.map(a => a.name));
     const [tl, type] = field('Type', '', setup.types.map(t => t.name)), [ml, amount] = field('Amount', 'number');
-    const [wl, way] = field('Direction', '', ['In', 'Out']), [cl, category] = field('Channel / category', '', ['', ...setup.categories]);
+    const [wl, way] = field('Direction', '', ['In', 'Out']), [cl, category] = accountField('Channel / account');
     const [sl, site] = field('Site', '', ['', ...active(setup.sites)]), [pl, payee] = field('Payee'), names = h('datalist', { id: 'payees' }, (suppliers || []).map(s => new Option(s.name))), [rl, ref] = field('Invoice / cheque / ref');
     const [bl, stmt] = field('Bank statement date', 'date'), [nl, notes] = field('Notes');
     payee.setAttribute('list', 'payees');
@@ -648,7 +693,7 @@ const screens = {
   },
   Cheques(row) {
     const [dl, day] = field('Cheque date', 'date'), [no, num] = field('Cheque no.'), [pl, payee] = field('Payee'), [al, amount] = field('Amount', 'number');
-    const [bl, account] = field('Bank', '', setup.accounts.map(a => a.name)), [sl, site] = field('Site', '', ['', ...active(setup.sites)]), [cl, category] = field('Category', '', ['', ...setup.categories]);
+    const [bl, account] = field('Bank', '', setup.accounts.map(a => a.name)), [sl, site] = field('Site', '', ['', ...active(setup.sites)]), [cl, category] = accountField('Account (chart of accounts)');
     const [tl, status] = field('Status', '', ['Pending', 'Returned', 'Cancelled']), [rl, revised] = field('New date (if postponed)', 'date'), [nl, notes] = field('Notes');
     const [kl, kind] = field('Cheque for', '', ['', 'Rent', 'Security Deposit']), [fl, from] = field('Service from', 'date'), [ul, upto] = field('Service to', 'date'), [il, invs] = field('Invoices it pays (comma separated)');
     if (row) setValues([[kind, row.lease_type], [from, row.expense_from], [upto, row.expense_to], [invs, row.bill_refs]]);
@@ -672,7 +717,7 @@ const screens = {
     if (bill) row = null;
     else if (row) openVendor = row.id ? row.name : '';
     if (!row && openVendor) row = suppliers.find(s => s.name === openVendor);
-    const [nl, name] = field('Vendor name'), [yl, type] = field('Pays by', '', ['Credit', 'Cash']), [cl, category] = field('Category', '', ['', ...setup.categories]);
+    const [nl, name] = field('Vendor name'), [yl, type] = field('Pays by', '', ['Credit', 'Cash']), [cl, category] = accountField('Account (chart of accounts)');
     const [tl, terms] = field('Payment days', 'number'), [ll, limit] = field('Credit limit', 'number'), [rl, trn] = field('TRN (15 digits)'), [vl, vat] = field('VAT', '', ['Registered', 'Not registered']);
     const [pl, contact] = field('Contact person'), [hl, phone] = field('Phone', 'tel'), [al, address] = field('Address'), [sl, state] = field('Status', '', ['Active', 'Archived']);
     const free = (petty || []).filter(v => !suppliers.some(s => s.id !== row?.id && linked(s) === v));
@@ -689,6 +734,7 @@ const screens = {
     const f = form(h('div', { className: 'grid' }, nl, yl, cl, tl, ll, rl, vl, pl, hl, al, sl, ml), async () => {
       const n = name.value.trim(), notVat = vat.value === 'Not registered', cash = type.value === 'Cash';
       if (!n) throw new Error('Enter the vendor name.');
+      if (!category.value) throw new Error('Choose the account from the chart of accounts.');
       if (!row?.id && suppliers.some(s => same(s.name, n))) throw new Error('This vendor already exists.');
       if (!petty) throw new Error('Sign in on the Admin page first. Vendor details are kept in Petty Cash.');
       if (!notVat && !trn.value.trim()) throw new Error('Enter the TRN, or choose Not registered.');
@@ -715,7 +761,7 @@ const screens = {
       return { ...s, billed, p, balance: billed - p, late: own.filter(b => billStatus(b) === 'OVERDUE').length };
     }).sort((a, b) => b.balance - a.balance || a.name.localeCompare(b.name));
     return [...actions(), h('details', { className: 'card' }, h('summary', {}, 'Add vendor'), f), ...note,
-      table([['Vendor', r => r.name], ['Pays', r => r.pay_type], ['Petty Cash', r => r.id ? sync(r) : 'Not saved here'], ['Billed', r => money(r.billed), 1], ['Paid', r => money(r.p), 1], ['Balance', r => money(r.balance), 1],
+      table([['Vendor', r => r.name], ['Account', r => !r.category ? 'NOT LINKED' : accountName(r.category) + (setup.categories.includes(r.category) ? '' : ' (deleted)')], ['Pays', r => r.pay_type], ['Petty Cash', r => r.id ? sync(r) : 'Not saved here'], ['Billed', r => money(r.billed), 1], ['Paid', r => money(r.p), 1], ['Balance', r => money(r.balance), 1],
         ['Overdue bills', r => r.late || '', 1], ['Limit', r => r.credit_limit && r.balance > r.credit_limit ? 'OVER LIMIT' : '']], rows, r => { const { billed, p, balance, late, ...v } = r; draw(v); })];
   },
   Aggregators(row) {
@@ -785,19 +831,21 @@ const screens = {
     f.oninput = calc; show(); calc();
     return [f];
   },
-  Accounts() {
+  Accounts(row) {
     const data = { setup: { ...setup, suppliers }, sales, bank, bills, cheques, statements };
     const first = (setup.opening?.start || '2026-10-01').slice(0, 7), months = [];
     for (let d = new Date(first + '-15T00:00:00Z'); d.toISOString().slice(0, 7) <= today().slice(0, 7); d.setUTCMonth(d.getUTCMonth() + 1)) months.push(d.toISOString().slice(0, 7));
     const end = m => { const e = new Date(Date.UTC(+m.slice(0, 4), +m.slice(5), 0)).toISOString().slice(0, 10); return e > today() ? today() : e; };
     const at = months.map(m => books(data, end(m))), zero = books(data, '1900-01-01');
-    const [vl, view] = field('Report', '', ['Profit and loss', 'Balance sheet', 'Cash flow', 'By branch']);
+    const [vl, view] = field('Report', '', ['Profit and loss', 'Balance sheet', 'Cash flow', ...(tracking() ? ['By branch'] : []), 'Chart of accounts']);
+    if (report === 'By branch' && !tracking()) report = 'Profit and loss';
     view.value = report; view.onchange = () => { report = view.value; draw(); };
         // flows: each month is this month-end less the one before (the first month also takes anything earlier)
     const flow = (label, get) => [label, ...at.map((t, i) => get(t) - get(i ? at[i - 1] : zero)), get(at.at(-1)) - get(zero)];
     const level = (label, get) => [label, ...at.map(get)];
     const grid = (rows, total) => table([['AED', r => r[0]], ...months.map((m, i) => [monthName(m), r => money(r[i + 1]), 1]), ...(total ? [['Total', r => money(r[months.length + 1]), 1]] : [])], rows);
     const out = [h('div', { className: 'card grid' }, vl)];
+    if (report === 'Chart of accounts') return [...out, ...chartOfAccounts(row)];
     if (!setup.opening) out.push(h('p', { className: 'msg' }, 'Opening balances are not loaded yet. Run the opening-balances file in Supabase.'));
     if (report === 'Profit and loss') out.push(grid([flow('Sales', t => t.revenue), flow('Commission', t => t.commission),
       ...Object.keys(at.at(-1).costs).sort().map(c => flow(c, t => t.costs[c] || 0)), flow('Total costs', t => t.costTotal), flow('NET PROFIT', t => t.profit)], true));
