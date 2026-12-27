@@ -967,25 +967,85 @@ const screens = {
     return [f, table([['Date', r => nice(r.day)], ['Branch', r => r.branch], ...setup.channels.filter(c => sales.some(s => s.amounts[c.name])).map(c => [c.name, r => r.amounts[c.name] ? money(r.amounts[c.name]) : '', 1]),
       ['Total', r => money(gross(r)), 1], ['Deposit', r => r.deposit_ref || '']], sales.slice(-120).reverse(), draw)];
   },
-  Deposit() {
+  Deposit(row) {
+    const rules = { limit: 5, days: 3, ...setup.deposit_rules }, edit = row?.id ? row : null;
+    const other = setup.types.filter(t => t.name !== 'Cash deposit' && t.name !== 'Inter-account transfer' && t.dir !== 'Out' && !/settlement$/i.test(t.name)).map(t => t.name);
+    const mine = edit?.ref ? sales.filter(s => s.deposit_ref === edit.ref) : [];
+    const age = s => Math.round((Date.parse(today()) - Date.parse(s.day)) / 864e5);
     const [dl, day] = field('Deposit date', 'date'), [al, account] = field('Into account', '', setup.accounts.map(a => a.name));
-    const [ml, amount] = field('Amount banked', 'number'), [rl, ref] = field('Slip reference'), [nl, notes] = field('Notes');
-    day.value = today();
-    const rows = waiting().map(s => ({ s, box: h('input', { type: 'checkbox' }) })), info = h('p');
-    const picked = () => rows.filter(x => x.box.checked);
+    const [ml, amount] = field('Amount on the slip', 'number'), [rl, ref] = field('Slip reference'), [nl, notes] = field('Notes');
+    const [ol, extra] = field('Of which not cash sales', 'number'), [tl, kind] = field('Type of that money', '', other), [wl, what] = field('What it is (float, payback, salary return)');
+    const [yl, reason] = field('Reason for the difference', '', ['', 'Rounding or coins', 'Counted short', 'Extra cash', 'Float kept or returned', 'Sales from another date', 'Other (write in Notes)']);
+    day.value = edit?.day || today();
+    if (edit) { setValues([[account, edit.account], [amount, edit.money_in], [ref, edit.ref], [notes, edit.notes]]); day.disabled = account.disabled = amount.disabled = true; }
+    const rows = [...waiting(), ...mine].sort((a, b) => a.day.localeCompare(b.day) || a.branch.localeCompare(b.branch))
+      .map(s => { const box = h('input', { type: 'checkbox', checked: mine.includes(s) }); return { s, box, el: h('label', { className: 'pick' }, box, `${nice(s.day)} · ${money(cash(s))}`) }; });
+    // filters only hide rows: a ticked entry stays ticked and stays in the total
+    const branches = [...new Set(rows.map(x => x.s.branch))];
+    const [bl, branch] = field('Branch', '', ['', ...branches]), [fl, from] = field('Sales from', 'date'), [ul, upto] = field('Sales to', 'date');
+    const shown = x => (!branch.value || x.s.branch === branch.value) && (!from.value || x.s.day >= from.value) && (!upto.value || x.s.day <= upto.value);
+    const cols = branches.map(b => ({ b, el: h('div', {}, h('b', {}, b), rows.filter(x => x.s.branch === b).map(x => x.el)) }));
+    const picked = () => rows.filter(x => x.box.checked), ticked = () => sum(picked().map(x => cash(x.s)));
+    const forSales = () => Math.round(((+amount.value || 0) - (+extra.value || 0)) * 100) / 100;
+    const difference = () => Math.round((forSales() - ticked()) * 100) / 100;
+    const info = h('p', { className: 'dep-total', role: 'status' }), more = h('div', { className: 'grid' }, tl, wl), why = h('div', { className: 'grid' }, yl);
     const calc = () => {
-      const t = sum(picked().map(x => cash(x.s))), diff = (+amount.value || 0) - t;
-      info.textContent = `Ticked cash sales ${money(t)}` + (amount.value ? ` · difference ${money(diff)}` : '');
+      for (const x of rows) x.el.hidden = !shown(x);
+      for (const c of cols) c.el.hidden = !rows.some(x => x.s.branch === c.b && shown(x));
+      const d = difference(), over = !!amount.value && forSales() > 0 && Math.abs(d) > rules.limit;
+      more.hidden = !(+extra.value > 0); why.hidden = !over;
+      info.textContent = `${picked().length} ticked: ${money(ticked())}` + (amount.value ? ` · for sales ${money(forSales())} · difference ${money(d)}` : '');
+      info.classList.toggle('msg', over);
     };
-    const list = h('div', {}, rows.map(x => h('label', { className: 'pick' }, x.box, `${nice(x.s.day)} · ${x.s.branch} · ${money(cash(x.s))}`)));
-    const f = form([h('div', { className: 'grid' }, dl, al, ml, rl, nl), info, h('b', {}, 'Which cash sales are in this deposit?'), list], async () => {
-      if (!(+amount.value > 0)) throw new Error('Enter the amount banked.');
-      if (Math.abs(+amount.value - sum(picked().map(x => cash(x.s)))) > 0.005 && !notes.value.trim()) throw new Error('Amount differs from ticked sales. Write the reason in Notes.');
-      ok(await sb.rpc('cd_deposit', { p_day: day.value, p_account: account.value, p_amount: +amount.value, p_ref: ref.value.trim(), p_notes: notes.value || null, p_sales: picked().map(x => x.s.id) }));
+    const button = (text, go) => h('button', { type: 'button', onclick: () => { go(); calc(); } }, text);
+    const tools = h('div', { className: 'bar' },
+      button('Suggest days', () => {
+        if (!(forSales() > 0)) return amount.focus();
+        const chosen = books.depositDays(rows.filter(shown).map(x => cash(x.s)), forSales(), rules.limit), list = rows.filter(shown);
+        rows.forEach(x => { x.box.checked = false; }); chosen.forEach(i => { list[i].box.checked = true; });
+      }),
+      button('Select all shown', () => rows.filter(shown).forEach(x => { x.box.checked = true; })),
+      button('Clear', () => rows.forEach(x => { x.box.checked = false; })));
+    const f = form([h('b', {}, edit ? `Link or correct the deposit of ${nice(edit.day)}, ${money(edit.money_in)}` : 'New deposit'),
+      h('div', { className: 'grid' }, dl, al, ml, rl, ol), more,
+      h('b', {}, 'Which cash sales are in this deposit?'), h('div', { className: 'grid' }, bl, fl, ul), tools,
+      rows.length ? h('div', { className: 'dep-cols' }, cols.map(c => c.el)) : h('p', {}, 'No cash sales are waiting to be banked.'), why, h('div', { className: 'grid' }, nl), info], async () => {
+      const sales_ = forSales(), rest = +extra.value || 0, d = difference();
+      if (!(+amount.value > 0)) throw new Error('Enter the amount on the slip.');
+      if (sales_ < 0) throw new Error('The other money is more than the slip amount.');
+      if (rest > 0 && !what.value.trim()) throw new Error('Say what the other money is.');
+      if (!sales_ && picked().length) throw new Error('Clear the ticks: none of this money is cash sales.');
+      const over = sales_ > 0 && Math.abs(d) > rules.limit;
+      if (over && !reason.value) throw new Error(`The difference is more than ${money(rules.limit)}. Choose a reason.`);
+      if (over && reason.value.startsWith('Other') && !notes.value.trim()) throw new Error('Write the reason in Notes.');
+      const kept = notes.value.replace(/^Reason: [^.]*\.\s*/, '').trim(), text = [over ? `Reason: ${reason.value}.` : '', kept].filter(Boolean).join(' ') || null;
+      const ids = picked().map(x => x.s.id);
+      const res = !edit && !rest
+        ? await sb.rpc('cd_deposit', { p_day: day.value, p_account: account.value, p_amount: sales_, p_ref: ref.value.trim(), p_notes: text, p_sales: ids })
+        : await sb.rpc('cd_deposit_save', { p_bank_id: edit?.id || null, p_day: day.value, p_account: account.value, p_ref: ref.value.trim(), p_sales: ids, p_sales_amount: sales_, p_other: rest, p_other_type: rest ? kind.value : null, p_other_notes: rest ? what.value.trim() : null, p_notes: text });
+      if (res.error && /cd_deposit_save/.test(res.error.message)) throw new Error('Run cashdesk-db/app16.sql in Supabase first.');
+      ok(res);
     });
-    f.oninput = calc; calc();
-    const short = bank.filter(b => b.type === 'Cash deposit' && b.ref).map(b => ({ b, d: b.money_in - sum(sales.filter(s => s.deposit_ref === b.ref).map(cash)) })).filter(x => Math.abs(x.d) > 0.005);
-    return [f, ...(short.length ? [h('h3', {}, 'Deposits that do not match their sales'), table([['Date', x => nice(x.b.day)], ['Slip', x => x.b.ref], ['Banked', x => money(x.b.money_in), 1], ['Over / short', x => money(x.d), 1], ['Reason', x => x.b.notes]], short.reverse())] : [])];
+    if (edit) f.lastChild.append(h('button', { type: 'button', onclick: () => draw() }, 'Cancel'));
+    f.oninput = f.onchange = calc; calc();
+
+    const held = branches.map(b => { const list = waiting().filter(s => s.branch === b); return { b, n: list.length, amount: sum(list.map(cash)), days: Math.max(0, ...list.map(age)) }; }).filter(x => x.n).sort((a, b) => b.days - a.days);
+    const uncollected = table([['Branch', x => x.b], ['Oldest', x => h('span', { className: x.days > rules.days ? 'neg' : '' }, `${x.days} day${x.days === 1 ? '' : 's'}${x.days > rules.days ? ', late' : ''}`)], ['Entries', x => x.n, 1], ['Cash', x => money(x.amount), 1]],
+      held, x => { branch.value = x.b; calc(); });
+    const history = bank.filter(b => b.type === 'Cash deposit').map(b => {
+      const linked = b.ref ? sales.filter(s => s.deposit_ref === b.ref) : [];
+      return { b, n: linked.length, d: Math.round((b.money_in - sum(linked.map(cash))) * 100) / 100 };
+    }).reverse();
+    const list = (title, items) => items.length ? [h('h3', {}, title), table([['Date', x => nice(x.b.day)], ['Slip', x => x.b.ref || 'None'], ['Banked', x => money(x.b.money_in), 1],
+      ['Over / short', x => x.n ? h('span', { className: Math.abs(x.d) > rules.limit ? 'neg' : '' }, money(x.d)) : 'Not linked', 1], ['Reason', x => x.b.notes]], items, x => draw(x.b))] : [];
+    const [ll, limit] = field('Ask for a reason above (AED)', 'number'), [gl, late] = field('Cash is late after (days)', 'number');
+    limit.value = rules.limit; late.value = rules.days;
+    return [h('div', { className: 'dep' }, f, h('div', {},
+      h('h3', {}, 'Cash not yet banked: AED ' + money(sum(waiting().map(cash)))), held.length ? uncollected : h('p', {}, 'All cash sales are banked.'),
+      list('Deposits not linked to sales (tap to link)', history.filter(x => !x.n)),
+      list('Deposits that do not match their sales (tap to correct)', history.filter(x => x.n && Math.abs(x.d) > 0.005)),
+      list('Matched deposits', history.filter(x => x.n && Math.abs(x.d) <= 0.005)),
+      panel('deposit rules', 'Deposit rules', form(h('div', { className: 'grid' }, ll, gl), () => saveSetup('deposit_rules', { limit: +limit.value || 0, days: Math.round(+late.value || 0) })))))];
   },
   Bank(row) {
     const [dl, day] = field('Date', 'date'), [al, account] = field('Account', '', setup.accounts.map(a => a.name));

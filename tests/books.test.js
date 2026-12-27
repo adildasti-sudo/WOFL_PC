@@ -138,3 +138,9 @@ test('parts and combined payments add up exactly', () => {
   assert.deepStrictEqual(left(300.3), [0, 0]);
   assert.deepStrictEqual(left(150), [0, 150.3]);
 });
+
+test('suggested days make up the deposit, oldest first', () => {
+  assert.deepEqual(books.depositDays([100, 200, 300], 300), [0, 1]);
+  assert.deepEqual(books.depositDays([100, 500, 200], 300), [0, 2]);
+  assert.deepEqual(books.depositDays([100.25, 200], 300, 5), [0, 1]);
+});

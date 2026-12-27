@@ -350,6 +350,21 @@ function pasted(text, { accounts, types, categories, sites, account, type, codes
       money_in: into || null, money_out: out || null, stmt_date: stmt, ref: c.ref || null, notes: c.notes || null } };
   });
 }
+// which waiting cash amounts (oldest first) make up a deposit: exact within the limit if possible
+books.depositDays = (amounts, target, limit = 0) => {
+  let run = 0;
+  for (let i = 0; i < amounts.length; i++) { run += amounts[i]; if (Math.abs(run - target) <= limit + 0.005) return amounts.slice(0, i + 1).map((_, n) => n); }
+  // otherwise the closest total not above the deposit, keeping the older entry when two combinations tie
+  const sums = new Map([[0, []]]), top = Math.round((target + limit) * 100);
+  amounts.forEach((v, i) => {
+    for (const [total, used] of [...sums]) {
+      const next = total + Math.round(v * 100);
+      if (next <= top && !sums.has(next) && sums.size < 100000) sums.set(next, [...used, i]);
+    }
+  });
+  const want = Math.round(target * 100);
+  return [...sums].reduce((best, x) => Math.abs(x[0] - want) < Math.abs(best[0] - want) ? x : best)[1];
+};
 books.pasted = pasted;
 books.allocate = allocate;
 root.books = books;

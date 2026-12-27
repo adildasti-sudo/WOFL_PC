@@ -44,6 +44,12 @@ button.card{text-align:left;white-space:normal;padding:12px}button.card.on{backg
 .moves input,.moves button{min-height:34px}
 @media(min-width:1100px){.month .top{grid-template-columns:minmax(0,1fr) 300px}.month .pair{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:700px){.month .tools>*{flex:1 1 100%}.month .tools select{width:100%}.days .items{min-width:340px;flex-wrap:nowrap}}
+/* Deposit tab */
+.dep{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;align-items:start}.dep>div{min-width:0}.dep h3{margin:0 0 8px;font-size:16px}.dep h3:not(:first-child){margin-top:14px}.dep>form{margin:0}.dep>form>b{display:block;margin:8px 0}
+.dep .scroll{max-height:320px;margin:0}.dep th,.dep td{padding:6px 8px}.dep td:last-child{white-space:normal;min-width:160px}.dep details{margin-top:14px}
+.dep-cols{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:4px 12px;margin-top:10px;max-height:45vh;overflow:auto}.dep-cols b{display:block;padding:4px 0;border-bottom:1px solid var(--line)}.dep-cols .pick{font-variant-numeric:tabular-nums;padding:3px 0}.dep .pick[hidden],.dep [hidden]{display:none}
+.dep-total{position:sticky;bottom:0;background:var(--card);margin:8px 0 0;padding:8px 0;border-top:1px solid var(--line);font-weight:700}
+@media(min-width:1100px){.dep{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media print{.over,#menu,nav,form,a,.noprint{display:none}.scroll{max-height:none;overflow:visible}body{background:#fff;color:#000}body.side main,main{margin:0;padding:0}}a{color:var(--soft)}
 </style>
 <script>try{document.documentElement.dataset.theme=localStorage.getItem("wofl-appearance")||(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light")}catch(e){}</script></head>
