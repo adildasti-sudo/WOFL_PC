@@ -468,48 +468,46 @@ for (const type of ['dragover', 'drop']) addEventListener(type, e => {
   if (type === 'drop' && tab === 'Sales' && setup && e.dataTransfer.files.length) readReports([...e.dataTransfer.files]);
 });
 
-// the Bank list, with ticks to delete several entries at once
-const bankTicks = new Set();
-let bankAll = false;
-function bankList(after) {
-  const rows = (bankAll ? [...bank] : bank.slice(-200)).reverse(), boxes = [];
-  for (const id of bankTicks) if (!rows.some(r => r.id === id)) bankTicks.delete(id);
+// a list with ticks to delete several entries at once
+const ticks = { cd_bank: new Set(), cd_sales: new Set() }, showAll = {};
+function tickList({ name, all: entries, latest, cols, totals, warning, locked = () => false }) {
+  const rows = (showAll[name] ? [...entries] : entries.slice(-latest)).reverse(), open = rows.filter(r => !locked(r)), chosenIds = ticks[name], boxes = new Map();
+  for (const id of chosenIds) if (!open.some(r => r.id === id)) chosenIds.delete(id);
   const info = h('span'), warn = h('p', { className: 'msg' }), msg = h('span', { className: 'msg', role: 'status' });
   const all = h('button', { type: 'button' }), del = h('button', { type: 'button' });
   const update = () => {
-    const chosen = rows.filter(r => bankTicks.has(r.id));
-    info.textContent = chosen.length ? `${chosen.length} selected · In ${money(sum(chosen.map(r => r.money_in)))} · Out ${money(sum(chosen.map(r => r.money_out)))}` : '';
-    warn.textContent = chosen.some(r => r.type === 'Cash deposit') ? 'Deleting a cash deposit puts its sales back to "not banked".' : '';
-    all.textContent = chosen.length === rows.length && rows.length ? 'Clear selection' : 'Select all shown';
+    const chosen = open.filter(r => chosenIds.has(r.id));
+    info.textContent = chosen.length ? `${chosen.length} selected · ${totals(chosen)}` : '';
+    warn.textContent = warning(chosen, rows);
+    all.textContent = open.length && chosen.length === open.length ? 'Clear selection' : 'Select all shown';
     del.textContent = 'Delete selected'; del.disabled = !chosen.length;
   };
   all.onclick = () => {
-    const on = bankTicks.size < rows.length;
-    rows.forEach(r => on ? bankTicks.add(r.id) : bankTicks.delete(r.id));
-    boxes.forEach(b => { b.checked = on; });
+    const on = chosenIds.size < open.length;
+    for (const r of open) { on ? chosenIds.add(r.id) : chosenIds.delete(r.id); boxes.get(r.id).checked = on; }
     update();
   };
   del.onclick = async () => {
-    if (!del.textContent.startsWith('Tap again')) { del.textContent = `Tap again to delete ${bankTicks.size}`; return; }
+    if (!del.textContent.startsWith('Tap again')) { del.textContent = `Tap again to delete ${chosenIds.size}`; return; }
     del.disabled = true; msg.textContent = 'Deleting…';
     try {
-      const ids = [...bankTicks];
-      for (let from = 0; from < ids.length; from += 500) ok(await sb.from('cd_bank').delete().in('id', ids.slice(from, from + 500)));
-      bankTicks.clear(); await reload(); draw();
+      const ids = [...chosenIds];
+      for (let from = 0; from < ids.length; from += 500) ok(await sb.from(name).delete().in('id', ids.slice(from, from + 500)));
+      chosenIds.clear(); await reload(); draw();
     } catch (e) { await reload(); draw(); alert(e.message); }
   };
   const tick = r => {
-    const b = h('input', { type: 'checkbox', checked: bankTicks.has(r.id), ariaLabel: 'Select this entry', onclick: e => e.stopPropagation(),
-      onchange: () => { b.checked ? bankTicks.add(r.id) : bankTicks.delete(r.id); update(); } });
+    const b = h('input', { type: 'checkbox', checked: chosenIds.has(r.id), disabled: locked(r), ariaLabel: 'Select this entry', onclick: e => e.stopPropagation(),
+      onchange: () => { b.checked ? chosenIds.add(r.id) : chosenIds.delete(r.id); update(); } });
     b.style.cssText = 'width:22px;min-height:22px;margin:0 8px 0 0;vertical-align:middle';
-    boxes.push(b);
+    boxes.set(r.id, b);
     return b;
   };
-  const list = table([['Date', r => [tick(r), nice(r.day)]], ['Account', r => r.account], ['Type', r => r.type], ['Channel', r => r.category], ['In', r => r.money_in && money(r.money_in), 1],
-    ['Out', r => r.money_out && money(r.money_out), 1], ['Balance', r => money(after.get(r.id)), 1], ['Payee / notes', r => r.payee || r.notes]], rows, draw);
+  const [first, ...rest] = cols;
+  const list = table([[first[0], r => [tick(r), first[1](r)]], ...rest], rows, draw);
   update();
   return [h('div', { className: 'card' }, h('div', { className: 'bar' }, all, del,
-    bank.length > 200 ? h('button', { type: 'button', onclick: () => { bankAll = !bankAll; draw(); } }, bankAll ? 'Show latest 200' : `Show all ${bank.length}`) : '', info, msg), warn), list];
+    entries.length > latest ? h('button', { type: 'button', onclick: () => { showAll[name] = !showAll[name]; draw(); } }, showAll[name] ? `Show latest ${latest}` : `Show all ${entries.length}`) : '', info, msg), warn), list];
 }
 
 const write = async (name, row, id) => {
@@ -1483,8 +1481,11 @@ const screens = {
     }, row && (async () => { ok(await sb.from('cd_sales').delete().eq('id', row.id)); }));
     day.onchange = branch.onchange = () => { const r = !row && sales.find(s => s.day === day.value && s.branch === branch.value); if (r) draw(r); };
     add();
-    return [...importCard, f, ...[lines].flat(), table([['Date', r => nice(r.day)], ['Branch', r => r.branch], ...setup.channels.filter(c => sales.some(s => s.amounts[c.name])).map(c => [c.name, r => r.amounts[c.name] ? money(r.amounts[c.name]) : '', 1]),
-      ['Total incl. VAT', r => money(gross(r)), 1], ['VAT 5%', r => money(vatOf(gross(r))), 1], ['Excl. VAT', r => money(exVat(gross(r))), 1], ['Deposit', r => r.deposit_ref || '']], sales.slice(-120).reverse(), draw)];
+    return [...importCard, f, ...[lines].flat(), ...tickList({ name: 'cd_sales', all: sales, latest: 120, locked: s => !!s.deposit_ref,
+      totals: chosen => `Sales ${money(sum(chosen.map(gross)))}. Their imported checks are deleted too.`,
+      warning: (chosen, rows) => rows.some(s => s.deposit_ref) ? 'Banked entries cannot be ticked. Delete the deposit in Bank first.' : '',
+      cols: [['Date', r => nice(r.day)], ['Branch', r => r.branch], ...setup.channels.filter(c => sales.some(s => s.amounts[c.name])).map(c => [c.name, r => r.amounts[c.name] ? money(r.amounts[c.name]) : '', 1]),
+      ['Total incl. VAT', r => money(gross(r)), 1], ['VAT 5%', r => money(vatOf(gross(r))), 1], ['Excl. VAT', r => money(exVat(gross(r))), 1], ['Deposit', r => r.deposit_ref || '']] })];
   },
   Deposit(row) {
     const rules = { limit: 5, days: 3, ...setup.deposit_rules }, edit = row?.id ? row : null;
@@ -1590,7 +1591,11 @@ const screens = {
     }, row?.id && (async () => { ok(await sb.from('cd_bank').delete().eq('id', row.id)); }));
     const run = Object.fromEntries(setup.accounts.map(a => [a.name, +a.opening])), after = new Map();
     for (const b of bank) after.set(b.id, run[b.account] = (run[b.account] || 0) + (+b.money_in || 0) - (+b.money_out || 0));
-    return [...(row ? [] : [pasteBank()]), f, ...bankList(after)];
+    return [...(row ? [] : [pasteBank()]), f, ...tickList({ name: 'cd_bank', all: bank, latest: 200,
+      totals: chosen => `In ${money(sum(chosen.map(r => r.money_in)))} · Out ${money(sum(chosen.map(r => r.money_out)))}`,
+      warning: chosen => chosen.some(r => r.type === 'Cash deposit') ? 'Deleting a cash deposit puts its sales back to "not banked".' : '',
+      cols: [['Date', r => nice(r.day)], ['Account', r => r.account], ['Type', r => r.type], ['Channel', r => r.category], ['In', r => r.money_in && money(r.money_in), 1],
+        ['Out', r => r.money_out && money(r.money_out), 1], ['Balance', r => money(after.get(r.id)), 1], ['Payee / notes', r => r.payee || r.notes]] })];
   },
   Cheques(row) {
     const [dl, day] = field('Cheque date', 'date'), [no, num] = field('Cheque no.'), [pl, payee] = field('Payee'), [al, amount] = field('Amount', 'number');
