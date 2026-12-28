@@ -361,21 +361,13 @@ function pettyPurchases(vendor) {
   return box;
 }
 
-let poEdit = null;
-const poStatus = p => p.cancelled ? 'Cancelled' : bills.some(b => b.po_no === p.po_no) ? 'Billed' : 'Open';
-function purchase(v) {
-  const p = poEdit?.supplier === v.name ? poEdit : null, co = setup.company || {};
-  const [dl, day] = field('PO date', 'date'), [nl, no] = field('PO no.'), [el, due] = field('Delivery date', 'date'), [tl, to] = field('Deliver to (branch)', '', ['', ...active(setup.branches)]);
-  const [ql, quote] = field('Quotation ref.'), [ml, terms] = field('Payment terms'), [vl, vat] = field('VAT %', '', ['5', '0']), [xl, notes] = field('Notes / conditions');
-  setValues([[day, p?.day || today()], [no, p?.po_no || 'PO-' + String(Math.max(0, ...pos.map(x => +x.po_no.replace(/\D/g, ''))) + 1).padStart(4, '0')],
-    [due, p?.delivery_date], [to, p?.branch], [quote, p?.quote_ref], [terms, p ? p.terms : v.terms_days ? v.terms_days + ' days from invoice' : 'Cash'], [vat, p ? String(+p.vat_rate) : v.not_vat ? '0' : '5'], [notes, p?.notes]]);
-  const lines = [], box = h('div', {}), total = h('p', { className: 'big' });
+// item lines, shared by purchase orders and bills
+function itemLines(show) {
+  const lines = [], box = h('div', {});
   const clean = () => lines.filter(l => l[0].value).map(([item, desc, qty, unit, price]) => {
     const x = pItems.find(y => y.id === item.value);
     return { itemId: x?.id || null, item: x?.name || item.selectedOptions[0].text, description: desc.value.trim(), qty: +qty.value, unit: unit.value, factor: unitsOf(x).find(u => u.label === unit.value)?.factor || 1, price: +price.value };
   });
-  const sums = () => { const net = Math.round(sum(clean().map(l => l.qty * l.price)) * 100) / 100, tax = Math.round(net * vat.value) / 100; return { net, tax, gross: Math.round((net + tax) * 100) / 100 }; };
-  const show = () => { const t = sums(); total.textContent = `Subtotal ${money(t.net)} · VAT ${money(t.tax)} · Total ${money(t.gross)}`; };
   const usable = pItems.filter(x => x.active && x.status === 'approved');
   const add = (l = {}) => {
     const item = h('select', {}, new Option('— choose item —', ''), usable.map(x => new Option(`${x.name} (${uomName(x.uom_id)})`, x.id)));
@@ -391,6 +383,20 @@ function purchase(v) {
     item.onchange = () => { const x = usable.find(y => y.id === item.value); f[0][1].value = x?.description || ''; fillUnits(); f[2][1].onchange(); };
     lines.push([item, ...f.map(x => x[1])]); box.append(h('div', { className: 'grid' }, h('label', {}, 'Item', item), f.map(x => x[0])));
   };
+  return { box, add, clean, usable };
+}
+let poEdit = null;
+const poStatus = p => p.cancelled ? 'Cancelled' : bills.some(b => b.po_no === p.po_no) ? 'Billed' : 'Open';
+function purchase(v) {
+  const p = poEdit?.supplier === v.name ? poEdit : null, co = setup.company || {};
+  const [dl, day] = field('PO date', 'date'), [nl, no] = field('PO no.'), [el, due] = field('Delivery date', 'date'), [tl, to] = field('Deliver to (branch)', '', ['', ...active(setup.branches)]);
+  const [ql, quote] = field('Quotation ref.'), [ml, terms] = field('Payment terms'), [vl, vat] = field('VAT %', '', ['5', '0']), [xl, notes] = field('Notes / conditions');
+  setValues([[day, p?.day || today()], [no, p?.po_no || 'PO-' + String(Math.max(0, ...pos.map(x => +x.po_no.replace(/\D/g, ''))) + 1).padStart(4, '0')],
+    [due, p?.delivery_date], [to, p?.branch], [quote, p?.quote_ref], [terms, p ? p.terms : v.terms_days ? v.terms_days + ' days from invoice' : 'Cash'], [vat, p ? String(+p.vat_rate) : v.not_vat ? '0' : '5'], [notes, p?.notes]]);
+  const total = h('p', { className: 'big' });
+  const sums = () => { const net = Math.round(sum(clean().map(l => l.qty * l.price)) * 100) / 100, tax = Math.round(net * vat.value) / 100; return { net, tax, gross: Math.round((net + tax) * 100) / 100 }; };
+  const show = () => { const t = sums(); total.textContent = `Subtotal ${money(t.net)} · VAT ${money(t.tax)} · Total ${money(t.gross)}`; };
+  const { box, add, clean, usable } = itemLines(() => show());
   (p?.lines?.length ? p.lines : [{}]).forEach(add); vat.onchange = show; show();
   const delivery = h('div', {});
   const body = h('div', {}, h('div', { className: 'grid' }, dl, nl, el, tl, ql, ml, vl, xl), h('h3', {}, 'Items'), usable.length ? '' : h('p', { className: 'msg' }, petty ? 'No active items. Create them under Items.' : 'Sign in on the Admin page to load items.'), box,
@@ -538,16 +544,60 @@ function actions() {
 }
 function vendorBills(vendor, row, po) {
     const [dl, day] = field('Invoice date', 'date'), [il, inv] = field('Invoice no.');
-    const [al, amount] = field('Amount', 'number'), [ul, due] = field('Due date', 'date'), [bl, branch] = field('Branch', '', ['', ...active(setup.sites)]), [nl, notes] = field('Notes');
+    const [al, amount] = field('Total amount', 'number'), [ul, due] = field('Due date', 'date'), [bl, branch] = field('Branch', '', ['', ...active(setup.sites)]), [nl, notes] = field('Notes');
     if (row) setValues([[day, row.day], [inv, row.invoice_no], [amount, row.gross], [due, row.due], [branch, row.branch], [notes, row.notes]]);
     else day.value = today();
     day.onchange = () => { if (day.value) due.value = new Date(Date.parse(day.value) + vendor.terms_days * 864e5).toISOString().slice(0, 10); };
     if (!row) day.onchange();
-    if (po) { setValues([[branch, po.branch], [notes, po.notes]]); amount.value = po.amount; }
-    const f = form(h('div', { className: 'grid' }, dl, il, al, ul, bl, nl), async () => {
+    if (po) setValues([[branch, po.branch], [notes, po.notes]]);
+    // two tabs on one bill: stock items, and amounts posted straight to accounts
+    const src = row || po || {}, [vl, vat] = field('VAT % on items', '', ['5', '0']), accounts = [], accountBox = h('div', {});
+    vat.value = String(+(src.vat_rate ?? (vendor.not_vat ? 0 : 5)));
+    const cents = v => Math.round(v * 100) / 100;
+    const accountClean = () => accounts.filter(([a, , n]) => a.value || +n.value).map(([a, memo, n, v]) => ({ account: a.value, memo: memo.value.trim(), amount: +n.value, vat_rate: +v.value }));
+    const totals = () => {
+      const net = cents(sum(items.clean().map(l => l.qty * l.price))), item = cents(net + cents(net * vat.value / 100));
+      const direct = cents(sum(accountClean().map(l => cents(l.amount * (1 + l.vat_rate / 100)))));
+      return { item, direct, all: cents(item + direct) };
+    };
+    const summary = h('p', { className: 'big' });
+    const show = () => {
+      const t = totals(), used = items.clean().length || accountClean().length;
+      amount.readOnly = !!used;
+      if (used) amount.value = t.all;
+      else if (amount.dataset.lines) amount.value = '';
+      amount.dataset.lines = used ? '1' : '';
+      summary.textContent = used ? `Items ${money(t.item)} + Accounts ${money(t.direct)} = Total ${money(t.all)} (incl. VAT)` : '';
+    };
+    const items = itemLines(() => show());
+    const addAccount = (l = {}) => {
+      const f = [accountField('Account'), field('Memo'), field('Amount before VAT', 'number'), field('VAT %', '', ['5', '0'])];
+      if (l.account && ![...f[0][1].options].some(o => o.value === l.account)) f[0][1].add(new Option(accountName(l.account), l.account));
+      setValues([[f[0][1], l.account], [f[1][1], l.memo]]);
+      f[2][1].value = l.amount ?? ''; f[2][1].min = ''; f[3][1].value = String(l.vat_rate ?? (vendor.not_vat ? 0 : 5));
+      f.forEach(([, i]) => { i.oninput = i.onchange = show; });
+      accounts.push(f.map(x => x[1])); accountBox.append(h('div', { className: 'grid' }, f.map(x => x[0])));
+    };
+    (src.lines?.length ? src.lines : [{}]).forEach(items.add);
+    (row?.account_lines?.length ? row.account_lines : [{}]).forEach(addAccount);
+    const itemTab = h('div', {}, items.usable.length ? '' : h('p', { className: 'msg' }, petty ? 'No active items. Create them under Items.' : 'Sign in on the Admin page to load items.'), vl, items.box, h('button', { type: 'button', onclick: () => items.add() }, '+ Add item'));
+    const accountTab = h('div', {}, accountBox, h('button', { type: 'button', onclick: () => addAccount() }, '+ Add account line'));
+    const tabs = [['Items', itemTab], ['Accounts', accountTab]].map(([name, body]) => [h('button', { type: 'button' }, name), body]);
+    const open = n => tabs.forEach(([b, body], m) => { b.className = m === n ? 'on' : ''; body.style.display = m === n ? '' : 'none'; });
+    tabs.forEach(([b], n) => { b.onclick = () => open(n); });
+    open(0); vat.onchange = show;
+    // an older bill with only a total keeps it until lines are typed
+    if (po && !po.lines?.length) amount.value = po.amount;
+    show();
+    const f = form(h('div', {}, h('div', { className: 'grid' }, dl, il, ul, bl, nl), h('div', { className: 'bar' }, tabs.map(t => t[0])), tabs.map(t => t[1]), summary, h('div', { className: 'grid' }, al)), async () => {
+      const lines = items.clean(), account_lines = accountClean();
+      if (lines.some(l => !(l.qty > 0) || !(l.price > 0))) throw new Error('Enter a quantity and price for every item.');
+      if (account_lines.some(l => !l.account || !l.amount)) throw new Error('Choose an account and enter an amount on every account line.');
+      // lines are only sent when used, so plain bills save as before
+      const extra = lines.length || account_lines.length || row?.lines?.length || row?.account_lines?.length ? { lines, account_lines, vat_rate: +vat.value } : {};
       if (!day.value || !inv.value.trim() || !(+amount.value)) throw new Error('Enter date, invoice no. and amount.');
       if ([...bills, ...credits].some(b => b.invoice_no === inv.value.trim() && b.id !== row?.id)) throw new Error('This invoice number is already entered.');
-      await write('cd_bills', { po_no: po?.po_no || row?.po_no || null, day: day.value, invoice_no: inv.value.trim(), supplier: vendor.name, amount: +amount.value, due: due.value || null, branch: branch.value || null, notes: notes.value || null }, row?.id);
+      await write('cd_bills', { ...extra, po_no: po?.po_no || row?.po_no || null, day: day.value, invoice_no: inv.value.trim(), supplier: vendor.name, amount: +amount.value, due: due.value || null, branch: branch.value || null, notes: notes.value || null }, row?.id);
       mode = '';
     }, row && (async () => { ok(await sb.from('cd_bills').delete().eq('id', row.id)); }));
     if (row && owing(row) > 0) f.lastChild.append(h('button', { type: 'button', onclick: () => { tab = 'Bank'; draw({ day: today(), account: setup.accounts[0].name, type: 'Supplier payment',

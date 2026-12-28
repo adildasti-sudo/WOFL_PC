@@ -78,17 +78,22 @@ function books({ setup, sales, bank, bills, cheques, statements }, to, log) {
     flow(cat, out, b);
     cost(cat, b.site, out, b);
   }
-  const settle = (item, recognised, cat) => {
+  const settle = (item, recognised, cat, parts) => {
     const paid = n(linked.get(item));
-    flow(cat, paid, item); t.prepaid += Math.max(0, paid - recognised); t.payables += Math.max(0, recognised - paid);
+    // a split bill shares its payment across its accounts
+    if (parts && recognised) for (const [c, v] of parts) flow(c, paid * v / recognised, item);
+    else flow(cat, paid, item); t.prepaid += Math.max(0, paid - recognised); t.payables += Math.max(0, recognised - paid);
     note('prepaid', item, Math.max(0, paid - recognised)); note('payables', item, Math.max(0, recognised - paid));
   };
   const supplierCategory = Object.fromEntries((setup.suppliers || []).map(s => [s.name, s.category]));
   for (const b of bills) {
     const r = b.day <= to ? n(b.amount) : 0;
     // bills dated before the start are opening payables, not this period's cost
-    if (b.day < start) { t.preStart += r; note('preStart', b, r); } else cost(supplierCategory[b.supplier], b.branch, r, b);
-    t.billsDue += Math.max(0, r - n(linked.get(b))); settle(b, r, supplierCategory[b.supplier]);
+    // account lines go to their own accounts; items and anything left go to the vendor's account
+    const main = supplierCategory[b.supplier], own = (b.account_lines || []).map(l => [l.account, Math.round(n(l.amount) * (100 + n(l.vat_rate))) / 100]);
+    const parts = own.length ? [...own, [main, n(b.amount) - own.reduce((a, x) => a + x[1], 0)]] : [[main, r]];
+    if (b.day < start) { t.preStart += r; note('preStart', b, r); } else if (r) for (const [c, v] of parts) cost(c, b.branch, v, b);
+    t.billsDue += Math.max(0, r - n(linked.get(b))); settle(b, r, main, own.length && parts);
   }
   for (const c of cheques) {
     const amount = n(c.amount), deposit = c.lease_type === 'Security Deposit' || (!c.lease_type && /deposit/i.test(c.notes || ''));

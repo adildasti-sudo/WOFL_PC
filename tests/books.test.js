@@ -144,3 +144,10 @@ test('suggested days make up the deposit, oldest first', () => {
   assert.deepEqual(books.depositDays([100, 500, 200], 300), [0, 2]);
   assert.deepEqual(books.depositDays([100.25, 200], 300, 5), [0, 1]);
 });
+
+test('a bill with account lines posts each line to its account', () => {
+  const t = run({ bills: [{ ...bill, amount: 1000, account_lines: [{ account: 'Utilities', amount: 200, vat_rate: 5 }] }] });
+  assert.equal(t.costs.Utilities, 210);
+  assert.equal(t.costs.Food, 790);
+  balanced(t);
+});
