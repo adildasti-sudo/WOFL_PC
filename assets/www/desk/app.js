@@ -119,7 +119,7 @@ const monthField = (label, months, all) => {
 
 // an inactive branch keeps its old entries but is no longer offered for new ones
 const inactive = () => setup.inactive || [];
-const tracking = () => setup.track_branches !== false;
+const tracking = () => setup?.track_branches !== false;
 const salesBranches = () => tracking() ? active(setup.branches) : ['Main'];
 const active = list => list.filter(b => !inactive().includes(b));
 const saveSetup = async (key, value) => ok(await sb.from('cd_setup').upsert({ key, value }));
