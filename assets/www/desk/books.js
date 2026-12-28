@@ -75,6 +75,41 @@ function salesReport(rows) {
   return { location, txns, total, other };
 }
 
+// Talabat's order report (CSV), one row per order
+function talabatReport(rows) {
+  const head = (rows[0] || []).map(c => String(c ?? '').replace(/^\uFEFF/, '').trim()), col = Object.fromEntries(head.map((c, i) => [c, i]));
+  for (const c of ['Restaurant name', 'Order ID', 'Order status', 'Order received at', 'Subtotal', 'Commission', 'Estimated earnings'])
+    if (!(c in col)) throw new Error(`Not a Talabat order report: no "${c}" column.`);
+  const orders = rows.slice(1).filter(r => r && r[col['Order ID']]).map(r => {
+    const get = k => String(r[col[k]] ?? '').trim(), num = k => +get(k).replace(/,/g, '') || 0;
+    // some orders (dine out) have only a delivered time
+    const at = /^(\d{4}-\d\d-\d\d) (\d\d:\d\d)/.exec(['Order received at', 'Accepted at', 'Delivered at', 'Cancelled at'].map(k => col[k] === undefined ? '' : get(k)).find(Boolean) || '');
+    if (!at) throw new Error(`Order ${get('Order ID')}: the date cannot be read.`);
+    const cancelled = /cancel/i.test(get('Order status'));
+    return { id: get('Order ID'), restaurant: get('Restaurant name'), day: at[1], time: at[2], payment: get('Payment type'), cancelled,
+      subtotal: num('Subtotal'), less: num('Discount Funded by you') + num('Voucher Funded by you'), commission: num('Commission'), net: num('Estimated earnings'),
+      // Talabat leaves a new order's money blank or zero until it has worked it out
+      pending: !cancelled && !num('Commission') && !num('Estimated earnings') };
+  });
+  if (!orders.length) throw new Error('The report has no orders.');
+  if (new Set(orders.map(o => o.id)).size !== orders.length) throw new Error('The report repeats an order.');
+  return orders;
+}
+// pairs each order (with its branch) to one POS transaction: same branch, day and amount, nearest time
+function matchOrders(orders, txns, channel) {
+  const mins = x => +x.slice(0, 2) * 60 + +x.slice(3, 5), cents = v => Math.round(v * 100), pairs = [];
+  for (const o of orders) if (!o.cancelled) for (const x of txns) {
+    if (x.branch !== o.branch || x.day !== o.day || x.status !== 'PAID') continue;
+    if (cents(x.total) !== cents(o.subtotal) && cents(x.total) !== cents(o.subtotal - o.less)) continue;
+    const gap = Math.abs(mins(x.time || '00:00') - mins(o.time)), other = x.channel !== channel;
+    // a sale keyed under another channel counts only when it is close in time
+    if (!other || gap <= 90) pairs.push({ o, x, rank: (other ? 10000 : 0) + gap });
+  }
+  const found = new Map(), used = new Set();
+  for (const p of pairs.sort((a, b) => a.rank - b.rank)) if (!found.has(p.o) && !used.has(p.x)) { found.set(p.o, p.x); used.add(p.x); }
+  return { found, used };
+}
+
 function books({ setup, sales, bank, bills, cheques, statements }, to, log) {
   const note = (key, item, v) => { if (log && v) log.push([key, item, v]); };
   const start = setup.opening?.start || '2026-10-01', prepaidOpening = n(setup.opening?.prepayments);
@@ -530,6 +565,8 @@ books.compare = (was, now) => {
 books.pasted = pasted;
 books.allocate = allocate;
 books.salesReport = salesReport;
+books.talabatReport = talabatReport;
+books.matchOrders = matchOrders;
 books.matchName = matchName;
 books.vatPart = vatPart;
 root.books = books;

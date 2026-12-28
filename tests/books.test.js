@@ -181,3 +181,14 @@ test('POS transaction report is read line by line and checked against its own to
 test('5% VAT is taken out of a VAT inclusive amount', () => {
   assert.deepEqual([105, 20916.15, 0].map(books.vatPart), [5, 996.01, 0]);
 });
+
+test('Talabat orders match POS sales one to one', () => {
+  const rows = [['Restaurant name', 'Order ID', 'Order status', 'Order received at', 'Subtotal', 'Commission', 'Estimated earnings'],
+    ['Wofl', '1', 'Delivered', '2026-12-01 10:00', '49.00', '12.25', '30.00'], ['Wofl', '2', 'Delivered', '2026-12-01 12:00', '49.00', '0.00', '0.00']];
+  const orders = books.talabatReport(rows).map(o => ({ ...o, branch: 'M' }));
+  const sale = { branch: 'M', day: '2026-12-01', time: '12:05', total: 49, status: 'PAID', channel: 'TALABAT' };
+  const { found } = books.matchOrders(orders, [sale], 'TALABAT');
+  assert.equal(found.size, 1);
+  assert.equal(found.get(orders[1]), sale);
+  assert.equal(orders[1].pending, true);
+});

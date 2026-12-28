@@ -446,6 +446,80 @@ function salesImport() {
     list.length ? preview : [],
     h('div', { className: 'bar' }, save, h('button', { type: 'button', onclick: () => { imp = null; draw(); } }, 'Cancel'), msg))];
 }
+// Talabat order report dropped on Aggregators: matched to POS sales; day statements saved on request
+let tal = null; // { orders, txns, picks, channel, done, error }
+async function readTalabat(file) {
+  try {
+    const book = XLSX.read(await file.text(), { type: 'string', raw: true });
+    const orders = books.talabatReport(XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]], { header: 1 }));
+    const days = orders.map(o => o.day).sort(), txns = [];
+    for (let from = 0; ; from += 1000) {
+      const page = ok(await sb.from('cd_sales_txns').select('*').gte('day', days[0]).lte('day', days[days.length - 1]).order('id').range(from, from + 999));
+      txns.push(...page);
+      if (page.length < 1000) break;
+    }
+    tal = { orders, txns, picks: {}, channel: '' };
+  } catch (e) { tal = { error: `${file.name}: ${e.message}` }; }
+  tab = 'Aggregators'; draw();
+}
+function talabatImport() {
+  const input = h('input', { type: 'file', accept: '.csv,.xlsx', hidden: true, onchange: () => input.files[0] && readTalabat(input.files[0]) });
+  const zone = h('div', { className: 'card drop' }, h('b', {}, 'Drop the Talabat order report here'),
+    h('div', { className: 'bar' }, h('button', { type: 'button', onclick: () => input.click() }, 'Choose file'), h('span', {}, 'Orders are matched to your POS sales. Nothing is saved until you press Save.')), input);
+  if (!tal) return [zone];
+  const close = h('button', { type: 'button', onclick: () => { tal = null; draw(); } }, 'Close');
+  if (tal.error || tal.done) return [zone, h('p', { role: 'status', className: tal.error ? 'msg' : '' }, tal.error || tal.done), close];
+  const saved = setup.import_map || {}, branches = salesBranches(), channels = setup.channels.map(c => c.name);
+  const branchOf = name => !tracking() ? 'Main' : tal.picks[name] || (branches.includes(saved.branches?.[name]) ? saved.branches[name] : books.matchName(name, branches, true));
+  const channel = tal.channel || channels.find(c => /talabat/i.test(c)) || '';
+  const orders = tal.orders.map(o => ({ ...o, branch: branchOf(o.restaurant) }));
+  const choose = (label, value, options, set) => { const [el, i] = field(label, '', ['', ...options]); el.style.display = ''; i.value = value || ''; i.onchange = () => { set(i.value); draw(); }; return el; };
+  const unknown = [...new Set(tal.orders.map(o => o.restaurant))].filter(n => tal.picks[n] || !branchOf(n)).map(n => choose(`Branch for "${n}"`, branchOf(n), branches, v => { tal.picks[n] = v; }));
+  if (tal.channel || !channel) unknown.push(choose('Sales channel for Talabat', channel, channels, v => { tal.channel = v; }));
+  const ready = channel && orders.every(o => o.branch);
+  const { found, used } = books.matchOrders(orders, tal.txns, channel);
+  const posDays = new Set(tal.txns.map(x => x.day + '|' + x.branch));
+  const why = o => !posDays.has(o.day + '|' + o.branch) ? 'POS report not imported for this day' : 'No POS sale with this amount';
+  const missing = orders.filter(o => !o.cancelled && !found.has(o));
+  const otherChannel = orders.filter(o => found.has(o) && found.get(o).channel !== channel);
+  // Talabat sales in the POS that the report does not have
+  const extra = tal.txns.filter(x => x.channel === channel && x.status === 'PAID' && !used.has(x) && orders.some(o => o.day === x.day && o.branch === x.branch));
+  const days = new Map();
+  for (const o of orders) {
+    const k = o.day + '|' + o.branch, d = days.get(k) || { day: o.day, branch: o.branch, count: 0, matched: 0, gross: 0, commission: 0, net: 0, pending: 0, missing: 0 };
+    d.pending += o.pending ? 1 : 0;
+    if (!o.cancelled) { d.count++; d.gross += o.subtotal; if (found.has(o)) d.matched++; else d.missing++; }
+    d.commission += o.commission; d.net += o.net;
+    days.set(k, d);
+  }
+  const list = [...days.values()].sort((a, b) => a.day.localeCompare(b.day) || String(a.branch).localeCompare(b.branch));
+  const save = list.filter(d => !d.pending), had = d => statements.find(x => x.day === d.day && x.branch === d.branch && x.channel === channel);
+  const msg = h('span', { className: 'msg', role: 'status' });
+  const go = h('button', { type: 'button', className: 'main', disabled: !ready || !save.length, onclick: async () => {
+    go.disabled = true; msg.textContent = 'Saving…';
+    try {
+      ok(await sb.from('cd_statements').upsert(save.map(d => ({ day: d.day, branch: d.branch, channel, gross: cents2(d.gross), commission: cents2(d.commission), other: cents2(d.gross - d.commission - d.net),
+        notes: `Talabat report: ${d.matched} of ${d.count} orders matched to POS` })), { onConflict: 'day,channel,branch' }));
+      if (Object.keys(tal.picks).length) await saveSetup('import_map', { ...saved, branches: { ...saved.branches, ...tal.picks } });
+      tal = { done: `Saved ${save.length} day statements.` };
+      await reload(); draw();
+    } catch (e) { msg.textContent = e.message; go.disabled = false; }
+  } }, `Save ${save.length} day statements`);
+  const orderCols = [['Date', o => nice(o.day)], ['Time', o => o.time], ['Branch', o => o.branch || o.restaurant], ['Order ID', o => o.id], ['Amount', o => money(o.subtotal), 1]];
+  const block = (title, rows, cols) => rows.length ? h('details', {}, h('summary', {}, `${title} (${rows.length})`), table(cols, rows)) : [];
+  const count = orders.filter(o => !o.cancelled).length;
+  return [zone, h('div', { className: 'card' }, h('b', {}, `${found.size} of ${count} orders matched to POS sales`),
+    unknown.length ? h('div', { className: 'grid' }, unknown) : [],
+    ready ? [
+      table([['Date', d => nice(d.day)], ['Branch', d => d.branch], ['Orders', d => d.count, 1], ['Matched', d => d.matched, 1], ['Not matched', d => d.missing || '', 1], ['Gross', d => money(d.gross), 1], ['Commission', d => money(d.commission), 1], ['Net', d => money(d.net), 1],
+        ['Status', d => d.pending ? `Not saved: ${d.pending} orders not yet worked out by Talabat` : had(d) ? 'Replaces the saved statement' : 'New']], list),
+      block('Talabat orders not found in POS', missing, [...orderCols, ['Why', why]]),
+      block('POS Talabat sales not in this report', extra, [['Date', x => nice(x.day)], ['Time', x => x.time], ['Branch', x => x.branch], ['Transaction', x => x.txn_no], ['Amount', x => money(x.total), 1]]),
+      block('Matched, but under another channel in POS', otherChannel, [...orderCols, ['Transaction', o => found.get(o).txn_no], ['POS channel', o => found.get(o).channel]]),
+      block('All matched orders', orders.filter(o => found.has(o)), [...orderCols, ['Transaction', o => found.get(o).txn_no], ['POS time', o => found.get(o).time]]),
+    ] : h('p', { className: 'msg' }, 'Choose the branch and channel to see the matching.'),
+    h('div', { className: 'bar' }, go, close, msg))];
+}
 // the transactions behind one Sales row
 function salesLines(row) {
   const box = h('div');
@@ -465,7 +539,9 @@ function salesLines(row) {
 for (const type of ['dragover', 'drop']) addEventListener(type, e => {
   if (![...e.dataTransfer?.types || []].includes('Files')) return;
   e.preventDefault();
-  if (type === 'drop' && tab === 'Sales' && setup && e.dataTransfer.files.length) readReports([...e.dataTransfer.files]);
+  if (type !== 'drop' || !setup || !e.dataTransfer.files.length) return;
+  if (tab === 'Sales') readReports([...e.dataTransfer.files]);
+  if (tab === 'Aggregators' && statements) readTalabat(e.dataTransfer.files[0]);
 });
 
 // a list with ticks to delete several entries at once
@@ -1691,7 +1767,7 @@ const screens = {
     m.value = month; pick.value = channelPick;
     m.onchange = () => { month = m.value; draw(); };
     pick.onchange = () => { channelPick = pick.value; draw(); };
-    const out = [];
+    const out = [...talabatImport()];
     if (row) {
       const x = row.st || { gross: row.booked, commission: (row.booked * rate(row.channel)).toFixed(2), other: 0 };
       const [gl, g] = field('Gross on statement', 'number'), [kl, k] = field('Commission charged', 'number'), [ol, o] = field('Other deductions'), [rl, ref] = field('Payout ref'), [nl, notes] = field('Notes');
