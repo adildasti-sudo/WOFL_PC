@@ -166,3 +166,15 @@ test('plan settings produce the budget: branch split and Expo rules', () => {
   // Expo closed: its share of payroll is not charged
   assert.deepEqual([at('2026-11', 'Insurance'), at('2026-11', 'Payroll'), at('2026-11', 'Stock'), at('2026-11', 'Owner funding'), at('2026-10', 'Loans (net in)')], [100, 60, 500, 7, -3]);
 });
+
+const report = (total, rows) => [['Transaction Report'], ['Location: Mudon (4)'], ['TOTAL REVENUE', total], ['TOTAL TRANSACTIONS', String(rows.length)], [],
+  ['Transaction #', 'Date & Time', 'Payment Method', 'Subtotal', 'Discount', 'Tax', 'Total Amount', 'Amount Paid', 'Status', 'Cashier'], ...rows];
+const line = (no, total, status = 'PAID') => [no, '26 Dec 2026 00:16', 'CARD', total, 'AED 0.00', 'AED 0.00', total, total, status, 'A'];
+test('POS transaction report is read line by line and checked against its own total', () => {
+  const r = books.salesReport(report('AED 1,033.55', [line('T1', 'AED 1,000.00'), line('T2', 'AED 33.55')]));
+  assert.deepEqual([r.location, r.total, r.txns[0].day, r.txns[0].time], ['Mudon (4)', 1033.55, '2026-12-26', '00:16']);
+  assert.throws(() => books.salesReport(report('AED 50.00', [line('T1', 'AED 40.00')])), /report says/);
+  assert.equal(books.salesReport(report('AED 40.00', [line('T1', 'AED 40.00'), line('T2', 'AED 9.00', 'VOID')])).total, 40);
+  assert.equal(books.matchName('WOFL DHM (1)', ['DHM', 'Mudon'], true), 'DHM');
+  assert.equal(books.matchName('CAREEM_DINE_OUT', ['CAREEM']), '');
+});

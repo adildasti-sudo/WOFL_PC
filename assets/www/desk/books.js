@@ -33,6 +33,46 @@ const balanceSheetOnly = b => /loan|drawing|dividend|security deposit/i.test(b.t
 // where the chart of accounts puts an entry; no type, or an expense type, is a cost
 const CLASS = { 'fixed asset': 'assets', 'other current asset': 'holdings', 'other asset': 'holdings', bank: 'holdings', 'accounts payable': 'liabilities', 'other current liability': 'liabilities', equity: 'equity', income: 'income' };
 // log (optional) collects [total, entry, amount] for every change, so a report can list what is behind a figure
+// POS "Transaction Report" sheet (rows of cells) to transactions
+const plainName = x => String(x || '').toUpperCase().replace(/\(.*?\)/g, '').replace(/WOFL/g, '').replace(/[^\p{L}\p{N}]/gu, '');
+// only an exact name is matched, or (for branches) the single name that contains it
+function matchName(value, names, loose) {
+  const v = plainName(value), exact = names.find(x => plainName(x) === v);
+  if (exact || !loose || !v) return exact || '';
+  const near = names.filter(x => plainName(x) && (plainName(x).includes(v) || v.includes(plainName(x))));
+  return near.length === 1 ? near[0] : '';
+}
+function salesReport(rows) {
+  const text = c => String(c ?? '').trim(), amount = c => Math.round((+text(c).replace(/AED|,|\s/gi, '') || 0) * 100) / 100;
+  const two = x => String(x).padStart(2, '0'), months = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+  const when = c => {
+    if (typeof c === 'number') { const d = new Date(Math.round((c - 25569) * 864e5)).toISOString(); return [d.slice(0, 10), d.slice(11, 16)]; }
+    const m = /^(\d{1,2}) ([A-Za-z]{3})[a-z]* (\d{4}),? (\d{1,2}:\d{2})/.exec(text(c)), month = m ? months.indexOf(m[2].toLowerCase()) + 1 : 0;
+    return month ? [`${m[3]}-${two(month)}-${two(m[1])}`, m[4].padStart(5, '0')] : null;
+  };
+  const head = rows.findIndex(r => r && text(r[0]) === 'Transaction #');
+  if (head < 0) throw new Error('Not a Transaction Report: no "Transaction #" heading.');
+  const top = rows.slice(0, head), cell = label => text(top.find(r => r && text(r[0]).toUpperCase().startsWith(label))?.[1]);
+  const location = text(top.find(r => r && /^Location:/i.test(text(r[0])))?.[0]).replace(/^Location:\s*/i, '');
+  if (!location) throw new Error('The report has no Location line.');
+  const col = Object.fromEntries(rows[head].map((c, n) => [text(c), n]));
+  for (const c of ['Date & Time', 'Payment Method', 'Total Amount', 'Status']) if (!(c in col)) throw new Error(`The report has no "${c}" column.`);
+  const txns = rows.slice(head + 1).filter(r => r && text(r[0])).map(r => {
+    const at = when(r[col['Date & Time']]), txn_no = text(r[0]), method = text(r[col['Payment Method']]).toUpperCase();
+    if (!at || !method) throw new Error(`Row ${txn_no}: the date or payment method cannot be read.`);
+    return { txn_no, day: at[0], time: at[1], method, subtotal: amount(r[col.Subtotal]), discount: amount(r[col.Discount]), tax: amount(r[col.Tax]),
+      total: amount(r[col['Total Amount']]), paid: amount(r[col['Amount Paid']]), status: text(r[col.Status]).toUpperCase(), cashier: text(r[col.Cashier]) };
+  });
+  if (!txns.length) throw new Error('The report has no transactions.');
+  if (new Set(txns.map(t => t.txn_no)).size !== txns.length) throw new Error('The report repeats a transaction number.');
+  const counted = txns.filter(t => t.status === 'PAID'), total = Math.round(counted.reduce((a, t) => a + t.total, 0) * 100) / 100;
+  const shown = cell('TOTAL REVENUE'), other = txns.length - counted.length;
+  // a file that was cut or edited must not be saved
+  if (shown && !other && (Math.abs(amount(shown) - total) > 0.005 || +(cell('TOTAL TRANSACTIONS') || txns.length) !== txns.length))
+    throw new Error(`The rows add to AED ${total} (${txns.length}), but the report says ${shown} (${cell('TOTAL TRANSACTIONS')}).`);
+  return { location, txns, total, other };
+}
+
 function books({ setup, sales, bank, bills, cheques, statements }, to, log) {
   const note = (key, item, v) => { if (log && v) log.push([key, item, v]); };
   const start = setup.opening?.start || '2026-10-01', prepaidOpening = n(setup.opening?.prepayments);
@@ -487,6 +527,8 @@ books.compare = (was, now) => {
 };
 books.pasted = pasted;
 books.allocate = allocate;
+books.salesReport = salesReport;
+books.matchName = matchName;
 root.books = books;
 if (typeof module !== 'undefined') module.exports = books;
 })(typeof window === 'undefined' ? {} : window);

@@ -356,6 +356,116 @@ function pasteBank() {
   return panel('paste bank', 'Paste from Excel (many entries)', f);
 }
 
+// POS transaction reports dropped on Sales: checked and shown first, saved only on Import
+let imp = null; // { reports, picks: { branches, channels }, done }
+const cents2 = n => Math.round(n * 100) / 100;
+async function readReports(files) {
+  imp = { reports: [], picks: { branches: {}, channels: {} } };
+  for (const file of files) {
+    try {
+      const book = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+      imp.reports.push({ file: file.name, ...books.salesReport(XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]], { header: 1 })) });
+    } catch (e) { imp.reports.push({ file: file.name, error: e.message }); }
+  }
+  tab = 'Sales'; draw();
+}
+function salesImport() {
+  const input = h('input', { type: 'file', multiple: true, accept: '.xlsx,.xls,.csv', hidden: true, onchange: () => input.files.length && readReports([...input.files]) });
+  const zone = h('div', { className: 'card drop' }, h('b', {}, 'Drop POS transaction reports here'),
+    h('div', { className: 'bar' }, h('button', { type: 'button', onclick: () => input.click() }, 'Choose files'), h('span', {}, 'One or more Excel files. Nothing is saved until you press Import.')), input);
+  if (!imp) return [zone];
+  if (imp.done) return [zone, h('p', { role: 'status' }, imp.done)];
+  const saved = setup.import_map || {}, branches = salesBranches(), channels = setup.channels.map(c => c.name);
+  const branchOf = location => !tracking() ? 'Main' : imp.picks.branches[location] || (branches.includes(saved.branches?.[location]) ? saved.branches[location] : books.matchName(location, branches, true));
+  const channelOf = method => imp.picks.channels[method] || (channels.includes(saved.channels?.[method]) ? saved.channels[method] : books.matchName(method, channels));
+  const good = imp.reports.filter(r => !r.error);
+  const ask = (label, name, options, picks) => {
+    const [el, i] = field(label, '', ['', ...options]);
+    el.style.display = '';
+    i.value = picks[name] || '';
+    i.onchange = () => { picks[name] = i.value; draw(); };
+    return el;
+  };
+  const unknown = [
+    ...[...new Set(good.map(r => r.location))].filter(l => imp.picks.branches[l] || !branchOf(l)).map(l => ask(`Branch for "${l}"`, l, branches, imp.picks.branches)),
+    ...[...new Set(good.flatMap(r => r.txns.map(t => t.method)))].filter(m => imp.picks.channels[m] || !channelOf(m)).map(m => ask(`Sales channel for "${m}"`, m, channels, imp.picks.channels))];
+  // one group per location and date
+  const groups = [], seen = new Set();
+  const problems = imp.reports.filter(r => r.error).map(r => `${r.file}: ${r.error}`);
+  for (const r of good) for (const day of [...new Set(r.txns.map(t => t.day))].sort()) {
+    const key = r.location + '|' + day, txns = r.txns.filter(t => t.day === day);
+    if (seen.has(key)) { problems.push(`${r.location}, ${nice(day)} is in two of these files. Keep one.`); continue; }
+    seen.add(key);
+    groups.push({ day, location: r.location, branch: branchOf(r.location), txns: txns.map(t => ({ ...t, channel: channelOf(t.method) })) });
+  }
+  // what each Sales row will hold, against what it holds now
+  const rows = new Map();
+  for (const g of groups) {
+    const key = g.day + '|' + g.branch, x = rows.get(key) || { day: g.day, branch: g.branch, location: [], amounts: {}, count: 0, skipped: 0 };
+    x.location.push(g.location);
+    for (const t of g.txns) {
+      if (t.status !== 'PAID') { x.skipped++; continue; }
+      x.count++; x.amounts[t.channel] = cents2((x.amounts[t.channel] || 0) + t.total);
+    }
+    rows.set(key, x);
+  }
+  const list = [...rows.values()].sort((a, b) => a.day.localeCompare(b.day) || String(a.branch).localeCompare(b.branch));
+  const state = x => {
+    const old = sales.find(s => s.day === x.day && s.branch === x.branch);
+    if (!x.branch) return 'Choose the branch';
+    if (!old) return 'New';
+    if (old.deposit_ref && cents2(cash(old)) !== cents2(cash(x))) {
+      problems.push(`${x.branch}, ${nice(x.day)}: cash is already deposited (${money(cash(old))}) and the report says ${money(cash(x))}. Delete the deposit in Bank first.`);
+      return 'Cash deposited';
+    }
+    return Math.abs(gross(old) - gross(x)) < 0.005 && channels.every(c => cents2(old.amounts[c] || 0) === cents2(x.amounts[c] || 0)) ? 'Same totals as saved' : `Replaces ${money(gross(old))}`;
+  };
+  const used = channels.filter(c => list.some(x => x.amounts[c]));
+  const preview = table([['Date', x => nice(x.day)], ['Branch', x => x.branch || x.location.join(', ')], ['Transactions', x => x.count, 1],
+    ...used.map(c => [c, x => x.amounts[c] ? money(x.amounts[c]) : '', 1]), ['Total', x => money(gross(x)), 1], ['Status', state]], list);
+  const skipped = sum(list.map(x => x.skipped));
+  const msg = h('span', { className: 'msg', role: 'status' });
+  const save = h('button', { type: 'button', className: 'main', disabled: !groups.length || !!problems.length || groups.some(g => !g.branch || g.txns.some(t => !t.channel)) }, `Import ${sum(groups.map(g => g.txns.length))} transactions`);
+  save.onclick = async () => {
+    save.disabled = true; msg.textContent = 'Saving…';
+    try {
+      const { error } = await sb.rpc('cd_import_sales', { p: groups.map(g => ({ ...g, txns: g.txns.map(({ method, day, ...t }) => t) })) });
+      if (error) throw error.code === 'PGRST202' ? new Error('Run cashdesk-db/app19.sql in the Cash Desk project first.') : error;
+      // remember the choices, so the same names are not asked again
+      const { branches: b, channels: c } = imp.picks;
+      if (Object.keys(b).length || Object.keys(c).length) await saveSetup('import_map', { branches: { ...saved.branches, ...b }, channels: { ...saved.channels, ...c } });
+      imp = { done: `Imported ${sum(groups.map(g => g.txns.length))} transactions, ${money(sum(list.map(gross)))} in sales.` };
+      await reload(); draw();
+    } catch (e) { msg.textContent = e.message; save.disabled = false; }
+  };
+  return [zone, h('div', { className: 'card' }, h('b', {}, `Check before import: ${money(sum(list.map(gross)))}`),
+    unknown.length ? h('div', { className: 'grid' }, unknown) : [],
+    problems.map(p => h('p', { className: 'msg' }, p)),
+    skipped ? h('p', { className: 'msg' }, `${skipped} transaction(s) not marked PAID are kept in the list but left out of the totals.`) : [],
+    list.length ? preview : [],
+    h('div', { className: 'bar' }, save, h('button', { type: 'button', onclick: () => { imp = null; draw(); } }, 'Cancel'), msg))];
+}
+// the transactions behind one Sales row
+function salesLines(row) {
+  const box = h('div');
+  (async () => {
+    const { data } = await sb.from('cd_sales_txns').select('*').eq('day', row.day).eq('branch', row.branch).order('time').order('txn_no').range(0, 1999);
+    if (!data?.length) return;
+    const total = sum(data.filter(t => t.status === 'PAID').map(t => t.total));
+    box.append(h('h3', {}, `${data.length} transactions · ${money(total)}`),
+      Math.abs(total - gross(row)) > 0.005 ? h('p', { className: 'msg' }, `The saved total is ${money(gross(row))}: it was changed by hand after the import.`) : '',
+      table([['Time', t => t.time], ['Transaction', t => t.txn_no], ['Channel', t => t.channel], ['Discount', t => +t.discount ? money(t.discount) : '', 1],
+        ['Total', t => money(t.total), 1], ['Status', t => t.status], ['Cashier', t => t.cashier], ['Location', t => t.location]], data));
+  })();
+  return box;
+}
+// files can be dropped anywhere on the Sales tab; elsewhere a stray drop must not leave the app
+for (const type of ['dragover', 'drop']) addEventListener(type, e => {
+  if (![...e.dataTransfer?.types || []].includes('Files')) return;
+  e.preventDefault();
+  if (type === 'drop' && tab === 'Sales' && setup && e.dataTransfer.files.length) readReports([...e.dataTransfer.files]);
+});
+
 const write = async (name, row, id) => {
   const res = ok(await (id ? sb.from(name).update(row).eq('id', id) : sb.from(name).insert(row)).select('id'));
   if (!res.length) throw new Error('This entry no longer exists. Reload the page.');
@@ -1308,6 +1418,7 @@ const screens = {
       queue('Cheques not yet cleared', late, late.map(matchCheque)))];
   },
   Sales(row) {
+    const importCard = row ? [] : salesImport(), lines = row ? salesLines(row) : [];
     const [dl, day] = field('Date', 'date'), [bl, branch] = field('Branch', '', salesBranches());
     const inputs = setup.channels.map(c => [c.name, ...field(c.name, 'number')]), [nl, notes] = field('Notes');
     const total = h('b'), add = () => { total.textContent = 'Total ' + money(sum(inputs.map(x => x[2].value))); };
@@ -1326,7 +1437,7 @@ const screens = {
     }, row && (async () => { ok(await sb.from('cd_sales').delete().eq('id', row.id)); }));
     day.onchange = branch.onchange = () => { const r = !row && sales.find(s => s.day === day.value && s.branch === branch.value); if (r) draw(r); };
     add();
-    return [f, table([['Date', r => nice(r.day)], ['Branch', r => r.branch], ...setup.channels.filter(c => sales.some(s => s.amounts[c.name])).map(c => [c.name, r => r.amounts[c.name] ? money(r.amounts[c.name]) : '', 1]),
+    return [...importCard, f, ...[lines].flat(), table([['Date', r => nice(r.day)], ['Branch', r => r.branch], ...setup.channels.filter(c => sales.some(s => s.amounts[c.name])).map(c => [c.name, r => r.amounts[c.name] ? money(r.amounts[c.name]) : '', 1]),
       ['Total', r => money(gross(r)), 1], ['Deposit', r => r.deposit_ref || '']], sales.slice(-120).reverse(), draw)];
   },
   Deposit(row) {
