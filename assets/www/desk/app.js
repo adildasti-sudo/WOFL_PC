@@ -493,25 +493,58 @@ function talabatImport() {
     days.set(k, d);
   }
   const list = [...days.values()].sort((a, b) => a.day.localeCompare(b.day) || String(a.branch).localeCompare(b.branch));
+  // Sales follow the report: the day's Talabat figure becomes the report's total; what differs is listed
+  for (const d of list) {
+    const mine = x => x.day === d.day && x.branch === d.branch, row = sales.find(mine), lines = [];
+    const line = (reason, ref, time, pos, talabat) => lines.push({ reason, ref, time, pos: cents2(pos), talabat: cents2(talabat) });
+    const loose = missing.filter(mine), spare = extra.filter(mine), cancelled = orders.filter(o => o.cancelled && mine(o));
+    const mins = t => +t.slice(0, 2) * 60 + +t.slice(3, 5);
+    for (const x of spare) {
+      const c = cancelled.findIndex(o => Math.abs(o.subtotal - x.total) < 0.005);
+      const near = loose.findIndex(o => Math.abs(mins(o.time) - mins(x.time || '00:00')) <= 15);
+      if (c >= 0) { cancelled.splice(c, 1); line('Cancelled by Talabat', x.txn_no, x.time, x.total, 0); }
+      else if (near >= 0 && +x.total) { const [o] = loose.splice(near, 1); line('Amount differs', `${x.txn_no} / ${o.id}`, o.time, x.total, o.subtotal); }
+      else line('In POS, not in Talabat', x.txn_no, x.time, x.total, 0);
+    }
+    for (const o of loose) line('Not in POS', o.id, o.time, 0, o.subtotal);
+    const pos = c => sum(tal.txns.filter(x => mine(x) && x.status === 'PAID' && x.channel === c).map(x => +x.total));
+    const moved = {};
+    let apart = 0;
+    for (const o of orders.filter(o => mine(o) && found.has(o))) {
+      const x = found.get(o);
+      if (Math.abs(x.total - o.subtotal) > 0.005) line('Rung after discount', x.txn_no, x.time, x.total, o.subtotal);
+      if (x.channel === channel) continue;
+      // Talabat dine out, and cash already deposited, stay where they were rung
+      if (/talabat/i.test(x.channel) || (/^cash$/i.test(x.channel) && row?.deposit_ref)) apart += +x.total;
+      else { moved[x.channel] = (moved[x.channel] || 0) + +x.total; line(`Keyed under ${x.channel}`, x.txn_no, x.time, x.total, o.subtotal); }
+    }
+    d.lines = lines;
+    // only days with a POS import are changed; worked from the till figures, so saving twice is safe
+    if (!row || d.pending || !posDays.has(d.day + '|' + d.branch)) continue;
+    const amounts = { ...row.amounts, [channel]: cents2(Math.max(0, d.gross - apart)) };
+    for (const [c, v] of Object.entries(moved)) amounts[c] = cents2(pos(c) - v);
+    d.row = row; d.amounts = amounts; d.change = cents2(gross({ amounts }) - gross(row));
+  }
   const save = list.filter(d => !d.pending), had = d => statements.find(x => x.day === d.day && x.branch === d.branch && x.channel === channel);
   const msg = h('span', { className: 'msg', role: 'status' });
   const go = h('button', { type: 'button', className: 'main', disabled: !ready || !save.length, onclick: async () => {
     go.disabled = true; msg.textContent = 'Saving…';
     try {
-      ok(await sb.from('cd_statements').upsert(save.map(d => ({ day: d.day, branch: d.branch, channel, gross: cents2(d.gross), commission: cents2(d.commission), other: cents2(d.gross - d.commission - d.net),
+      ok(await sb.from('cd_statements').upsert(save.map(d => ({ day: d.day, branch: d.branch, channel, gross: cents2(d.gross), commission: cents2(d.commission), other: cents2(d.gross - d.commission - d.net), variances: d.lines,
         notes: `Talabat report: ${d.matched} of ${d.count} orders matched to POS` })), { onConflict: 'day,channel,branch' }));
+      for (const d of save.filter(d => d.row)) ok(await sb.from('cd_sales').update({ amounts: d.amounts }).eq('id', d.row.id));
       if (Object.keys(tal.picks).length) await saveSetup('import_map', { ...saved, branches: { ...saved.branches, ...tal.picks } });
       tal = { done: `Saved ${save.length} day statements.` };
       await reload(); draw();
-    } catch (e) { msg.textContent = e.message; go.disabled = false; }
-  } }, `Save ${save.length} day statements`);
+    } catch (e) { msg.textContent = /variances/.test(e.message) ? 'Run cashdesk-db/app20.sql in the Cash Desk project first.' : e.message; go.disabled = false; }
+  } }, `Save ${save.length} days and update sales`);
   const orderCols = [['Date', o => nice(o.day)], ['Time', o => o.time], ['Branch', o => o.branch || o.restaurant], ['Order ID', o => o.id], ['Amount', o => money(o.subtotal), 1]];
   const block = (title, rows, cols) => rows.length ? h('details', {}, h('summary', {}, `${title} (${rows.length})`), table(cols, rows)) : [];
   const count = orders.filter(o => !o.cancelled).length;
   return [zone, h('div', { className: 'card' }, h('b', {}, `${found.size} of ${count} orders matched to POS sales`),
     unknown.length ? h('div', { className: 'grid' }, unknown) : [],
     ready ? [
-      table([['Date', d => nice(d.day)], ['Branch', d => d.branch], ['Orders', d => d.count, 1], ['Matched', d => d.matched, 1], ['Not matched', d => d.missing || '', 1], ['Gross', d => money(d.gross), 1], ['Commission', d => money(d.commission), 1], ['Net', d => money(d.net), 1],
+      table([['Date', d => nice(d.day)], ['Branch', d => d.branch], ['Orders', d => d.count, 1], ['Matched', d => d.matched, 1], ['Not matched', d => d.missing || '', 1], ['Gross', d => money(d.gross), 1], ['Commission', d => money(d.commission), 1], ['Net', d => money(d.net), 1], ['Sales change', d => d.change ? money(d.change) : '', 1],
         ['Status', d => d.pending ? `Not saved: ${d.pending} orders not yet worked out by Talabat` : had(d) ? 'Replaces the saved statement' : 'New']], list),
       block('Talabat orders not found in POS', missing, [...orderCols, ['Why', why]]),
       block('POS Talabat sales not in this report', extra, [['Date', x => nice(x.day)], ['Time', x => x.time], ['Branch', x => x.branch], ['Transaction', x => x.txn_no], ['Amount', x => money(x.total), 1]]),
@@ -1783,6 +1816,9 @@ const screens = {
     out.push(h('div', { className: 'card grid' }, ml, cl));
     out.push(table([['Aggregator', r => r.c], ['Booked', r => money(r.booked), 1], ['Days waiting', r => r.waiting, 1], ['Charged', r => money(r.charged), 1], ['Over / under', r => money(r.diff), 1],
       ['Net per statements', r => money(r.net), 1], ['Received', r => money(r.received), 1], ...(month ? [] : [['Still owed', r => money(r.net - r.received), 1]])], summary, r => { channelPick = r.c; draw(); }));
+    const gaps = statements.filter(x => inMonth(x.day) && (!channelPick || x.channel === channelPick)).flatMap(x => (x.variances || []).map(v => ({ ...v, day: x.day, branch: x.branch }))).sort((a, b) => a.day.localeCompare(b.day));
+    if (gaps.length) out.push(h('h3', {}, `Variance report: ${money(sum(gaps.map(v => v.talabat - v.pos)))} (Talabat less POS)`),
+      table([['Date', v => nice(v.day)], ['Time', v => v.time], ['Branch', v => v.branch], ['Reason', v => v.reason], ['Transaction / order', v => v.ref], ['POS', v => money(v.pos), 1], ['Talabat', v => money(v.talabat), 1], ['Difference', v => money(v.talabat - v.pos), 1]], gaps));
     if (channelPick) out.push(table([['Date', r => nice(r.day)], ['Branch', r => r.branch], ['Booked', r => money(r.booked), 1], ['Statement', r => r.st ? money(r.st.gross) : '', 1],
       ['Over / under', r => r.st ? money(diff(r.st)) : '', 1], ['Status', r => !r.st ? 'Waiting' : Math.abs(r.st.gross - r.booked) > 0.01 ? 'SALES DIFFER' : diff(r.st) > (setup.assumptions?.general.commTol ?? 0.5) ? 'OVERCHARGED' : 'OK']],
       lines.filter(l => l.channel === channelPick && inMonth(l.day)).reverse(), draw));
