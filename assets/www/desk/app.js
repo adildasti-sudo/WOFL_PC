@@ -2047,9 +2047,28 @@ function healthCheck() {
     result.replaceChildren(moved.length ? table([['Month', r => monthName(r.month)], ['Days changed', r => r.days, 1], ['Forecast moved', r => money(r.forecast), 1], ['Live moved', r => money(r.live), 1]], moved)
       : h('p', {}, 'No difference. Every Monthly figure matches the saved copy.'));
   };
+  // old account names still used by vendors or planned payments: move each to an account in the chart, all at once
+  const inChart = c => (setup.categories || []).some(x => x.toLowerCase() === String(c).toLowerCase());
+  const missing = new Map();
+  for (const x of items) if ((x.area === 'Vendor' || x.area === 'Planned payment') && x.row.category && !inChart(x.row.category)) {
+    const m = missing.get(x.row.category) || { vendors: [], payments: [] };
+    (x.area === 'Vendor' ? m.vendors : m.payments).push(x.row); missing.set(x.row.category, m);
+  }
+  const moves = [...missing].map(([old, m]) => { const [el, i] = accountField(`${old} (${m.vendors.length} vendor(s), ${m.payments.length} planned)`); return { m, el, i }; });
+  const replace = moves.length ? [h('h3', {}, 'Replace old account names'), form([h('p', {}, 'Choose the account to use instead. Leave a row blank to skip it.'), h('div', { className: 'grid' }, moves.map(x => x.el))], async () => {
+    const chosen = moves.filter(x => x.i.value);
+    if (!chosen.length) throw new Error('Choose at least one account.');
+    const names = new Set(chosen.flatMap(x => x.m.vendors.map(v => v.name)));
+    const old = (bills || []).filter(b => names.has(b.supplier)).length;
+    if (old && !confirm(`${old} saved bill(s) of these vendors may move to the new account in the reports. Continue?`)) throw new Error('Nothing was changed.');
+    for (const x of chosen) {
+      for (const v of x.m.vendors) await write('cd_suppliers', { category: x.i.value }, v.id);
+      for (const p of x.m.payments) await write('cd_plan', { category: x.i.value }, p.id);
+    }
+  })] : [];
   return [h('div', { className: 'card' }, h('b', {}, 'Monthly figures: safety copy'), h('p', {}, copy ? `Saved as at ${nice(copy.today)}. New or changed entries since then will show as differences.` : 'Save a copy now, before anything is changed.'),
     h('div', { className: 'bar' }, h('button', { type: 'button', className: 'main', onclick: keep }, 'Save copy'), copy ? h('button', { type: 'button', onclick: check }, 'Compare') : ''), result),
-    h('h3', {}, `${items.length} item(s) to tidy`), items.length ? table([['Area', x => x.area], ['Name', x => x.name], ['Problem', x => x.problem], ['', x => x.area === 'Branch' ? '' : fix(x)]], items) : h('p', {}, 'Everything is linked.')];
+    ...replace, h('h3', {}, `${items.length} item(s) to tidy`), items.length ? table([['Area', x => x.area], ['Name', x => x.name], ['Problem', x => x.problem], ['', x => x.area === 'Branch' ? '' : fix(x)]], items) : h('p', {}, 'Everything is linked.')];
 }
 function draw(row) {
   if (row instanceof Event) row = undefined;

@@ -447,7 +447,7 @@ books.checkSettings = (a, channels = [], weights = []) => {
 };
 // everything that is not linked or not valid; each item says where to fix it
 books.health = ({ setup, suppliers, plan, budget }) => {
-  const out = [], accounts = new Set((setup.categories || []).map(low)), vendors = new Set((suppliers || []).map(s => low(s.name)));
+  const out = [], accounts = new Set((setup.categories || []).map(low)), names = (suppliers || []).map(s => String(s.name).trim().toLowerCase()).filter(Boolean);
   const add = (area, name, problem, row) => out.push({ area, name, problem, row });
   for (const s of suppliers || []) if (s.active !== false) {
     if (!s.category) add('Vendor', s.name, 'No account linked', s);
@@ -457,7 +457,9 @@ books.health = ({ setup, suppliers, plan, budget }) => {
     const what = `${p.day} · ${p.payee}`;
     if (p.category && !accounts.has(low(p.category))) add('Planned payment', what, `Account "${p.category}" is not in the chart`, p);
     else if (!p.category) add('Planned payment', what, 'No account', p);
-    if (!vendors.has(low(p.payee))) add('Planned payment', what, 'Payee is not a vendor', p);
+    // a payee may carry a note after the vendor name, such as "Landlord - Nov 2026"
+    const payee = String(p.payee || '').trim().toLowerCase();
+    if (!names.some(v => payee === v || payee.startsWith(v + ' - '))) add('Planned payment', what, 'Payee is not a vendor', p);
   }
   const own = ['sales', 'commission', 'capex', 'owner funding', 'loans (net in)', 'rent & lease'];
   for (const line of new Set((budget || []).map(b => b.line))) if (!own.includes(low(line)) && !accounts.has(low(line))) add('Budget line', line, 'No account with this name, so actuals will not match it');
