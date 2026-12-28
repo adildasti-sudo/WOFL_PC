@@ -95,6 +95,26 @@ function talabatReport(rows) {
   if (new Set(orders.map(o => o.id)).size !== orders.length) throw new Error('The report repeats an order.');
   return orders;
 }
+// Careem's food order report (CSV). Its times are UTC; Dubai is four hours ahead.
+function careemReport(rows) {
+  const head = (rows[0] || []).map(c => String(c ?? '').replace(/^\uFEFF/, '').trim()), col = Object.fromEntries(head.map((c, i) => [c, i]));
+  for (const c of ['REFERENCE_ID', 'TRANSACTION_DATE', 'FOOD_GROSS_BASKET_AMOUNT', 'TOTAL_PAYOUT_AMOUNT', 'BILLING_PLATFORM_FEE', 'BILLING_PLATFORM_FEE_TAX', 'MERCHANT_AREA', 'STATUS'])
+    if (!(c in col)) throw new Error(`Not a Careem order report: no "${c}" column.`);
+  const orders = rows.slice(1).filter(r => r && r[col.REFERENCE_ID]).map(r => {
+    const get = k => String(r[col[k]] ?? '').trim(), num = k => +get(k).replace(/,/g, '') || 0;
+    const utc = Date.parse(get('TRANSACTION_DATE').slice(0, 19).replace(' ', 'T') + 'Z');
+    if (Number.isNaN(utc)) throw new Error(`Order ${get('REFERENCE_ID')}: the date cannot be read.`);
+    const local = new Date(utc + 4 * 3600000).toISOString(), stopped = /cancel/i.test(get('STATUS')), net = num('TOTAL_PAYOUT_AMOUNT');
+    // a cancelled order that Careem still pays for counts as a sale
+    return { id: get('REFERENCE_ID'), restaurant: get('MERCHANT_AREA'), day: local.slice(0, 10), time: local.slice(11, 16), payment: get('PAYMENT_MODE'),
+      cancelled: stopped && !(net > 0), paidCancel: stopped && net > 0, subtotal: num('FOOD_GROSS_BASKET_AMOUNT'), less: 0,
+      commission: Math.round(-(num('BILLING_PLATFORM_FEE') + num('BILLING_PLATFORM_FEE_TAX')) * 1e6) / 1e6, net, pending: false };
+  });
+  if (!orders.length) throw new Error('The report has no orders.');
+  if (new Set(orders.map(o => o.id)).size !== orders.length) throw new Error('The report repeats an order.');
+  return orders;
+}
+
 // pairs each order (with its branch) to one POS transaction: same branch, day and amount, nearest time
 function matchOrders(orders, txns, channel) {
   const mins = x => +x.slice(0, 2) * 60 + +x.slice(3, 5), cents = v => Math.round(v * 100), pairs = [];
@@ -566,6 +586,7 @@ books.pasted = pasted;
 books.allocate = allocate;
 books.salesReport = salesReport;
 books.talabatReport = talabatReport;
+books.careemReport = careemReport;
 books.matchOrders = matchOrders;
 books.matchName = matchName;
 books.vatPart = vatPart;

@@ -192,3 +192,10 @@ test('Talabat orders match POS sales one to one', () => {
   assert.equal(found.get(orders[1]), sale);
   assert.equal(orders[1].pending, true);
 });
+
+test('Careem report: Dubai time, commission with VAT, paid cancellations count', () => {
+  const rows = [['REFERENCE_ID', 'TRANSACTION_DATE', 'FOOD_GROSS_BASKET_AMOUNT', 'TOTAL_PAYOUT_AMOUNT', 'BILLING_PLATFORM_FEE', 'BILLING_PLATFORM_FEE_TAX', 'MERCHANT_AREA', 'STATUS'],
+    ['1', '2026-12-01 21:30:00.0', '105', '70', '-22', '-1.1', 'Mudon', 'Cancelled by others']];
+  const [o] = books.careemReport(rows);
+  assert.deepEqual([o.day, o.time, o.commission, o.cancelled, o.paidCancel], ['2026-12-02', '01:30', 23.1, false, true]);
+});

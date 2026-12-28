@@ -451,38 +451,42 @@ let tal = null; // { orders, txns, picks, channel, done, error }
 async function readTalabat(file) {
   try {
     const book = XLSX.read(await file.text(), { type: 'string', raw: true });
-    const orders = books.talabatReport(XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]], { header: 1 }));
+    const rows = XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]], { header: 1 });
+    const source = (rows[0] || []).some(c => String(c).includes('FOOD_GROSS_BASKET_AMOUNT')) ? 'Careem' : 'Talabat';
+    const orders = source === 'Careem' ? books.careemReport(rows) : books.talabatReport(rows);
     const days = orders.map(o => o.day).sort(), txns = [];
     for (let from = 0; ; from += 1000) {
       const page = ok(await sb.from('cd_sales_txns').select('*').gte('day', days[0]).lte('day', days[days.length - 1]).order('id').range(from, from + 999));
       txns.push(...page);
       if (page.length < 1000) break;
     }
-    tal = { orders, txns, picks: {}, channel: '' };
+    tal = { orders, txns, source, picks: {}, channel: '' };
   } catch (e) { tal = { error: `${file.name}: ${e.message}` }; }
   tab = 'Aggregators'; draw();
 }
 function talabatImport() {
   const input = h('input', { type: 'file', accept: '.csv,.xlsx', hidden: true, onchange: () => input.files[0] && readTalabat(input.files[0]) });
-  const zone = h('div', { className: 'card drop' }, h('b', {}, 'Drop the Talabat order report here'),
+  const zone = h('div', { className: 'card drop' }, h('b', {}, 'Drop a Talabat or Careem order report here'),
     h('div', { className: 'bar' }, h('button', { type: 'button', onclick: () => input.click() }, 'Choose file'), h('span', {}, 'Orders are matched to your POS sales. Nothing is saved until you press Save.')), input);
   if (!tal) return [zone];
   const close = h('button', { type: 'button', onclick: () => { tal = null; draw(); } }, 'Close');
   if (tal.error || tal.done) return [zone, h('p', { role: 'status', className: tal.error ? 'msg' : '' }, tal.error || tal.done), close];
   const saved = setup.import_map || {}, branches = salesBranches(), channels = setup.channels.map(c => c.name);
   const branchOf = name => !tracking() ? 'Main' : tal.picks[name] || (branches.includes(saved.branches?.[name]) ? saved.branches[name] : books.matchName(name, branches, true));
-  const channel = tal.channel || channels.find(c => /talabat/i.test(c)) || '';
+  const name = tal.source, channel = tal.channel || channels.find(c => c.toLowerCase() === name.toLowerCase()) || channels.find(c => c.toLowerCase().includes(name.toLowerCase())) || '';
+  // Careem has no "not worked out yet" mark, so its last day is held back until confirmed complete
+  const lastDay = tal.orders.map(o => o.day).sort().pop(), held = d => name === 'Careem' && d.day === lastDay && !tal.lastComplete;
   const orders = tal.orders.map(o => ({ ...o, branch: branchOf(o.restaurant) }));
   const choose = (label, value, options, set) => { const [el, i] = field(label, '', ['', ...options]); el.style.display = ''; i.value = value || ''; i.onchange = () => { set(i.value); draw(); }; return el; };
   const unknown = [...new Set(tal.orders.map(o => o.restaurant))].filter(n => tal.picks[n] || !branchOf(n)).map(n => choose(`Branch for "${n}"`, branchOf(n), branches, v => { tal.picks[n] = v; }));
-  if (tal.channel || !channel) unknown.push(choose('Sales channel for Talabat', channel, channels, v => { tal.channel = v; }));
+  if (tal.channel || !channel) unknown.push(choose(`Sales channel for ${name}`, channel, channels, v => { tal.channel = v; }));
   const ready = channel && orders.every(o => o.branch);
   const { found, used } = books.matchOrders(orders, tal.txns, channel);
   const posDays = new Set(tal.txns.map(x => x.day + '|' + x.branch));
   const why = o => !posDays.has(o.day + '|' + o.branch) ? 'POS report not imported for this day' : 'No POS sale with this amount';
   const missing = orders.filter(o => !o.cancelled && !found.has(o));
   const otherChannel = orders.filter(o => found.has(o) && found.get(o).channel !== channel);
-  // Talabat sales in the POS that the report does not have
+  // this aggregator's sales in the POS that the report does not have
   const extra = tal.txns.filter(x => x.channel === channel && x.status === 'PAID' && !used.has(x) && orders.some(o => o.day === x.day && o.branch === x.branch));
   const days = new Map();
   for (const o of orders) {
@@ -502,9 +506,9 @@ function talabatImport() {
     for (const x of spare) {
       const c = cancelled.findIndex(o => Math.abs(o.subtotal - x.total) < 0.005);
       const near = loose.findIndex(o => Math.abs(mins(o.time) - mins(x.time || '00:00')) <= 15);
-      if (c >= 0) { cancelled.splice(c, 1); line('Cancelled by Talabat', x.txn_no, x.time, x.total, 0); }
+      if (c >= 0) { cancelled.splice(c, 1); line(`Cancelled by ${name}`, x.txn_no, x.time, x.total, 0); }
       else if (near >= 0 && +x.total) { const [o] = loose.splice(near, 1); line('Amount differs', `${x.txn_no} / ${o.id}`, o.time, x.total, o.subtotal); }
-      else line('In POS, not in Talabat', x.txn_no, x.time, x.total, 0);
+      else line(`In POS, not in ${name}`, x.txn_no, x.time, x.total, 0);
     }
     for (const o of loose) line('Not in POS', o.id, o.time, 0, o.subtotal);
     const pos = c => sum(tal.txns.filter(x => mine(x) && x.status === 'PAID' && x.channel === c).map(x => +x.total));
@@ -514,24 +518,25 @@ function talabatImport() {
       const x = found.get(o);
       if (Math.abs(x.total - o.subtotal) > 0.005) line('Rung after discount', x.txn_no, x.time, x.total, o.subtotal);
       if (x.channel === channel) continue;
-      // Talabat dine out, and cash already deposited, stay where they were rung
-      if (/talabat/i.test(x.channel) || (/^cash$/i.test(x.channel) && row?.deposit_ref)) apart += +x.total;
+      // the aggregator's own dine out, and cash already deposited, stay where they were rung
+      if (x.channel.toLowerCase().includes(name.toLowerCase()) || (/^cash$/i.test(x.channel) && row?.deposit_ref)) apart += +x.total;
       else { moved[x.channel] = (moved[x.channel] || 0) + +x.total; line(`Keyed under ${x.channel}`, x.txn_no, x.time, x.total, o.subtotal); }
     }
+    for (const o of orders.filter(o => mine(o) && o.paidCancel)) line('Cancelled but paid', o.id, o.time, found.get(o)?.total || 0, o.subtotal);
     d.lines = lines;
     // only days with a POS import are changed; worked from the till figures, so saving twice is safe
-    if (!row || d.pending || !posDays.has(d.day + '|' + d.branch)) continue;
+    if (!row || d.pending || held(d) || !posDays.has(d.day + '|' + d.branch)) continue;
     const amounts = { ...row.amounts, [channel]: cents2(Math.max(0, d.gross - apart)) };
     for (const [c, v] of Object.entries(moved)) amounts[c] = cents2(pos(c) - v);
     d.row = row; d.amounts = amounts; d.change = cents2(gross({ amounts }) - gross(row));
   }
-  const save = list.filter(d => !d.pending), had = d => statements.find(x => x.day === d.day && x.branch === d.branch && x.channel === channel);
+  const save = list.filter(d => !d.pending && !held(d)), had = d => statements.find(x => x.day === d.day && x.branch === d.branch && x.channel === channel);
   const msg = h('span', { className: 'msg', role: 'status' });
   const go = h('button', { type: 'button', className: 'main', disabled: !ready || !save.length, onclick: async () => {
     go.disabled = true; msg.textContent = 'Saving…';
     try {
       ok(await sb.from('cd_statements').upsert(save.map(d => ({ day: d.day, branch: d.branch, channel, gross: cents2(d.gross), commission: cents2(d.commission), other: cents2(d.gross - d.commission - d.net), variances: d.lines,
-        notes: `Talabat report: ${d.matched} of ${d.count} orders matched to POS` })), { onConflict: 'day,channel,branch' }));
+        notes: `${name} report: ${d.matched} of ${d.count} orders matched to POS` })), { onConflict: 'day,channel,branch' }));
       for (const d of save.filter(d => d.row)) ok(await sb.from('cd_sales').update({ amounts: d.amounts }).eq('id', d.row.id));
       if (Object.keys(tal.picks).length) await saveSetup('import_map', { ...saved, branches: { ...saved.branches, ...tal.picks } });
       tal = { done: `Saved ${save.length} day statements.` };
@@ -545,12 +550,13 @@ function talabatImport() {
     unknown.length ? h('div', { className: 'grid' }, unknown) : [],
     ready ? [
       table([['Date', d => nice(d.day)], ['Branch', d => d.branch], ['Orders', d => d.count, 1], ['Matched', d => d.matched, 1], ['Not matched', d => d.missing || '', 1], ['Gross', d => money(d.gross), 1], ['Commission', d => money(d.commission), 1], ['Net', d => money(d.net), 1], ['Sales change', d => d.change ? money(d.change) : '', 1],
-        ['Status', d => d.pending ? `Not saved: ${d.pending} orders not yet worked out by Talabat` : had(d) ? 'Replaces the saved statement' : 'New']], list),
-      block('Talabat orders not found in POS', missing, [...orderCols, ['Why', why]]),
-      block('POS Talabat sales not in this report', extra, [['Date', x => nice(x.day)], ['Time', x => x.time], ['Branch', x => x.branch], ['Transaction', x => x.txn_no], ['Amount', x => money(x.total), 1]]),
+        ['Status', d => held(d) ? 'Not saved: last day in the file' : d.pending ? `Not saved: ${d.pending} orders not yet worked out by Talabat` : had(d) ? 'Replaces the saved statement' : 'New']], list),
+      block(`${name} orders not found in POS`, missing, [...orderCols, ['Why', why]]),
+      block(`POS ${name} sales not in this report`, extra, [['Date', x => nice(x.day)], ['Time', x => x.time], ['Branch', x => x.branch], ['Transaction', x => x.txn_no], ['Amount', x => money(x.total), 1]]),
       block('Matched, but under another channel in POS', otherChannel, [...orderCols, ['Transaction', o => found.get(o).txn_no], ['POS channel', o => found.get(o).channel]]),
       block('All matched orders', orders.filter(o => found.has(o)), [...orderCols, ['Transaction', o => found.get(o).txn_no], ['POS time', o => found.get(o).time]]),
     ] : h('p', { className: 'msg' }, 'Choose the branch and channel to see the matching.'),
+    name === 'Careem' ? h('label', { className: 'pick' }, h('input', { type: 'checkbox', checked: !!tal.lastComplete, onchange: e => { tal.lastComplete = e.target.checked; draw(); } }), `${nice(lastDay)} is complete: the report was downloaded after that day ended`) : [],
     h('div', { className: 'bar' }, go, close, msg))];
 }
 // the transactions behind one Sales row
@@ -1817,8 +1823,8 @@ const screens = {
     out.push(table([['Aggregator', r => r.c], ['Booked', r => money(r.booked), 1], ['Days waiting', r => r.waiting, 1], ['Charged', r => money(r.charged), 1], ['Over / under', r => money(r.diff), 1],
       ['Net per statements', r => money(r.net), 1], ['Received', r => money(r.received), 1], ...(month ? [] : [['Still owed', r => money(r.net - r.received), 1]])], summary, r => { channelPick = r.c; draw(); }));
     const gaps = statements.filter(x => inMonth(x.day) && (!channelPick || x.channel === channelPick)).flatMap(x => (x.variances || []).map(v => ({ ...v, day: x.day, branch: x.branch }))).sort((a, b) => a.day.localeCompare(b.day));
-    if (gaps.length) out.push(h('h3', {}, `Variance report: ${money(sum(gaps.map(v => v.talabat - v.pos)))} (Talabat less POS)`),
-      table([['Date', v => nice(v.day)], ['Time', v => v.time], ['Branch', v => v.branch], ['Reason', v => v.reason], ['Transaction / order', v => v.ref], ['POS', v => money(v.pos), 1], ['Talabat', v => money(v.talabat), 1], ['Difference', v => money(v.talabat - v.pos), 1]], gaps));
+    if (gaps.length) out.push(h('h3', {}, `Variance report: ${money(sum(gaps.map(v => v.talabat - v.pos)))} (aggregator less POS)`),
+      table([['Date', v => nice(v.day)], ['Time', v => v.time], ['Branch', v => v.branch], ['Reason', v => v.reason], ['Transaction / order', v => v.ref], ['POS', v => money(v.pos), 1], ['Aggregator', v => money(v.talabat), 1], ['Difference', v => money(v.talabat - v.pos), 1]], gaps));
     if (channelPick) out.push(table([['Date', r => nice(r.day)], ['Branch', r => r.branch], ['Booked', r => money(r.booked), 1], ['Statement', r => r.st ? money(r.st.gross) : '', 1],
       ['Over / under', r => r.st ? money(diff(r.st)) : '', 1], ['Status', r => !r.st ? 'Waiting' : Math.abs(r.st.gross - r.booked) > 0.01 ? 'SALES DIFFER' : diff(r.st) > (setup.assumptions?.general.commTol ?? 0.5) ? 'OVERCHARGED' : 'OK']],
       lines.filter(l => l.channel === channelPick && inMonth(l.day)).reverse(), draw));
