@@ -468,6 +468,50 @@ for (const type of ['dragover', 'drop']) addEventListener(type, e => {
   if (type === 'drop' && tab === 'Sales' && setup && e.dataTransfer.files.length) readReports([...e.dataTransfer.files]);
 });
 
+// the Bank list, with ticks to delete several entries at once
+const bankTicks = new Set();
+let bankAll = false;
+function bankList(after) {
+  const rows = (bankAll ? [...bank] : bank.slice(-200)).reverse(), boxes = [];
+  for (const id of bankTicks) if (!rows.some(r => r.id === id)) bankTicks.delete(id);
+  const info = h('span'), warn = h('p', { className: 'msg' }), msg = h('span', { className: 'msg', role: 'status' });
+  const all = h('button', { type: 'button' }), del = h('button', { type: 'button' });
+  const update = () => {
+    const chosen = rows.filter(r => bankTicks.has(r.id));
+    info.textContent = chosen.length ? `${chosen.length} selected · In ${money(sum(chosen.map(r => r.money_in)))} · Out ${money(sum(chosen.map(r => r.money_out)))}` : '';
+    warn.textContent = chosen.some(r => r.type === 'Cash deposit') ? 'Deleting a cash deposit puts its sales back to "not banked".' : '';
+    all.textContent = chosen.length === rows.length && rows.length ? 'Clear selection' : 'Select all shown';
+    del.textContent = 'Delete selected'; del.disabled = !chosen.length;
+  };
+  all.onclick = () => {
+    const on = bankTicks.size < rows.length;
+    rows.forEach(r => on ? bankTicks.add(r.id) : bankTicks.delete(r.id));
+    boxes.forEach(b => { b.checked = on; });
+    update();
+  };
+  del.onclick = async () => {
+    if (!del.textContent.startsWith('Tap again')) { del.textContent = `Tap again to delete ${bankTicks.size}`; return; }
+    del.disabled = true; msg.textContent = 'Deleting…';
+    try {
+      const ids = [...bankTicks];
+      for (let from = 0; from < ids.length; from += 500) ok(await sb.from('cd_bank').delete().in('id', ids.slice(from, from + 500)));
+      bankTicks.clear(); await reload(); draw();
+    } catch (e) { await reload(); draw(); alert(e.message); }
+  };
+  const tick = r => {
+    const b = h('input', { type: 'checkbox', checked: bankTicks.has(r.id), ariaLabel: 'Select this entry', onclick: e => e.stopPropagation(),
+      onchange: () => { b.checked ? bankTicks.add(r.id) : bankTicks.delete(r.id); update(); } });
+    b.style.cssText = 'width:22px;min-height:22px;margin:0 8px 0 0;vertical-align:middle';
+    boxes.push(b);
+    return b;
+  };
+  const list = table([['Date', r => [tick(r), nice(r.day)]], ['Account', r => r.account], ['Type', r => r.type], ['Channel', r => r.category], ['In', r => r.money_in && money(r.money_in), 1],
+    ['Out', r => r.money_out && money(r.money_out), 1], ['Balance', r => money(after.get(r.id)), 1], ['Payee / notes', r => r.payee || r.notes]], rows, draw);
+  update();
+  return [h('div', { className: 'card' }, h('div', { className: 'bar' }, all, del,
+    bank.length > 200 ? h('button', { type: 'button', onclick: () => { bankAll = !bankAll; draw(); } }, bankAll ? 'Show latest 200' : `Show all ${bank.length}`) : '', info, msg), warn), list];
+}
+
 const write = async (name, row, id) => {
   const res = ok(await (id ? sb.from(name).update(row).eq('id', id) : sb.from(name).insert(row)).select('id'));
   if (!res.length) throw new Error('This entry no longer exists. Reload the page.');
@@ -1546,8 +1590,7 @@ const screens = {
     }, row?.id && (async () => { ok(await sb.from('cd_bank').delete().eq('id', row.id)); }));
     const run = Object.fromEntries(setup.accounts.map(a => [a.name, +a.opening])), after = new Map();
     for (const b of bank) after.set(b.id, run[b.account] = (run[b.account] || 0) + (+b.money_in || 0) - (+b.money_out || 0));
-    return [...(row ? [] : [pasteBank()]), f, table([['Date', r => nice(r.day)], ['Account', r => r.account], ['Type', r => r.type], ['Channel', r => r.category], ['In', r => r.money_in && money(r.money_in), 1],
-      ['Out', r => r.money_out && money(r.money_out), 1], ['Balance', r => money(after.get(r.id)), 1], ['Payee / notes', r => r.payee || r.notes]], bank.slice(-200).reverse(), draw)];
+    return [...(row ? [] : [pasteBank()]), f, ...bankList(after)];
   },
   Cheques(row) {
     const [dl, day] = field('Cheque date', 'date'), [no, num] = field('Cheque no.'), [pl, payee] = field('Payee'), [al, amount] = field('Amount', 'number');
