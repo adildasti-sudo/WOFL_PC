@@ -1563,10 +1563,11 @@ const screens = {
   },
   Plan() {
     const data = { setup: { ...setup, suppliers }, sales, bank, bills, cheques, statements };
-    const [vl, view] = field('Report', '', ['Summary', 'Budget vs actual', 'Cash forecast', 'Edit budget', 'Settings']);
+    const [vl, view] = field('Report', '', ['Summary', 'Budget vs actual', 'Cash forecast', 'Edit budget', 'Health check', 'Settings']);
     view.value = planView; view.onchange = () => { planView = view.value; draw(); };
     const head = h('div', { className: 'card grid' }, vl), out = [head];
     const now = today().slice(0, 7), months = [...new Set(budget.map(b => b.day.slice(0, 7)))].sort();
+    if (planView === 'Health check') return [...out, ...healthCheck()];
     if (planView === 'Settings') return [...out, ...planSettings({ h, ok, sb, money, sum, monthName, saveSetup, reload, draw, setup, budget, bank })];
     if (!months.length) return [...out, h('p', { className: 'msg' }, 'No budget loaded yet. Run the budget import file in Supabase.')];
     const plan = (m, line) => sum(budget.filter(b => b.day.startsWith(m) && b.line === line).map(b => b.amount));
@@ -1968,6 +1969,28 @@ const menu = h('button', { id: 'menu', type: 'button', textContent: '☰ Menu', 
 menu.setAttribute('aria-expanded', document.body.classList.contains('side'));
 
 addEventListener('keydown', e => { if (e.key === 'Escape' && main.querySelector('.over')) draw(); });
+function healthCheck() {
+  const data = { setup: { ...setup, suppliers }, bank, bills, cheques }, copy = setup.monthly_baseline, result = h('div', {});
+  const items = books.health({ setup, suppliers, plan: plan || [], budget });
+  const fix = x => h('button', { type: 'button', onclick: () => {
+    if (x.area === 'Vendor') { tab = 'Vendors'; mode = ''; draw(x.row); }
+    else if (x.area === 'Planned payment') { tab = 'Monthly'; month = x.row.day.slice(0, 7); dayPick = x.row.day; draw(x.row); }
+    else { planView = 'Settings'; if (x.area === 'Budget line') planOpen.add('Budget lines'); draw(); }
+  } }, 'Fix');
+  const keep = async () => {
+    if (copy && !confirm('Replace the saved copy?')) return;
+    try { await saveSetup('monthly_baseline', books.snapshot(data, plan || [], budget, today())); await reload(); draw(); }
+    catch (e) { result.replaceChildren(h('p', { className: 'msg' }, e.message)); }
+  };
+  const check = () => {
+    const moved = books.compare(copy, books.snapshot(data, plan || [], budget, copy.today));
+    result.replaceChildren(moved.length ? table([['Month', r => monthName(r.month)], ['Days changed', r => r.days, 1], ['Forecast moved', r => money(r.forecast), 1], ['Live moved', r => money(r.live), 1]], moved)
+      : h('p', {}, 'No difference. Every Monthly figure matches the saved copy.'));
+  };
+  return [h('div', { className: 'card' }, h('b', {}, 'Monthly figures: safety copy'), h('p', {}, copy ? `Saved as at ${nice(copy.today)}. New or changed entries since then will show as differences.` : 'Save a copy now, before anything is changed.'),
+    h('div', { className: 'bar' }, h('button', { type: 'button', className: 'main', onclick: keep }, 'Save copy'), copy ? h('button', { type: 'button', onclick: check }, 'Compare') : ''), result),
+    h('h3', {}, `${items.length} item(s) to tidy`), items.length ? table([['Area', x => x.area], ['Name', x => x.name], ['Problem', x => x.problem], ['', x => x.area === 'Branch' ? '' : fix(x)]], items) : h('p', {}, 'Everything is linked.')];
+}
 function draw(row) {
   if (row instanceof Event) row = undefined;
   cache = null;

@@ -429,6 +429,60 @@ books.budget = a => {
   });
   return rows;
 };
+// problems in the Plan settings, one plain sentence each
+books.checkSettings = (a, channels = [], weights = []) => {
+  const out = [], pct = (v, what) => { if (n(v) < 0 || n(v) > 1) out.push(`${what} must be between 0% and 100%.`); };
+  channels.forEach(c => pct(c.rate, `${c.name} commission`));
+  if (weights.length && (weights.some(w => n(w) < 0) || !weights.some(w => n(w) > 0))) out.push('Day weights cannot be negative or all zero.');
+  if (!a) return out;
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(a.expo.start)) out.push('Expo start month must be written as yyyy-mm.');
+  for (const [b, v] of Object.entries(a.commission)) pct(v, `${b} budget commission`);
+  for (const l of a.lines) if ([l.annual, l.rate, ...(l.values || [])].some(v => n(v) < 0)) out.push(`Budget line ${l.name} has a negative figure.`);
+  for (const [name, list] of Object.entries(a.lists)) if (list.items.some(i => n(i.amount) < 0)) out.push(`Cost list ${name} has a negative amount.`);
+  for (const [name, s] of Object.entries(a.split)) {
+    const total = Object.values(s.pct || {}).reduce((t, v) => t + n(v), 0);
+    if (s.basis === 'fixed' && Math.abs(total - 1) > 0.001) out.push(`Split of ${name} totals ${(total * 100).toFixed(1)}%, not 100%.`);
+  }
+  return out;
+};
+// everything that is not linked or not valid; each item says where to fix it
+books.health = ({ setup, suppliers, plan, budget }) => {
+  const out = [], accounts = new Set((setup.categories || []).map(low)), vendors = new Set((suppliers || []).map(s => low(s.name)));
+  const add = (area, name, problem, row) => out.push({ area, name, problem, row });
+  for (const s of suppliers || []) if (s.active !== false) {
+    if (!s.category) add('Vendor', s.name, 'No account linked', s);
+    else if (!accounts.has(low(s.category))) add('Vendor', s.name, `Account "${s.category}" is not in the chart`, s);
+  }
+  for (const p of plan || []) if (p.status === 'Scheduled' && p.kind !== 'in') {
+    const what = `${p.day} · ${p.payee}`;
+    if (p.category && !accounts.has(low(p.category))) add('Planned payment', what, `Account "${p.category}" is not in the chart`, p);
+    else if (!p.category) add('Planned payment', what, 'No account', p);
+    if (!vendors.has(low(p.payee))) add('Planned payment', what, 'Payee is not a vendor', p);
+  }
+  const own = ['sales', 'commission', 'capex', 'owner funding', 'loans (net in)', 'rent & lease'];
+  for (const line of new Set((budget || []).map(b => b.line))) if (!own.includes(low(line)) && !accounts.has(low(line))) add('Budget line', line, 'No account with this name, so actuals will not match it');
+  for (const b of setup.branches || []) if (setup.assumptions && !setup.assumptions.branches.includes(b)) add('Branch', b, 'Not part of the budget settings');
+  for (const text of books.checkSettings(setup.assumptions, setup.channels, setup.weights)) add('Setting', '', text);
+  return out;
+};
+// a copy of every Monthly figure, to prove later that nothing moved
+books.snapshot = (data, plan, budget, today) => {
+  const start = (data.setup.opening?.start || '2026-10-01').slice(0, 7);
+  const months = [...new Set([...budget, ...plan].map(x => x.day.slice(0, 7)))].filter(m => m >= start).sort();
+  const c = v => Math.round(n(v) * 100) / 100;
+  return { today, days: Object.fromEntries(months.flatMap(m => books.monthly(data, plan, budget, m, today).days.map(d => [d.day, [c(d.forecast), d.actual === null ? null : c(d.actual), c(d.live)]]))) };
+};
+// month by month: how many days differ, and by how much the closing figures moved
+books.compare = (was, now) => {
+  const out = new Map();
+  for (const day of [...new Set([...Object.keys(was.days), ...Object.keys(now.days)])].sort()) {
+    const a = was.days[day] || [], b = now.days[day] || [];
+    if (a.length && b.length && a.every((v, i) => v === b[i])) continue;
+    const m = out.get(day.slice(0, 7)) || { month: day.slice(0, 7), days: 0 };
+    m.days++; m.forecast = n(b[0]) - n(a[0]); m.live = n(b[2]) - n(a[2]); out.set(m.month, m);
+  }
+  return [...out.values()];
+};
 books.pasted = pasted;
 books.allocate = allocate;
 root.books = books;

@@ -1,18 +1,23 @@
 // Plan settings: every driver of the workbook's Settings sheet, edited as a draft and saved together with the budget it produces.
 let planDraft = null;
 const planOpen = new Set(['Budget lines']);
+// compares values whatever order the database returns their keys in
+const stable = v => JSON.stringify(v, (k, x) => x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map(key => [key, x[key]])) : x);
+const sameValue = (x, y) => stable(x) === stable(y);
 function planSettings({ h, ok, sb, money, sum, monthName, saveSetup, reload, draw, setup, budget, bank }) {
   if (!setup.assumptions) return [h('p', { className: 'msg' }, 'Settings are not loaded yet. Run the assumptions.sql file made by cashdesk-db/import_assumptions.py in Supabase.')];
   const fromSaved = () => JSON.parse(JSON.stringify({ a: setup.assumptions, channels: setup.channels, weights: setup.weights || [1, 1, 1, 1, 1, 1, 1], accounts: setup.accounts, types: setup.types, sites: setup.sites }));
-  const d = planDraft ||= fromSaved(), a = d.a, everyone = [...a.branches, a.headOffice], box = h('div', { className: 'settings' });
+  // an untouched draft is thrown away, so the screen always shows the latest saved values
+  if (!planDraft || sameValue(planDraft.d, planDraft.base)) planDraft = { d: fromSaved(), base: fromSaved() };
+  const { d, base } = planDraft, a = d.a, everyone = [...a.branches, a.headOffice], box = h('div', { className: 'settings' });
   const num = v => { const t = String(v).replace(/[,%\s]/g, ''); return t === '' ? 0 : Number(t); };
   // one input bound to obj[key]; percent shows 0.28 as 28
   const inp = (obj, key, { kind = 'num', label = '', after = update } = {}) => {
     const shown = obj[key] === null || obj[key] === undefined ? '' : kind === 'pct' ? +(obj[key] * 100).toFixed(6) : obj[key];
     const i = h('input', { type: 'text', inputMode: kind === 'text' ? 'text' : 'decimal', value: shown, ariaLabel: label, autocomplete: 'off', className: kind });
     i.onchange = () => {
-      const v = kind === 'text' ? i.value.trim() : num(i.value);
-      if (kind !== 'text' && !Number.isFinite(v)) { i.classList.add('bad'); return; }
+      const v = kind === 'text' || kind === 'month' ? i.value.trim() : num(i.value);
+      if ((kind !== 'text' && kind !== 'month' && !Number.isFinite(v)) || (kind === 'month' && !/^\d{4}-(0[1-9]|1[0-2])$/.test(v))) { i.classList.add('bad'); return; }
       i.classList.remove('bad');
       obj[key] = kind === 'optional' && i.value.trim() === '' ? null : kind === 'pct' ? v / 100 : v;
       after();
@@ -58,7 +63,7 @@ function planSettings({ h, ok, sb, money, sum, monthName, saveSetup, reload, dra
   }
   function update() {
     recalc();
-    const dirty = JSON.stringify(d) !== JSON.stringify(fromSaved());
+    const dirty = !sameValue(d, base);
     const lines = [...new Set(changed.map(r => r.line))];
     status.replaceChildren(h('b', {}, dirty ? 'Unsaved changes' : 'No unsaved changes'), h('span', {}, changed.length ? ` · saving will change ${changed.length} budget figures` : ' · budget matches these settings'),
       changed.length ? h('details', {}, h('summary', {}, 'Show what changes'), grid(['Line', 'Figures that change', 'Saved total', 'New total', 'Difference'], lines.map(l => {
@@ -66,14 +71,27 @@ function planSettings({ h, ok, sb, money, sum, monthName, saveSetup, reload, dra
         return [l, `${list.length}: ${list.map(r => monthName(r.day.slice(0, 7))).join(', ')}`, money(was), money(now), money(now - was)];
       }))) : '');
   }
+  // budget figures that no longer match the saved settings were typed in Edit budget
+  const typed = new Set(books.budget(setup.assumptions).filter(r => Math.abs(r.amount - (saved.get(r.day.slice(0, 7) + '|' + r.line) || 0)) > 1).map(r => r.day + r.line));
+  const agree = h('input', { type: 'checkbox' }), agreeText = h('span', {}), agreeRow = h('label', { hidden: true }, agree, agreeText);
   async function save() {
     message.textContent = '';
     if (box.querySelector('.bad')) { message.textContent = 'Fix the cells marked in red first.'; return; }
     try {
       recalc();
+      const old = fromSaved(), known = new Set(books.checkSettings(old.a, old.channels, old.weights));
+      const bad = books.checkSettings(a, d.channels, d.weights).filter(x => !known.has(x));
+      if (bad.length) { message.textContent = bad.join(' '); return; }
+      const lost = changed.filter(r => typed.has(r.day + r.line)).length;
+      if (lost && !agree.checked) { agreeRow.hidden = false; agreeText.textContent = ` Replace ${lost} figures typed in Edit budget`; message.textContent = 'Tick the box to continue.'; return; }
+      // stop if someone else, or another screen, changed what this save would overwrite
+      const now = Object.fromEntries(ok(await sb.from('cd_setup').select('*')).map(r => [r.key, r.value]));
+      const keys = ['channels', 'weights', 'accounts', 'types', 'sites'], edited = keys.filter(k => !sameValue(d[k], base[k]));
+      const clash = [...edited.map(k => [k, base[k]]), ['assumptions', base.a]].filter(([k, v]) => now[k] !== undefined && !sameValue(now[k], v)).map(x => x[0]);
+      if (clash.length) { message.textContent = `Not saved: ${clash.join(', ')} changed since you opened this screen. Press Discard changes, then make your edit again.`; return; }
       // the budget goes first: if it fails, the settings stay as they were and Save can be pressed again
       ok(await sb.from('cd_budget').upsert(calculated, { onConflict: 'day,line' }));
-      for (const [key, value] of [['channels', d.channels], ['weights', d.weights], ['accounts', d.accounts], ['types', d.types], ['sites', d.sites], ['assumptions', a]]) await saveSetup(key, value);
+      for (const [key, value] of [...edited.map(k => [k, d[k]]), ['assumptions', a]]) await saveSetup(key, value);
       planDraft = null; await reload(); draw();
     } catch (e) { message.textContent = e.message; }
   }
@@ -129,7 +147,7 @@ function planSettings({ h, ok, sb, money, sum, monthName, saveSetup, reload, dra
       section('Cost split by branch', 'How each cost is shared. This also changes the total: a share given to Expo is charged only under the Expo rules below.', grid(['Cost', 'Split by', ...everyone, 'Check'], splitRows)),
       section('Cost lists: utilities, AMC, payroll, licences', 'A list changes the budget when its line uses the Cost list method, and the branch split when that uses From cost list.', listBlocks),
       section('Expo operating rules', 'Leave an override empty to work it out.', h('div', { className: 'grid' },
-        h('label', {}, 'Expo runs', pick(a.expo, 'mode', ['Revenue months', 'Fixed tenure'], 'Expo mode')), h('label', {}, 'Start month (yyyy-mm)', inp(a.expo, 'start', { kind: 'text', label: 'Expo start month' })), h('label', {}, 'Tenure (months)', inp(a.expo, 'tenure', { label: 'Expo tenure' }))),
+        h('label', {}, 'Expo runs', pick(a.expo, 'mode', ['Revenue months', 'Fixed tenure'], 'Expo mode')), h('label', {}, 'Start month (yyyy-mm)', inp(a.expo, 'start', { kind: 'month', label: 'Expo start month' })), h('label', {}, 'Tenure (months)', inp(a.expo, 'tenure', { label: 'Expo tenure' }))),
         grid(['Cost', 'Treatment', 'Monthly override', 'Tenure total override', 'Allocation months'], rules)),
       section('Funding, capex, loans and VAT', 'VAT figures are kept for reference and do not change the budget.', fundingTable),
       section('Budget these settings produce', 'Rent is not listed: it comes from the cheques.', grid(['Line', ...monthHeads], results.map(l => [h('b', {}, l), ...a.months.map(m => money(amounts.get(m + '|' + l) || 0))]))),
@@ -144,6 +162,6 @@ function planSettings({ h, ok, sb, money, sum, monthName, saveSetup, reload, dra
   }
   render();
   const bar = h('div', { className: 'card settings-bar' }, status, h('div', { className: 'bar' }, h('button', { type: 'button', className: 'main', onclick: save }, 'Save and update budget'),
-    h('button', { type: 'button', onclick: () => { planDraft = null; draw(); } }, 'Discard changes'), message));
+    h('button', { type: 'button', onclick: async () => { planDraft = null; await reload(); draw(); } }, 'Discard changes'), agreeRow, message));
   return [bar, box];
 }
