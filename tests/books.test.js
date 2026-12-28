@@ -207,3 +207,13 @@ test('orders just after midnight match the previous till day', () => {
   const { found } = books.matchOrders(orders, sales, 'CAREEM');
   assert.deepEqual(orders.map(o => found.get(o)), sales);
 });
+
+test('Noon report: fees with VAT, matched by day and amount to Noon sales only', () => {
+  const rows = [['outlet_name', 'order_nr', 'order_date', 'order_status', 'item_value', 'fees_inc_vat', 'net_payable'], ['mudon', 'A1', '2026-12-02', 'delivered', '43.0', '-12.19', '30.81']];
+  const orders = books.noonReport(rows).map(o => ({ ...o, branch: 'M' }));
+  assert.deepEqual([orders[0].subtotal, orders[0].commission, orders[0].net], [43, 12.19, 30.81]);
+  const sale = (channel, day) => ({ branch: 'M', day, time: '13:00', total: 43, txn_no: 'T', status: 'PAID', channel });
+  const noon = sale('NOON', '2026-12-02');
+  assert.equal(books.matchOrders(orders, [sale('CARD', '2026-12-02'), noon], 'NOON').found.get(orders[0]), noon);
+  assert.equal(books.matchOrders(orders, [sale('CARD', '2026-12-02'), sale('NOON', '2026-12-03')], 'NOON').found.size, 0);
+});

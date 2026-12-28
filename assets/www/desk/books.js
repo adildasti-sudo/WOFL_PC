@@ -115,6 +115,25 @@ function careemReport(rows) {
   return orders;
 }
 
+// Noon's statement_orders CSV. It gives the order date but no time.
+function noonReport(rows) {
+  const head = (rows[0] || []).map(c => String(c ?? '').replace(/^\uFEFF/, '').trim()), col = Object.fromEntries(head.map((c, i) => [c, i]));
+  for (const c of ['outlet_name', 'order_nr', 'order_date', 'order_status', 'item_value', 'fees_inc_vat', 'net_payable'])
+    if (!(c in col)) throw new Error(`Not a Noon order report: no "${c}" column.`);
+  const orders = rows.slice(1).filter(r => r && r[col.order_nr]).map(r => {
+    const get = k => String(r[col[k]] ?? '').replace(/"/g, '').trim(), num = k => +get(k).replace(/,/g, '') || 0;
+    if (!/^\d{4}-\d\d-\d\d$/.test(get('order_date'))) throw new Error(`Order ${get('order_nr')}: the date cannot be read.`);
+    const stopped = /cancel/i.test(get('order_status')), net = num('net_payable');
+    return { id: get('order_nr'), restaurant: get('outlet_name'), day: get('order_date'), time: '', payment: get('payment_method_code'),
+      cancelled: stopped && !(net > 0), paidCancel: stopped && net > 0, subtotal: num('item_value'),
+      less: Math.abs(num('outlet_discount')) + Math.abs(num('order_discount_outlet_cart')),
+      commission: Math.round(-num('fees_inc_vat') * 100) / 100, net, pending: false };
+  });
+  if (!orders.length) throw new Error('The report has no orders.');
+  if (new Set(orders.map(o => o.id)).size !== orders.length) throw new Error('The report repeats an order.');
+  return orders;
+}
+
 // pairs each order (with its branch) to one POS transaction: same branch, day and amount, nearest time
 function matchOrders(orders, txns, channel) {
   const mins = x => +x.slice(0, 2) * 60 + +x.slice(3, 5), stamp = (day, time) => Date.parse(day + 'T00:00Z') / 60000 + mins(time), cents = v => Math.round(v * 100), pairs = [];
@@ -124,7 +143,14 @@ function matchOrders(orders, txns, channel) {
     // the till can date a sale just after midnight a day early; its transaction number has the true date
     const n = /(\d{4})(\d\d)(\d\d)/.exec(x.txn_no || ''), time = x.time || '00:00';
     const day = n && time < '04:00' && `${n[1]}-${n[2]}-${n[3]}` > x.day ? `${n[1]}-${n[2]}-${n[3]}` : x.day;
-    const gap = Math.abs(stamp(day, time) - stamp(o.day, o.time)), other = x.channel !== channel;
+    const other = x.channel !== channel;
+    // with no order time, only this channel's sales count: the same day first, then next to midnight
+    if (!o.time) {
+      const apart = Math.abs(stamp(day, '00:00') - stamp(o.day, '00:00')) / 1440;
+      if (!other && (!apart || (apart === 1 && (time < '03:00' || time >= '22:00')))) pairs.push({ o, x, rank: apart });
+      continue;
+    }
+    const gap = Math.abs(stamp(day, time) - stamp(o.day, o.time));
     // another date counts only when the two times are close, which covers orders around midnight
     if (x.day !== o.day && gap > 90) continue;
     // a sale keyed under another channel counts only when it is close in time
@@ -592,6 +618,7 @@ books.allocate = allocate;
 books.salesReport = salesReport;
 books.talabatReport = talabatReport;
 books.careemReport = careemReport;
+books.noonReport = noonReport;
 books.matchOrders = matchOrders;
 books.matchName = matchName;
 books.vatPart = vatPart;

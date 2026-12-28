@@ -452,8 +452,9 @@ async function readTalabat(file) {
   try {
     const book = XLSX.read(await file.text(), { type: 'string', raw: true });
     const rows = XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]], { header: 1 });
-    const source = (rows[0] || []).some(c => String(c).includes('FOOD_GROSS_BASKET_AMOUNT')) ? 'Careem' : 'Talabat';
-    const orders = source === 'Careem' ? books.careemReport(rows) : books.talabatReport(rows);
+    const has = name => (rows[0] || []).some(c => String(c).includes(name));
+    const source = has('FOOD_GROSS_BASKET_AMOUNT') ? 'Careem' : has('order_nr') ? 'Noon' : 'Talabat';
+    const orders = books[source.toLowerCase() + 'Report'](rows);
     const days = orders.map(o => o.day).sort(), txns = [];
     // a day either side, for orders around midnight
     const shift = (d, n) => new Date(Date.parse(d) + n * 864e5).toISOString().slice(0, 10);
@@ -468,7 +469,7 @@ async function readTalabat(file) {
 }
 function talabatImport() {
   const input = h('input', { type: 'file', accept: '.csv,.xlsx', hidden: true, onchange: () => input.files[0] && readTalabat(input.files[0]) });
-  const zone = h('div', { className: 'card drop' }, h('b', {}, 'Drop a Talabat or Careem order report here'),
+  const zone = h('div', { className: 'card drop' }, h('b', {}, 'Drop a Talabat, Careem or Noon order report here'),
     h('div', { className: 'bar' }, h('button', { type: 'button', onclick: () => input.click() }, 'Choose file'), h('span', {}, 'Orders are matched to your POS sales. Nothing is saved until you press Save.')), input);
   if (!tal) return [zone];
   const close = h('button', { type: 'button', onclick: () => { tal = null; draw(); } }, 'Close');
@@ -488,7 +489,11 @@ function talabatImport() {
   const firstDay = tal.orders.map(o => o.day).sort()[0];
   for (const [o, x] of found) if (x.day >= firstDay && x.day <= lastDay) o.day = x.day;
   const posDays = new Set(tal.txns.map(x => x.day + '|' + x.branch));
-  const why = o => !posDays.has(o.day + '|' + o.branch) ? 'POS report not imported for this day' : 'No POS sale with this amount';
+  const why = o => {
+    if (!posDays.has(o.day + '|' + o.branch)) return 'POS report not imported for this day';
+    const same = tal.txns.filter(x => x.day === o.day && x.branch === o.branch && x.status === 'PAID' && x.channel !== channel && Math.abs(x.total - o.subtotal) < 0.005);
+    return same.length ? `Same amount rung as ${same.map(x => `${x.channel} ${x.txn_no}`).join(', ')}` : 'No POS sale with this amount';
+  };
   const missing = orders.filter(o => !o.cancelled && !found.has(o));
   const otherChannel = orders.filter(o => found.has(o) && found.get(o).channel !== channel);
   // this aggregator's sales in the POS that the report does not have
