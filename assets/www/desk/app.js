@@ -449,7 +449,7 @@ function vatLine(rate, saved, changed) {
 const removeButton = (list, entry, row, changed) => h('button', { type: 'button', className: 'chip', onclick: () => { list.splice(list.indexOf(entry), 1); row.remove(); changed(); } }, 'Remove line');
 // item lines, shared by purchase orders and bills; bills pass a VAT rate to get VAT on each line
 function itemLines(show, rate) {
-  const lines = [], box = h('div', {});
+  const lines = [], rows = h('div', {});
   const clean = () => lines.filter(l => l[0].value).map(([item, desc, qty, unit, price, money]) => {
     const x = pItems.find(y => y.id === item.value);
     return { itemId: x?.id || null, item: x?.name || item.selectedOptions[0].text, description: desc.value.trim(), qty: +qty.value, unit: unit.value, factor: unitsOf(x).find(u => u.label === unit.value)?.factor || 1, price: +price.value, ...money?.get() };
@@ -482,12 +482,46 @@ function itemLines(show, rate) {
     f[2][1].onchange = () => { const u = units().find(y => y.label === f[2][1].value); if (u) f[3][1].value = u.price || ''; fromPrice(); show(); };
     item.onchange = () => { const x = usable.find(y => y.id === item.value); f[0][1].value = x?.description || ''; fillUnits(); f[2][1].onchange(); };
     const entry = [item, ...f.map(x => x[1]), money];
-    lines.push(entry); const list = () => usable.map(x => [x.id, `${x.name} (${uomName(x.uom_id)})`]);
-    const panel = (typed, done) => newItem(typed, id => { if (id) usable.push(pItems.find(x => x.id === id)); done(id); });
-    const line = h('div', { className: 'grid' }, picker('Item', item, list, '+ New item', panel), f.map(x => x[0]), money?.fields || []);
-    line.append(removeButton(lines, entry, line, show));
-    box.append(line);
+    lines.push(entry);
+    const line = h('div', { className: 'grid' }, h('label', {}, 'Item', h('b', {}, item.value ? item.selectedOptions[0].text : '—')), f.map(x => x[0]), money?.fields || []);
+    line.append(removeButton(lines, entry, line, () => { list(); show(); }));
+    qty.addEventListener('input', () => list());
+    rows.append(line); list();
+    return entry;
   };
+  // one search for the whole document: results stay open, and each tap adds a line
+  const q = h('input', { type: 'search', placeholder: 'Type an item name, then tap to add', autocomplete: 'off', ariaLabel: 'Search items' });
+  const results = h('div', { style: 'max-height:230px;overflow:auto;display:flex;flex-wrap:wrap;gap:6px;align-content:flex-start;margin-bottom:8px' }), slot = h('div', {});
+  const lineOf = x => lines.find(l => l[0].value === x.id);
+  const matches = () => {
+    const words = q.value.trim().toLowerCase().split(/\s+/);
+    return usable.filter(x => words.every(w => `${x.name} ${x.description || ''}`.toLowerCase().includes(w)));
+  };
+  const list = () => {
+    const found = matches();
+    results.replaceChildren(...(found.length ? found.map(x => {
+      const l = lineOf(x);
+      return h('button', { type: 'button', className: l ? 'chip on' : 'chip', onclick: () => pick(x) }, `${x.name} (${uomName(x.uom_id)})` + (l ? ` ✓ ${l[2].value}` : ''));
+    }) : [h('span', { className: 'msg' }, 'Not found. Use + New item.')]));
+  };
+  // a second tap on the same item adds 1 to its quantity
+  const pick = x => {
+    const top = results.scrollTop;
+    let l = lineOf(x);
+    if (l) l[2].value = (+l[2].value || 0) + 1;
+    else { l = add({ itemId: x.id, item: x.name }); l[0].onchange(); l[2].value = 1; }
+    l[2].oninput();
+    list(); results.scrollTop = top;
+  };
+  q.oninput = e => { e.stopPropagation(); list(); };
+  q.onkeydown = e => { if (e.key !== 'Enter') return; e.preventDefault(); const [first] = matches(); if (first && q.value.trim()) { pick(first); q.select(); } };
+  const create = h('button', { type: 'button', className: 'chip', onclick: () => slot.replaceChildren(newItem(q.value.trim(), id => {
+    slot.replaceChildren();
+    if (!id) return;
+    const x = pItems.find(y => y.id === id); usable.push(x); pick(x);
+  })) }, '+ New item');
+  list();
+  const box = h('div', {}, h('label', {}, 'Add items', q), results, create, slot, rows);
   return { box, add, clean, usable };
 }
 let poEdit = null;
@@ -502,10 +536,9 @@ function purchase(v) {
   const sums = () => { const net = Math.round(sum(clean().map(l => l.qty * l.price)) * 100) / 100, tax = Math.round(net * vat.value) / 100; return { net, tax, gross: Math.round((net + tax) * 100) / 100 }; };
   const show = () => { const t = sums(); total.textContent = `Subtotal ${money(t.net)} · VAT ${money(t.tax)} · Total ${money(t.gross)}`; };
   const { box, add, clean, usable } = itemLines(() => show());
-  (p?.lines?.length ? p.lines : [{}]).forEach(add); vat.onchange = show; show();
+  (p?.lines || []).forEach(add); vat.onchange = show; show();
   const delivery = h('div', {});
-  const body = h('div', {}, h('div', { className: 'grid' }, dl, nl, el, tl, ql, ml, vl, xl), h('h3', {}, 'Items'), usable.length ? '' : h('p', { className: 'msg' }, petty ? 'No active items. Create them under Items.' : 'Sign in on the Admin page to load items.'), box,
-    h('button', { type: 'button', onclick: () => add() }, '+ Add item'), total,
+  const body = h('div', {}, h('div', { className: 'grid' }, dl, nl, el, tl, ql, ml, vl, xl), h('h3', {}, 'Items'), usable.length ? '' : h('p', { className: 'msg' }, petty ? 'No active items. Create them under Items.' : 'Sign in on the Admin page to load items.'), box, total,
     h('h3', {}, 'From'), co.name ? [co.name, ...companyLines(co)].map(t => h('div', {}, t)) : h('p', { className: 'msg' }, 'Add your company details on Home first.'), delivery);
   const showDelivery = () => {
     const found = deliveryLines(to.value);
@@ -779,9 +812,9 @@ function vendorBills(vendor, row, po) {
       line.append(removeButton(accounts, entry, line, show));
       accounts.push(entry); accountBox.append(line);
     };
-    (src.lines?.length ? src.lines : [{}]).forEach(items.add);
+    (src.lines || []).forEach(items.add);
     (row?.account_lines?.length ? row.account_lines : [{}]).forEach(addAccount);
-    const itemTab = h('div', {}, items.usable.length ? '' : h('p', { className: 'msg' }, petty ? 'No active items. Create them under Items.' : 'Sign in on the Admin page to load items.'), items.box, h('button', { type: 'button', onclick: () => items.add() }, '+ Add item'));
+    const itemTab = h('div', {}, items.usable.length ? '' : h('p', { className: 'msg' }, petty ? 'No active items. Create them under Items.' : 'Sign in on the Admin page to load items.'), items.box);
     const accountTab = h('div', {}, accountBox, h('button', { type: 'button', onclick: () => addAccount() }, '+ Add account line'));
     const tabs = [['Items', itemTab], ['Accounts', accountTab]].map(([name, body]) => [h('button', { type: 'button' }, name), body]);
     const open = n => tabs.forEach(([b, body], m) => { b.className = m === n ? 'on' : ''; body.style.display = m === n ? '' : 'none'; });
