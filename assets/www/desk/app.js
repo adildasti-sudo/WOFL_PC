@@ -64,6 +64,7 @@ async function reload() {
   setup = Object.fromEntries(ok(await sb.from('cd_setup').select('*')).map(r => [r.key, r.value]));
   if (!setup.channels) throw new Error('No data yet. Run the import file in Supabase.');
   await loadPetty();
+  await loadChanges();
   [sales, bank] = await Promise.all([all('cd_sales'), all('cd_bank')]);
   // stage 2 tables; the other screens keep working if app2.sql has not been run yet
   try { [suppliers, bills, cheques] = await Promise.all([all('cd_suppliers'), all('cd_bills'), all('cd_cheques')]); }
@@ -122,6 +123,28 @@ const inactive = () => setup.inactive || [];
 const tracking = () => setup?.track_branches !== false;
 const salesBranches = () => tracking() ? active(setup.branches) : ['Main'];
 const active = list => list.filter(b => !inactive().includes(b));
+let changes = null, me = '', changeView = 'To review';
+async function loadChanges() {
+  try {
+    me = ok(await sb.auth.getSession()).session.user.id;
+    const q = () => sb.from('cd_history').select('*').order('id', { ascending: false });
+    const [waiting, latest] = await Promise.all([q().neq('by_id', me).is('reviewed_at', null).limit(500).then(ok), q().limit(200).then(ok)]);
+    changes = { waiting, latest };
+  } catch (_) { changes = null; }
+}
+const AREAS = { cd_setup: 'Settings', cd_plan: 'Planned payment', cd_suppliers: 'Vendor', cd_bills: 'Bill', cd_cheques: 'Cheque', cd_bank: 'Bank entry', cd_sales: 'Sales', cd_pos: 'Purchase order', cd_owed: 'Amount owed' };
+// every value that differs, one line each
+function differences(a, b, path = '') {
+  if (JSON.stringify(a) === JSON.stringify(b)) return [];
+  if ([a, b].every(x => x == null || typeof x === 'object') && (a || b)) return [...new Set([...Object.keys(a || {}), ...Object.keys(b || {})])].flatMap(k => differences(a?.[k], b?.[k], path ? `${path} › ${k}` : k));
+  const show = v => v === undefined || v === null || v === '' ? 'empty' : String(v);
+  return [`${path}: ${show(a)} → ${show(b)}`];
+}
+function changeLines(c) {
+  const all = differences(c.old || {}, c.new || {}).filter(x => !/^(id|created_at|updated_at):/.test(x));
+  if (c.action === 'UPDATE') return all;
+  return all.map(x => c.action === 'INSERT' ? x.replace(': empty → ', ': ') : x.replace(/ → empty$/, ''));
+}
 const saveSetup = async (key, value) => ok(await sb.from('cd_setup').upsert({ key, value }));
 const COMPANY = [['name', 'Company name'], ['address', 'Address'], ['tel', 'Tel', 'tel'], ['phone', 'Phone number', 'tel'], ['email', 'Email address', 'email'], ['trn', 'TRN no.']];
 const BRANCH = [['building', 'Building / shop no.'], ['street', 'Street'], ['area', 'Area'], ['city', 'City / emirate'], ['country', 'Country'], ['pobox', 'PO Box'],
@@ -860,6 +883,19 @@ function vendorBills(vendor, row, po) {
 }
 
 const screens = {
+  Changes() {
+    const [vl, view] = field('Show', '', ['To review', 'All recent']);
+    view.value = changeView; view.onchange = () => { changeView = view.value; draw(); };
+    const rows = changeView === 'To review' ? changes.waiting : changes.latest, msg = h('span', { className: 'msg', role: 'status' });
+    const mark = async ids => { try { ok(await sb.rpc('cd_review', { p_ids: ids })); await loadChanges(); draw(); } catch (e) { msg.textContent = e.message; } };
+    const what = c => { const r = c.new || c.old || {}; return [h('b', {}, `${AREAS[c.table_name] || c.table_name} ${{ INSERT: 'added', UPDATE: 'changed', DELETE: 'deleted' }[c.action]}`), h('div', {}, String(r.payee || r.name || r.supplier || r.key || r.invoice_no || r.day || ''))]; };
+    const detail = c => { const l = changeLines(c); return l.length > 4 ? h('details', {}, h('summary', {}, `${l.length} values`), l.map(x => h('div', {}, x))) : l.map(x => h('div', {}, x)); };
+    const review = c => c.reviewed_at ? `Reviewed by ${c.reviewed_by || ''}` : c.by_id === me ? 'Waiting for the other user' : h('button', { type: 'button', onclick: () => mark([c.id]) }, 'Mark reviewed');
+    return [h('div', { className: 'card grid' }, vl),
+      changeView === 'To review' && rows.length ? h('div', { className: 'bar' }, h('button', { type: 'button', onclick: e => { if (e.target.textContent.startsWith('Tap')) mark(rows.map(c => c.id)); else e.target.textContent = `Tap again to mark ${rows.length} reviewed`; } }, 'Mark all reviewed'), msg) : msg,
+      rows.length ? table([['When', c => new Date(c.at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })], ['Who', c => (c.by_email || '').split('@')[0]], ['What', what], ['Before → after', detail], ['Review', review]], rows)
+        : h('p', {}, changeView === 'To review' ? 'Nothing waiting for your review.' : 'No changes recorded yet.')];
+  },
   Reports: () => reportsScreen(),
   Home() {
     const month = today().slice(0, 7), m = sales.filter(s => s.day.startsWith(month));
@@ -1580,21 +1616,21 @@ const screens = {
   },
   Plan() {
     const data = { setup: { ...setup, suppliers }, sales, bank, bills, cheques, statements };
-    const [vl, view] = field('Report', '', ['Summary', 'Budget vs actual', 'Cash forecast', 'Edit budget', 'Health check', 'Settings']);
+    const [vl, view] = field('Report', '', ['Summary', 'Budget vs actual', 'Edit budget', 'Health check', 'Settings']);
     view.value = planView; view.onchange = () => { planView = view.value; draw(); };
     const head = h('div', { className: 'card grid' }, vl), out = [head];
     const now = today().slice(0, 7), months = [...new Set(budget.map(b => b.day.slice(0, 7)))].sort();
+    if (planView === 'Cash forecast') planView = 'Summary';
     if (planView === 'Health check') return [...out, ...healthCheck()];
     if (planView === 'Settings') return [...out, ...planSettings({ h, ok, sb, money, sum, monthName, saveSetup, reload, draw, setup, budget, bank })];
     if (!months.length) return [...out, h('p', { className: 'msg' }, 'No budget loaded yet. Run the budget import file in Supabase.')];
     const plan = (m, line) => sum(budget.filter(b => b.day.startsWith(m) && b.line === line).map(b => b.amount));
-    const ahead = books.forecast(data, budget, today());
     const monthEnd = m => new Date(Date.UTC(+m.slice(0, 4), +m.slice(5), 0)).toISOString().slice(0, 10);
     const chooser = () => { const [ml, pick] = monthField('Select month', months); planMonth = months.includes(planMonth) ? planMonth : months.includes(now) ? now : months[0]; pick.value = planMonth; pick.onchange = () => { planMonth = pick.value; draw(); }; head.append(ml); };
     if (planView === 'Summary') {
       const t = books(data, today()), before = books(data, new Date(Date.parse(now + '-01') - 864e5).toISOString().slice(0, 10));
       const card = (label, value) => h('div', { className: 'card' }, h('div', {}, label), h('div', { className: 'big' }, value));
-      const low = ahead.reduce((a, r) => !a || r.closing < a.closing ? r : a, null);
+      const ahead = expectedCash(), low = ahead.reduce((a, r) => !a || r.closing < a.closing ? r : a, null);
       const cleared = c => chequeStatus(c) === 'Cleared', open = cheques.filter(c => c.status === 'Pending' && !cleared(c));
       const soon = open.filter(c => (c.revised || c.day) <= later(90));
       const share = +today().slice(8) / +monthEnd(now).slice(8);
@@ -1610,7 +1646,7 @@ const screens = {
         ahead.find(r => r.closing < 0) && `Cash is forecast to go below zero in ${monthName(ahead.find(r => r.closing < 0).month)}.`,
         open.some(c => (c.revised || c.day) < today()) && `${open.filter(c => (c.revised || c.day) < today()).length} cheque(s) past their date are still pending.`,
         bills.some(b => billStatus(b) === 'OVERDUE') && `${bills.filter(b => billStatus(b) === 'OVERDUE').length} bill(s) are overdue.`,
-        bills.some(b => billStatus(b) === 'NO AMOUNT') && `${bills.filter(b => billStatus(b) === 'NO AMOUNT').length} bill(s) have no amount, so the forecast leaves them out.`,
+        bills.some(b => billStatus(b) === 'NO AMOUNT') && `${bills.filter(b => billStatus(b) === 'NO AMOUNT').length} bill(s) have no amount, so the totals leave them out.`,
       ].filter(Boolean);
       out.push(h('div', { className: 'card' }, h('b', {}, 'Needs attention'), alerts.length ? alerts.map(a => h('p', {}, a)) : h('p', {}, 'Nothing flagged.')));
     } else if (planView === 'Budget vs actual') {
@@ -1626,10 +1662,6 @@ const screens = {
       rows.push(row('NET PROFIT', net('b'), net('a')));
       out.push(table([['AED', r => r.label], ['Budget', r => money(r.b), 1], ['Actual', r => started ? money(r.a) : '', 1], ['Better / worse', r => started ? money(r.diff) : '', 1]], rows));
       if (planMonth === now) out.push(h('p', {}, 'This month is not finished: actuals are up to today, the budget is for the whole month.'));
-    } else if (planView === 'Cash forecast') {
-      out.push(table([['Month', r => monthName(r.month)], ['Opening', r => money(r.opening), 1], ['From sales', r => money(r.sales), 1], ['Funding', r => money(r.funding), 1], ['Cheques', r => money(r.cheques), 1],
-        ['Unpaid bills', r => money(r.bills), 1], ['Other costs', r => money(r.other), 1], ['Closing', r => money(r.closing), 1]], ahead));
-      out.push(h('p', {}, 'Starts from today’s cash. Cheques and bills use their real dates; sales and other costs follow the budget. Rent is counted only from cheques entered.'));
     } else {
       chooser();
       const lines = [...new Set(budget.map(b => b.line))];
@@ -1643,6 +1675,17 @@ const screens = {
     return out;
   },
 };
+
+// lowest expected cash in each month from today, taken from the Monthly screen's own live balance
+function expectedCash() {
+  if (!plan) return [];
+  const last = [...budget, ...plan].map(x => x.day.slice(0, 7)).sort().pop(), out = [];
+  for (let m = today().slice(0, 7); last && m <= last; m = new Date(Date.UTC(+m.slice(0, 4), +m.slice(5), 1)).toISOString().slice(0, 7)) {
+    const days = books.monthly({ setup: { ...setup, suppliers }, bank, bills, cheques }, plan, budget, m, today()).days.filter(d => d.day >= today());
+    if (days.length) out.push({ month: m, closing: Math.min(...days.map(d => d.live)) });
+  }
+  return out;
+}
 
 // supplier statement: invoices and payments with a running balance
 function statement(s) {
@@ -2013,7 +2056,7 @@ function draw(row) {
   cache = null;
   const kept = [...main.querySelectorAll('.scroll')].map(e => e.scrollTop);
   const nav = h('nav', {}, h('button', { onclick: () => { location.href = '../admin.html'; } }, 'Admin'),
-    Object.keys(screens).filter(n => (bills || !['Cheques', 'Vendors'].includes(n)) && (statements || n !== 'Aggregators') && (bills || !['Accounts', 'Reports'].includes(n)) && ((bills && budget && plan) || n !== 'Monthly') && ((bills && budget) || n !== 'Plan')).map(n => h('button', { className: n === tab ? 'on' : '', onclick: () => { tab = n; moved = null; openVendor = ''; mode = ''; itemEdit = null; if (phone()) document.body.classList.remove('side'); draw(); } }, n)));
+    Object.keys(screens).filter(n => (bills || !['Cheques', 'Vendors'].includes(n)) && (statements || n !== 'Aggregators') && (bills || !['Accounts', 'Reports'].includes(n)) && ((bills && budget && plan) || n !== 'Monthly') && ((bills && budget) || n !== 'Plan') && (changes || n !== 'Changes')).map(n => h('button', { className: n === tab ? 'on' : '', onclick: () => { tab = n; moved = null; openVendor = ''; mode = ''; itemEdit = null; if (phone()) document.body.classList.remove('side'); draw(); } }, n)));
   main.replaceChildren(menu, nav, ...screens[tab](row));
   if (row && tab !== 'Monthly') scrollTo(0, 0);
   if (tab === 'Monthly') main.querySelectorAll('.scroll').forEach((e, i) => { e.scrollTop = kept[i] || 0; });
