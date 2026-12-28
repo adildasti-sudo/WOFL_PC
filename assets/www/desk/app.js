@@ -8,7 +8,7 @@ const money = n => (+n || 0).toLocaleString('en-US', { minimumFractionDigits: 2,
 const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
 const nice = d => new Date(d + 'T00:00').toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit' });
 const sum = a => a.reduce((t, x) => t + (+x || 0), 0);
-let owed, plan, dayPick = '', setup, sales, bank, suppliers, bills, cheques, statements, month = '', channelPick = '', checkAccount = '', report = 'Profit and loss', budget, planMonth = '', planView = 'Summary', tab = 'Home';
+let oweOpen = '', owed, plan, dayPick = '', setup, sales, bank, suppliers, bills, cheques, statements, month = '', channelPick = '', checkAccount = '', report = 'Profit and loss', budget, planMonth = '', planView = 'Summary', tab = 'Home';
 let drill = ''; // the Home figure that is opened
 let moved = null; // last drag on the Monthly tab, kept for Undo
 
@@ -995,10 +995,30 @@ const screens = {
     };
     const sched = plan.filter(p => p.status === 'Scheduled' && p.kind !== 'in'), left = books.remaining(sched, bank, p => p.ref || 'P' + p.id);
     const booked = ref => sum(sched.filter(p => p.day >= today() && p.ref?.toLowerCase() === ref.toLowerCase()).map(p => left.get(p)));
-    const onCheque = new Set(cheques.filter(c => chequeStatus(c) === 'Pending').flatMap(c => String(c.bill_refs || '').split(',').map(x => x.trim().toLowerCase())));
     const balances = books.remaining(owed, bank, o => 'O' + o.id);
-    const owe = [...bills.filter(b => owing(b) > 0 && !onCheque.has(b.invoice_no.toLowerCase())).map(b => ({ payee: b.supplier, ref: b.invoice_no, due: dueDate(b), owe: owing(b), site: b.branch, category: suppliers.find(s => s.name === b.supplier)?.category })),
-      ...owed.filter(o => balances.get(o) > 0).map(o => ({ payee: o.payee, ref: 'O' + o.id, due: o.day, owe: balances.get(o) }))].map(x => ({ ...x, set: booked(x.ref) })).sort((a, b) => a.due.localeCompare(b.due));
+    // what pending cheques already cover, invoice by invoice
+    const onCheque = new Map();
+    for (const c of cheques.filter(c => chequeStatus(c) === 'Pending')) {
+      let room = +c.amount;
+      for (const ref of String(c.bill_refs || '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean)) {
+        const bill = bills.find(x => x.invoice_no.toLowerCase() === ref);
+        if (!bill) continue;
+        const had = onCheque.get(ref)?.amount || 0, take = Math.max(0, Math.min(room, owing(bill) - had));
+        room -= take; onCheque.set(ref, { amount: had + take, cheque: c });
+      }
+    }
+    const owe = [...bills.filter(b => owing(b) > 0).map(b => ({ payee: b.supplier, ref: b.invoice_no, due: dueDate(b), owe: owing(b), site: b.branch, category: suppliers.find(s => s.name === b.supplier)?.category })),
+      ...owed.filter(o => balances.get(o) > 0).map(o => ({ payee: o.payee, ref: 'O' + o.id, due: o.day, owe: balances.get(o) }))]
+      .map(x => { const c = onCheque.get(x.ref.toLowerCase()), set = booked(x.ref); return { ...x, set, cheque: c?.cheque, chq: c?.amount || 0, free: Math.max(0, Math.round((x.owe - (c?.amount || 0) - set) * 100) / 100) }; })
+      .sort((a, b) => a.due.localeCompare(b.due));
+    // one row for every vendor still owed
+    const groups_ = new Map();
+    for (const x of owe) { const k = x.payee.trim().toLowerCase(); (groups_.get(k) || groups_.set(k, []).get(k)).push(x); }
+    const vendorsOwed = [...groups_].map(([key, items]) => ({ key, items, payee: items[0].payee, owe: sum(items.map(x => x.owe)), chq: sum(items.map(x => x.chq)), set: sum(items.map(x => x.set)), free: sum(items.map(x => x.free)) }))
+      .sort((a, b) => b.owe - a.owe || a.payee.localeCompare(b.payee));
+    const schedule = x => x.cheque && !x.free ? (tab = 'Cheques', draw(x.cheque))
+      : draw({ day: today(), kind: 'out', payee: x.payee, amount: x.free || '', ref: x.ref, site: x.site, category: x.category, status: 'Scheduled' });
+    const open = groups_.get(oweOpen);
     const move = p => {
       const to = h('input', { type: 'date', min: today(), value: today() }), msg = h('span', { className: 'msg' });
       const save = async change => { try { ok(await sb.from('cd_plan').update(change).eq('id', p.id)); await reload(); draw(); } catch (e) { msg.textContent = e.message; } };
@@ -1217,8 +1237,11 @@ const screens = {
       section('Daily balance', h('p', { className: 'hint' }, 'Live shows the bank up to today and expected figures after it. Weekends are shaded. Tap a day to add to it.' + (mouse ? ' Drag an unpaid payment to today or a later day to move it.' : '')), dayTable()),
       h('div', { className: 'pair' },
         section('Who we owe (tap to schedule)',
-          table([['Payee', x => x.payee], ['Ref', x => x.ref], ['Owed', x => money(x.owe), 1], ['Scheduled', x => show(x.set), 1], ['Not scheduled', x => money(Math.max(0, x.owe - x.set)), 1]], owe,
-            x => draw({ day: today(), kind: 'out', payee: x.payee, amount: Math.max(0, Math.round((x.owe - x.set) * 100) / 100) || '', ref: x.ref, site: x.site, category: x.category, status: 'Scheduled' })),
+          vendorsOwed.length ? h('p', { className: 'hint' }, `${vendorsOwed.length} owed · AED ${money(sum(vendorsOwed.map(v => v.owe)))}`) : note('Nothing is owed.'),
+          table([['Vendor', v => v.payee], ['Bills', v => v.items.length, 1], ['Owed', v => money(v.owe), 1], ['On cheque', v => show(v.chq), 1], ['Scheduled', v => show(v.set), 1], ['Not scheduled', v => money(v.free), 1]], vendorsOwed,
+            v => { if (v.items.length === 1) return schedule(v.items[0]); oweOpen = oweOpen === v.key ? '' : v.key; draw(); }),
+          open && open.length > 1 ? [h('div', { className: 'bar' }, h('b', {}, open[0].payee), chip('Close', () => { oweOpen = ''; draw(); })),
+            table([['Ref', x => x.ref], ['Due', x => nice(x.due)], ['Owed', x => money(x.owe), 1], ['On cheque', x => show(x.chq), 1], ['Scheduled', x => show(x.set), 1], ['Not scheduled', x => money(x.free), 1]], open, schedule)] : [],
           owed.length ? table([['Typed balance', o => o.payee], ['Total', o => money(o.amount), 1], ['Still owed', o => money(balances.get(o)), 1]], owed, o => draw({ ...o, typed: true, day })) : []),
         section('Paid this month',
           done.length ? table([['Paid on', x => nice(x.on)], ['Payee', x => x.payee], ['Amount', x => money(x.amount), 1], ['How', x => x.how], ['Status', () => 'Paid']], done, unmatch) : note('Nothing paid yet.'), undo)),
