@@ -550,7 +550,7 @@
       const syncedToday = lastSynced && lastSynced.toDateString() === new Date().toDateString();
       const syncLabel = syncedToday ? `Synced today · ${lastSynced.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
         : lastSynced ? `Last synced ${lastSynced.toLocaleString()}` : 'Not synced yet';
-      const stateLabel = p.approval_status === 'rejected' ? 'Rejected' : !p.approved ? 'Pending approval' : p.is_admin ? 'Admin' : 'Staff';
+      const stateLabel = p.approval_status === 'rejected' ? 'Rejected' : !p.approved ? (p.first_approved_by ? 'Waiting for the second admin' : 'Pending approval') : p.is_admin ? 'Admin' : 'Staff';
       el('p', `${p.email} · ${stateLabel}${p.approval_reason ? `: ${p.approval_reason}` : ''}${p.user_id === me ? ' (you)' : ''} · ${syncLabel}`, d);
       if (p.user_id === me) return;
       const act = (label, change) => {
@@ -569,7 +569,9 @@
         };
       };
       if (!p.approved) {
-        el('button', 'Approve account', d, 'btn btn-small btn-primary').onclick = async (event) => {
+        const approve = el('button', !p.first_approved_by ? 'Approve account' : p.first_approved_by === me ? 'You approved: the other admin must confirm' : 'Confirm approval (step 2 of 2)', d, 'btn btn-small btn-primary');
+        approve.disabled = p.first_approved_by === me;
+        approve.onclick = async (event) => {
           const button = event.currentTarget; button.disabled = true;
           const { error } = await sb.rpc('decide_user_access', { p_user_id: p.user_id, p_status: 'approved', p_reason: null });
           if (error) { button.disabled = false; userStatus.textContent = `Could not approve ${p.email}: ${error.message}`; return; }
@@ -577,7 +579,18 @@
         };
       }
       else {
-        act(p.is_admin ? 'Remove admin' : 'Make admin', { is_admin: !p.is_admin });
+        if (p.is_admin) act('Remove admin', { is_admin: false });
+        else {
+          const make = el('button', !p.admin_proposed_by ? 'Make admin' : p.admin_proposed_by === me ? 'Admin: waiting for the other admin' : 'Confirm as admin (step 2 of 2)', d, 'btn btn-small btn-secondary');
+          make.disabled = p.admin_proposed_by === me;
+          make.onclick = async () => {
+            if (!await window.confirmAdminAction(`Make admin: ${p.email}?`)) return;
+            make.disabled = true;
+            const { error } = await sb.rpc('decide_admin', { p_user_id: p.user_id });
+            if (error) { make.disabled = false; userStatus.textContent = `Could not update ${p.email}: ${error.message}`; return; }
+            await load();
+          };
+        }
         act('Block', { approved: false, approval_status: 'pending', approval_reason: null, is_admin: false });
       }
     });
@@ -1102,7 +1115,7 @@
       const [t, internal, profiles, settings, company, totalsResult, vendorResult, vendorRequestsResult] = await Promise.all([
         reportTransactions(),
         loadInternalTransfers(),
-        sb.from('profiles').select('user_id,email,approved,is_admin,last_synced_at,approval_status,approval_reason'),
+        sb.from('profiles').select('*'),
         sb.from('user_settings').select('user_id,profile'),
         sb.from('company').select('team,categories,policies').eq('id', 1).maybeSingle(),
         sb.rpc('admin_ledger_totals'),

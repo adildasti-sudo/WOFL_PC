@@ -101,7 +101,7 @@
   }
 
   async function loadApprovals() {
-    const { data, error } = await sb.from('profiles').select('user_id,email,created_at,approval_status').eq('approval_status', 'pending').order('created_at');
+    const { data, error } = await sb.from('profiles').select('*').eq('approval_status', 'pending').order('created_at');
     const rows = $('admApprovalRows');
     const pendingAlert = $('admPendingAlert');
     $('admApprovalStatus').textContent = '';
@@ -118,6 +118,7 @@
       $('admPendingCount').textContent = `${count} account${count === 1 ? '' : 's'} need approval`;
     }
     $('admApprovals').classList.toggle('hidden', !(data && data.length));
+    const meId = data && data.length ? (await sb.auth.getSession()).data.session.user.id : '';
     (data || []).forEach((p) => {
       const tr = document.createElement('tr');
       const td = document.createElement('td'); td.textContent = p.email || p.user_id; td.dataset.label = 'Account';
@@ -125,7 +126,8 @@
       const reason = document.createElement('input');
       reason.type = 'text'; reason.maxLength = 500; reason.placeholder = 'Reason required to reject';
       reason.setAttribute('aria-label', `Reason to reject ${p.email || p.user_id}`);
-      const approve = document.createElement('button'); approve.className = 'btn btn-small btn-primary'; approve.textContent = 'Approve';
+      const approve = document.createElement('button'); approve.className = 'btn btn-small btn-primary'; approve.textContent = !p.first_approved_by ? 'Approve' : p.first_approved_by === meId ? 'Waiting for the other admin' : 'Confirm (step 2 of 2)';
+      approve.disabled = p.first_approved_by === meId;
       const reject = document.createElement('button'); reject.className = 'btn btn-small btn-secondary'; reject.textContent = 'Reject';
       const decide = async (approvalStatus) => {
         if (approvalStatus === 'rejected' && !reason.value.trim()) {
