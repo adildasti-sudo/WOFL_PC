@@ -50,9 +50,15 @@ button.card{text-align:left;white-space:normal;padding:12px}button.card.on{backg
 .dep-cols{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:4px 12px;margin-top:10px;max-height:45vh;overflow:auto}.dep-cols b{display:block;padding:4px 0;border-bottom:1px solid var(--line)}.dep-cols .pick{font-variant-numeric:tabular-nums;padding:3px 0}.dep .pick[hidden],.dep [hidden]{display:none}
 .dep-total{position:sticky;bottom:0;background:var(--card);margin:8px 0 0;padding:8px 0;border-top:1px solid var(--line);font-weight:700}
 @media(min-width:1100px){.dep{grid-template-columns:repeat(2,minmax(0,1fr))}}
+/* Plan settings */
+.settings{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}.settings>details{margin:0}.settings summary{cursor:pointer;font-weight:700}.settings h4{margin:14px 0 6px}.settings .hint{color:var(--soft);font-size:13px}
+.settings .scroll{max-height:65vh}.settings td,.settings th{padding:4px 6px;vertical-align:middle}.settings td input{width:100px;min-height:34px;padding:0 6px}.settings td input.text{width:210px}.settings input.pct{width:72px}.settings td select{min-height:34px;width:auto}
+.settings td:first-child,.settings th:first-child{position:sticky;left:0;background:var(--card);z-index:1}.settings th:first-child{z-index:3}
+.settings input.bad{border-color:var(--brand);outline:2px solid var(--brand)}.settings .auto{display:block;text-align:right;color:var(--soft);font-variant-numeric:tabular-nums;white-space:nowrap}
+.settings-bar{position:sticky;top:env(safe-area-inset-top,0px);z-index:8}.settings-bar .changes{margin-bottom:8px}.settings-bar .scroll{max-height:40vh}
 @media print{.over,#menu,nav,form,a,.noprint{display:none}.scroll{max-height:none;overflow:visible}body{background:#fff;color:#000}body.side main,main{margin:0;padding:0}}a{color:var(--soft)}
 </style>
 <script>try{document.documentElement.dataset.theme=localStorage.getItem("wofl-appearance")||(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light")}catch(e){}</script></head>
 <body><main id="main"><p>Loading…</p></main>
-<script src="../lib/supabase.min.js"></script><script src="config.js"></script><script src="../config.js"></script><script src="books.js"></script><script src="../lib/xlsx.full.min.js"></script><script src="../lib/wofl-logo-data.js"></script><script src="../export.js"></script><script src="app.js"></script>
+<script src="../lib/supabase.min.js"></script><script src="config.js"></script><script src="../config.js"></script><script src="books.js"></script><script src="../lib/xlsx.full.min.js"></script><script src="../lib/wofl-logo-data.js"></script><script src="../export.js"></script><script src="settings.js"></script><script src="app.js"></script>
 </body></html>

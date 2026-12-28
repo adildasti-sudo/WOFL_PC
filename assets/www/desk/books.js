@@ -370,6 +370,65 @@ books.depositDays = (amounts, target, limit = 0) => {
   const want = Math.round(target * 100);
   return [...sums].reduce((best, x) => Math.abs(x[0] - want) < Math.abs(best[0] - want) ? x : best)[1];
 };
+// The budget from the Plan settings, following the workbook: monthly base amounts, then the branch split, then the Expo rules.
+books.listShares = (a, name) => {
+  const out = {};
+  for (const i of a.lists[name]?.items || []) {
+    const to = String(i.branch).split('+').map(s => s.trim());
+    for (const b of to) out[b] = n(out[b]) + n(i.amount) / to.length;
+  }
+  return out;
+};
+books.budget = a => {
+  const [, , , expoName] = a.branches, sales = a.lines.filter(l => l.role === 'sales'), rows = [], made = new Map(), expoMonths = new Map();
+  const listTotal = name => (a.lists[name]?.items || []).reduce((t, i) => t + n(i.amount), 0) / (a.lists[name]?.per === 'year' ? 12 : 1);
+  const value = (l, i, gross) => {
+    if (l.method === 'Monthly') return n(l.values[i]);
+    if (l.method === 'Same every month') return n(l.values[0]);
+    if (l.method === 'Annual') return n(l.annual) / 12;
+    if (l.method === '% of sales') return n(l.rate) * gross;
+    if (l.method === 'Cost list') return listTotal(l.name);
+    if (l.method === 'Growth % m/m') return i ? n(made.get(l)) * (1 + n(l.rate)) : n(l.values[0]);
+    return 0;
+  };
+  let positive = 0, inTenure = 0;
+  a.months.forEach((month, i) => {
+    const day = month + '-01', put = (line, amount) => rows.push({ day, line, amount: Math.round(amount * 100) / 100 });
+    const by = Object.fromEntries(sales.map(l => { const v = value(l, i, 0); made.set(l, v); return [l.branch, v]; }));
+    const gross = sales.reduce((t, l) => t + by[l.branch], 0), expoSales = n(by[expoName]);
+    put('Sales', gross + a.lines.filter(l => l.role === 'other').reduce((t, l) => t + value(l, i, gross), 0));
+    put('Commission', sales.reduce((t, l) => t + by[l.branch] * n(a.commission[l.branch]), 0));
+    const end = new Date(Date.UTC(+a.expo.start.slice(0, 4), +a.expo.start.slice(5) - 1 + n(a.expo.tenure) - 1, 1)).toISOString().slice(0, 7);
+    const byTenure = a.expo.mode === 'Fixed tenure', running = byTenure ? month >= a.expo.start && month <= end : expoSales > 0;
+    if (expoSales > 0) positive++;
+    if (month >= a.expo.start) inTenure++;
+    for (const l of a.lines.filter(x => x.role === 'cost')) {
+      const base = value(l, i, gross); made.set(l, base);
+      const split = a.split[l.name] || { basis: 'sales', pct: {} }, list = split.basis === 'list' ? books.listShares(a, l.name) : null;
+      const total = list ? Object.values(list).reduce((t, v) => t + v, 0) : 0;
+      const share = b => split.basis === 'sales' ? (gross ? n(by[b]) / gross : 0) : list ? (total ? n(list[b]) / total : 0) : n(split.pct[b]);
+      let amount = [...a.branches.filter(b => b !== expoName), a.headOffice].reduce((t, b) => t + base * share(b), 0);
+      const rule = a.expo.rules[l.name];
+      // as in the workbook, the Expo rules use Expo's own fixed share (the list's share for list splits), never its sales share
+      const expoShare = list ? share(expoName) : n(split.pct[expoName]);
+      if (!rule) amount += expoSales > 0 ? base * share(expoName) : 0;
+      else {
+        const has = v => v !== null && v !== '' && v !== undefined, months = Math.max(1, n(rule.months));
+        if (rule.treatment === 'Monthly while running' && running) amount += has(rule.monthly) ? n(rule.monthly) : base * expoShare;
+        if (rule.treatment === 'Allocate over tenure' && (byTenure ? running && inTenure <= months : expoSales > 0 && positive <= months)) {
+          // the Expo permit is a fixed total of its own, other costs are the monthly share for each month
+          const permit = l.name === 'Licenses & Permits' && a.lists[l.name] ? books.listShares(a, l.name)[expoName] : null;
+          amount += (has(rule.total) ? n(rule.total) : permit ?? base * expoShare * months) / months;
+        }
+      }
+      put(l.name, amount);
+    }
+    put('Capex', n(a.funding.capex[i]));
+    put('Owner funding', n(a.funding.owner[i]));
+    put('Loans (net in)', -n(a.funding.loanRepay[i]));
+  });
+  return rows;
+};
 books.pasted = pasted;
 books.allocate = allocate;
 root.books = books;

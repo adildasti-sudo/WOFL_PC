@@ -1223,7 +1223,7 @@ const screens = {
     const summary = table([['AED', x => x[0]], ['Forecast (plan)', x => amt(r.forecast[x[1]]), 1], ['Actual to date', x => amt(r.actual[x[1]]), 1], ['Projected month-end (live)', x => amt(r.live[x[1]]), 1], ['Variance (live - plan)', x => amt(r.live[x[1]] - r.forecast[x[1]]), 1]], glance);
     summary.querySelectorAll('tbody tr').forEach((tr, i) => { if (['inflows', 'outflows', 'closing'].includes(glance[i][1])) tr.classList.add('sum'); });
     const facts = h('div', { className: 'card facts' },
-      fact('Lowest expected balance', amt(low.live), 'on ' + nice(low.day)),
+      fact('Lowest expected balance', amt(low.live), 'on ' + nice(low.day) + (low.live < (+setup.assumptions?.general.minCash || 0) ? `, below your minimum buffer of ${money(+setup.assumptions.general.minCash)}` : '')),
       todayDue ? fact('Planned for today', money(todayDue), 'Counted in the live balance once it is in Bank') : [],
       h('p', {}, 'Not counted in the balance'),
       fact('Overdue payments', total(lapsed.map(p => p.left))),
@@ -1492,7 +1492,7 @@ const screens = {
     out.push(table([['Aggregator', r => r.c], ['Booked', r => money(r.booked), 1], ['Days waiting', r => r.waiting, 1], ['Charged', r => money(r.charged), 1], ['Over / under', r => money(r.diff), 1],
       ['Net per statements', r => money(r.net), 1], ['Received', r => money(r.received), 1], ...(month ? [] : [['Still owed', r => money(r.net - r.received), 1]])], summary, r => { channelPick = r.c; draw(); }));
     if (channelPick) out.push(table([['Date', r => nice(r.day)], ['Branch', r => r.branch], ['Booked', r => money(r.booked), 1], ['Statement', r => r.st ? money(r.st.gross) : '', 1],
-      ['Over / under', r => r.st ? money(diff(r.st)) : '', 1], ['Status', r => !r.st ? 'Waiting' : Math.abs(r.st.gross - r.booked) > 0.01 ? 'SALES DIFFER' : diff(r.st) > 0.5 ? 'OVERCHARGED' : 'OK']],
+      ['Over / under', r => r.st ? money(diff(r.st)) : '', 1], ['Status', r => !r.st ? 'Waiting' : Math.abs(r.st.gross - r.booked) > 0.01 ? 'SALES DIFFER' : diff(r.st) > (setup.assumptions?.general.commTol ?? 0.5) ? 'OVERCHARGED' : 'OK']],
       lines.filter(l => l.channel === channelPick && inMonth(l.day)).reverse(), draw));
     return out;
   },
@@ -1561,10 +1561,11 @@ const screens = {
   },
   Plan() {
     const data = { setup: { ...setup, suppliers }, sales, bank, bills, cheques, statements };
-    const [vl, view] = field('Report', '', ['Summary', 'Budget vs actual', 'Cash forecast', 'Edit budget']);
+    const [vl, view] = field('Report', '', ['Summary', 'Budget vs actual', 'Cash forecast', 'Edit budget', 'Settings']);
     view.value = planView; view.onchange = () => { planView = view.value; draw(); };
     const head = h('div', { className: 'card grid' }, vl), out = [head];
     const now = today().slice(0, 7), months = [...new Set(budget.map(b => b.day.slice(0, 7)))].sort();
+    if (planView === 'Settings') return [...out, ...planSettings({ h, ok, sb, money, sum, monthName, saveSetup, reload, draw, setup, budget, bank })];
     if (!months.length) return [...out, h('p', { className: 'msg' }, 'No budget loaded yet. Run the budget import file in Supabase.')];
     const plan = (m, line) => sum(budget.filter(b => b.day.startsWith(m) && b.line === line).map(b => b.amount));
     const ahead = books.forecast(data, budget, today());
@@ -1577,11 +1578,15 @@ const screens = {
       const cleared = c => chequeStatus(c) === 'Cleared', open = cheques.filter(c => c.status === 'Pending' && !cleared(c));
       const soon = open.filter(c => (c.revised || c.day) <= later(90));
       const share = +today().slice(8) / +monthEnd(now).slice(8);
+      const dueDays = +setup.assumptions?.general.dueSoon || 0, buffer = +setup.assumptions?.general.minCash || 0;
+      const coming = open.filter(c => (c.revised || c.day) >= today() && (c.revised || c.day) <= later(dueDays));
       out.push(h('div', { className: 'grid' }, card('Cash and bank today', money(t.cash)), card('Profit to date (actual)', money(t.profit)),
         card('Sales this month', money(t.revenue - before.revenue)), card('Budget to today', money(plan(now, 'Sales') * share)),
         card('Cheques due in 90 days', money(sum(soon.map(c => c.amount)))), card('Bills unpaid', money(t.billsDue)),
         low ? card('Lowest forecast cash, ' + monthName(low.month), money(low.closing)) : []));
       const alerts = [
+        dueDays && coming.length && `${coming.length} cheque(s) totalling ${money(sum(coming.map(c => c.amount)))} fall due in the next ${dueDays} days.`,
+        buffer && low && low.closing < buffer && `Forecast cash falls below your minimum buffer of ${money(buffer)} in ${monthName(low.month)}.`,
         ahead.find(r => r.closing < 0) && `Cash is forecast to go below zero in ${monthName(ahead.find(r => r.closing < 0).month)}.`,
         open.some(c => (c.revised || c.day) < today()) && `${open.filter(c => (c.revised || c.day) < today()).length} cheque(s) past their date are still pending.`,
         bills.some(b => billStatus(b) === 'OVERDUE') && `${bills.filter(b => billStatus(b) === 'OVERDUE').length} bill(s) are overdue.`,

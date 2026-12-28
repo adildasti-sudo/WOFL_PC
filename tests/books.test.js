@@ -151,3 +151,18 @@ test('a bill with account lines posts each line to its account', () => {
   assert.equal(t.costs.Food, 790);
   balanced(t);
 });
+
+test('plan settings produce the budget: branch split and Expo rules', () => {
+  const months = ['2026-10', '2026-11'], line = (name, role, value, extra) => ({ name, role, method: 'Same every month', values: [value, value], ...extra });
+  const a = { months, branches: ['E', 'M', 'D', 'X'], headOffice: 'HO', commission: { M: 0.1, X: 0.2 },
+    lines: [line('M sales', 'sales', 0, { branch: 'M', method: 'Monthly', values: [800, 1000] }), line('X sales', 'sales', 0, { branch: 'X', method: 'Monthly', values: [200, 0] }),
+      line('Insurance', 'cost', 100), line('Payroll', 'cost', 100), line('Stock', 'cost', 0, { method: '% of sales', rate: 0.5 })],
+    split: { Payroll: { basis: 'fixed', pct: { M: 0.6, X: 0.4 } }, Insurance: { basis: 'sales', pct: {} }, Stock: { basis: 'sales', pct: {} } },
+    lists: {}, expo: { mode: 'Revenue months', start: '2026-10', tenure: 6, rules: { Insurance: { treatment: 'Monthly while running' }, Payroll: { treatment: 'Monthly while running' } } },
+    funding: { capex: [5, 0], owner: [0, 7], loanRepay: [3, 0] } };
+  const got = books.budget(a), at = (m, l) => got.find(r => r.day.startsWith(m) && r.line === l).amount;
+  // Expo trading: insurance keeps only the other branches' sales share; payroll adds Expo's fixed share
+  assert.deepEqual([at('2026-10', 'Sales'), at('2026-10', 'Commission'), at('2026-10', 'Insurance'), at('2026-10', 'Payroll'), at('2026-10', 'Stock')], [1000, 120, 80, 100, 500]);
+  // Expo closed: its share of payroll is not charged
+  assert.deepEqual([at('2026-11', 'Insurance'), at('2026-11', 'Payroll'), at('2026-11', 'Stock'), at('2026-11', 'Owner funding'), at('2026-10', 'Loans (net in)')], [100, 60, 500, 7, -3]);
+});
