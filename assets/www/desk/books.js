@@ -33,6 +33,8 @@ const balanceSheetOnly = b => /loan|drawing|dividend|security deposit/i.test(b.t
 // where the chart of accounts puts an entry; no type, or an expense type, is a cost
 const CLASS = { 'fixed asset': 'assets', 'other current asset': 'holdings', 'other asset': 'holdings', bank: 'holdings', 'accounts payable': 'liabilities', 'other current liability': 'liabilities', equity: 'equity', income: 'income' };
 // log (optional) collects [total, entry, amount] for every change, so a report can list what is behind a figure
+// sales are entered VAT inclusive: this is the 5% VAT inside an amount
+const vatPart = gross => Math.round((Math.round(gross * 100) * 5) / 105) / 100;
 // POS "Transaction Report" sheet (rows of cells) to transactions
 const plainName = x => String(x || '').toUpperCase().replace(/\(.*?\)/g, '').replace(/WOFL/g, '').replace(/[^\p{L}\p{N}]/gu, '');
 // only an exact name is matched, or (for branches) the single name that contains it
@@ -529,6 +531,7 @@ books.pasted = pasted;
 books.allocate = allocate;
 books.salesReport = salesReport;
 books.matchName = matchName;
+books.vatPart = vatPart;
 root.books = books;
 if (typeof module !== 'undefined') module.exports = books;
 })(typeof window === 'undefined' ? {} : window);

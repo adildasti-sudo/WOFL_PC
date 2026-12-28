@@ -105,6 +105,7 @@ const setValues = pairs => pairs.forEach(([i, v]) => {
 });
 const gross = s => sum(Object.values(s.amounts));
 const net = s => sum(setup.channels.map(c => (s.amounts[c.name] || 0) * (1 - c.rate)));
+const vatOf = books.vatPart, exVat = amount => Math.round((amount - vatOf(amount)) * 100) / 100;
 const cash = s => Object.entries(s.amounts).reduce((t, [k, v]) => t + (k.toUpperCase() === 'CASH' ? v : 0), 0);
 const balance = a => +a.opening + sum(bank.filter(b => b.account === a.name).map(b => (+b.money_in || 0) - (+b.money_out || 0)));
 const waiting = () => sales.filter(s => !s.deposit_ref && cash(s) > 0);
@@ -452,10 +453,11 @@ function salesLines(row) {
     const { data } = await sb.from('cd_sales_txns').select('*').eq('day', row.day).eq('branch', row.branch).order('time').order('txn_no').range(0, 1999);
     if (!data?.length) return;
     const total = sum(data.filter(t => t.status === 'PAID').map(t => t.total));
-    box.append(h('h3', {}, `${data.length} transactions · ${money(total)}`),
+    const paidOnly = t => t.status === 'PAID';
+    box.append(h('h3', {}, `${data.length} transactions · ${money(total)} incl. VAT · VAT ${money(vatOf(total))} · ${money(exVat(total))} excl. VAT`),
       Math.abs(total - gross(row)) > 0.005 ? h('p', { className: 'msg' }, `The saved total is ${money(gross(row))}: it was changed by hand after the import.`) : '',
       table([['Time', t => t.time], ['Transaction', t => t.txn_no], ['Channel', t => t.channel], ['Discount', t => +t.discount ? money(t.discount) : '', 1],
-        ['Total', t => money(t.total), 1], ['Status', t => t.status], ['Cashier', t => t.cashier], ['Location', t => t.location]], data));
+        ['Excl. VAT', t => paidOnly(t) ? money(exVat(+t.total)) : '', 1], ['VAT 5%', t => paidOnly(t) ? money(vatOf(+t.total)) : '', 1], ['Total', t => money(t.total), 1], ['Status', t => t.status], ['Cashier', t => t.cashier], ['Location', t => t.location]], data));
   })();
   return box;
 }
@@ -1438,7 +1440,7 @@ const screens = {
     day.onchange = branch.onchange = () => { const r = !row && sales.find(s => s.day === day.value && s.branch === branch.value); if (r) draw(r); };
     add();
     return [...importCard, f, ...[lines].flat(), table([['Date', r => nice(r.day)], ['Branch', r => r.branch], ...setup.channels.filter(c => sales.some(s => s.amounts[c.name])).map(c => [c.name, r => r.amounts[c.name] ? money(r.amounts[c.name]) : '', 1]),
-      ['Total', r => money(gross(r)), 1], ['Deposit', r => r.deposit_ref || '']], sales.slice(-120).reverse(), draw)];
+      ['Total incl. VAT', r => money(gross(r)), 1], ['VAT 5%', r => money(vatOf(gross(r))), 1], ['Excl. VAT', r => money(exVat(gross(r))), 1], ['Deposit', r => r.deposit_ref || '']], sales.slice(-120).reverse(), draw)];
   },
   Deposit(row) {
     const rules = { limit: 5, days: 3, ...setup.deposit_rules }, edit = row?.id ? row : null;
@@ -1815,7 +1817,7 @@ let repId = 'pl', repFrom = '', repTo = '', repAccount = '';
 window.woflClient = () => sb; // export.js prints who made the file
 const REPORTS = [
   ['Financial statements', [['pl', 'Profit and loss'], ['bs', 'Balance sheet'], ['cf', 'Cash flow'], ['branch', 'Profit by branch']]],
-  ['Sales', [['sday', 'Sales by day'], ['sbranch', 'Sales by branch'], ['schannel', 'Sales by channel']]],
+  ['Sales', [['sday', 'Sales by day'], ['sbranch', 'Sales by branch'], ['schannel', 'Sales by channel'], ['svat', 'VAT on sales']]],
   ['Vendors and bills', [['ageing', 'Amounts owed (ageing)'], ['bills', 'Bills'], ['vpay', 'Payments to vendors'], ['cheques', 'Cheques']]],
   ['Bank and expenses', [['statement', 'Account statement'], ['spend', 'Spending by category'], ['types', 'Money in and out by type']]],
 ];
@@ -1977,6 +1979,18 @@ const builders = {
     }).filter(r => r.c[1]);
     const head = ['Channel', 'Gross', 'Commission', 'Net', '% of sales'];
     return { head, rows, total: [...totalRow(head, rows).slice(0, 4), rows.length ? 100 : 0] };
+  },
+  svat: () => {
+    const list = sales.filter(s => inRange(s.day));
+    const rows = [...new Set(list.map(s => s.branch))].sort().flatMap(branch => {
+      const own = list.filter(s => s.branch === branch);
+      return [...new Set(own.flatMap(s => Object.keys(s.amounts)))].sort().map(name => {
+        const used = own.filter(s => +s.amounts[name]), total = cents(sum(used.map(s => s.amounts[name])));
+        return { c: [branch, name, total, vatOf(total), exVat(total)], d: { 2: () => entries(`Sales · ${branch} · ${name}`, used.map(s => [s, s.amounts[name]])) } };
+      }).filter(r => r.c[2]);
+    });
+    const head = ['Branch', 'Channel', 'Sales incl. VAT', 'VAT 5%', 'Sales excl. VAT'];
+    return { head, rows, total: totalRow(head, rows, 2), note: 'All sales are taken as standard-rated at 5%, with VAT included in the amount.' };
   },
   ageing: () => {
     const upto = bills.filter(b => b.day <= repTo), paidOn = books.allocate(bank.filter(b => b.day <= repTo), upto, cheques, suppliers).paid;

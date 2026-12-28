@@ -178,3 +178,6 @@ test('POS transaction report is read line by line and checked against its own to
   assert.equal(books.matchName('WOFL DHM (1)', ['DHM', 'Mudon'], true), 'DHM');
   assert.equal(books.matchName('CAREEM_DINE_OUT', ['CAREEM']), '');
 });
+test('5% VAT is taken out of a VAT inclusive amount', () => {
+  assert.deepEqual([105, 20916.15, 0].map(books.vatPart), [5, 996.01, 0]);
+});
