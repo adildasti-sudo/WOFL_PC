@@ -90,7 +90,7 @@ function books({ setup, sales, bank, bills, cheques, statements }, to, log) {
     const r = b.day <= to ? n(b.amount) : 0;
     // bills dated before the start are opening payables, not this period's cost
     // account lines go to their own accounts; items and anything left go to the vendor's account
-    const main = supplierCategory[b.supplier], own = (b.account_lines || []).map(l => [l.account, Math.round(n(l.amount) * (100 + n(l.vat_rate))) / 100]);
+    const main = supplierCategory[b.supplier], own = (b.account_lines || []).map(l => [l.account, l.gross != null ? n(l.gross) : Math.round(n(l.amount) * (100 + n(l.vat_rate))) / 100]);
     const parts = own.length ? [...own, [main, n(b.amount) - own.reduce((a, x) => a + x[1], 0)]] : [[main, r]];
     if (b.day < start) { t.preStart += r; note('preStart', b, r); } else if (r) for (const [c, v] of parts) cost(c, b.branch, v, b);
     t.billsDue += Math.max(0, r - n(linked.get(b))); settle(b, r, main, own.length && parts);
