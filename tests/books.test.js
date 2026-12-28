@@ -199,3 +199,11 @@ test('Careem report: Dubai time, commission with VAT, paid cancellations count',
   const [o] = books.careemReport(rows);
   assert.deepEqual([o.day, o.time, o.commission, o.cancelled, o.paidCancel], ['2026-12-02', '01:30', 23.1, false, true]);
 });
+
+test('orders just after midnight match the previous till day', () => {
+  const orders = [{ branch: 'M', day: '2026-12-19', time: '00:50', subtotal: 78 }, { branch: 'M', day: '2026-12-21', time: '00:17', subtotal: 156 }];
+  const sale = (day, time, total, txn_no) => ({ branch: 'M', day, time, total, txn_no, status: 'PAID', channel: 'CAREEM' });
+  const sales = [sale('2026-12-18', '00:01', 78, 'TXN-20261219-0001'), sale('2026-12-20', '23:28', 156, 'TXN-20261220-0125')];
+  const { found } = books.matchOrders(orders, sales, 'CAREEM');
+  assert.deepEqual(orders.map(o => found.get(o)), sales);
+});

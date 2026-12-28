@@ -117,11 +117,16 @@ function careemReport(rows) {
 
 // pairs each order (with its branch) to one POS transaction: same branch, day and amount, nearest time
 function matchOrders(orders, txns, channel) {
-  const mins = x => +x.slice(0, 2) * 60 + +x.slice(3, 5), cents = v => Math.round(v * 100), pairs = [];
+  const mins = x => +x.slice(0, 2) * 60 + +x.slice(3, 5), stamp = (day, time) => Date.parse(day + 'T00:00Z') / 60000 + mins(time), cents = v => Math.round(v * 100), pairs = [];
   for (const o of orders) if (!o.cancelled) for (const x of txns) {
-    if (x.branch !== o.branch || x.day !== o.day || x.status !== 'PAID') continue;
+    if (x.branch !== o.branch || x.status !== 'PAID') continue;
     if (cents(x.total) !== cents(o.subtotal) && cents(x.total) !== cents(o.subtotal - o.less)) continue;
-    const gap = Math.abs(mins(x.time || '00:00') - mins(o.time)), other = x.channel !== channel;
+    // the till can date a sale just after midnight a day early; its transaction number has the true date
+    const n = /(\d{4})(\d\d)(\d\d)/.exec(x.txn_no || ''), time = x.time || '00:00';
+    const day = n && time < '04:00' && `${n[1]}-${n[2]}-${n[3]}` > x.day ? `${n[1]}-${n[2]}-${n[3]}` : x.day;
+    const gap = Math.abs(stamp(day, time) - stamp(o.day, o.time)), other = x.channel !== channel;
+    // another date counts only when the two times are close, which covers orders around midnight
+    if (x.day !== o.day && gap > 90) continue;
     // a sale keyed under another channel counts only when it is close in time
     if (!other || gap <= 90) pairs.push({ o, x, rank: (other ? 10000 : 0) + gap });
   }

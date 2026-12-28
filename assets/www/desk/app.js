@@ -455,8 +455,10 @@ async function readTalabat(file) {
     const source = (rows[0] || []).some(c => String(c).includes('FOOD_GROSS_BASKET_AMOUNT')) ? 'Careem' : 'Talabat';
     const orders = source === 'Careem' ? books.careemReport(rows) : books.talabatReport(rows);
     const days = orders.map(o => o.day).sort(), txns = [];
+    // a day either side, for orders around midnight
+    const shift = (d, n) => new Date(Date.parse(d) + n * 864e5).toISOString().slice(0, 10);
     for (let from = 0; ; from += 1000) {
-      const page = ok(await sb.from('cd_sales_txns').select('*').gte('day', days[0]).lte('day', days[days.length - 1]).order('id').range(from, from + 999));
+      const page = ok(await sb.from('cd_sales_txns').select('*').gte('day', shift(days[0], -1)).lte('day', shift(days[days.length - 1], 1)).order('id').range(from, from + 999));
       txns.push(...page);
       if (page.length < 1000) break;
     }
@@ -482,6 +484,9 @@ function talabatImport() {
   if (tal.channel || !channel) unknown.push(choose(`Sales channel for ${name}`, channel, channels, v => { tal.channel = v; }));
   const ready = channel && orders.every(o => o.branch);
   const { found, used } = books.matchOrders(orders, tal.txns, channel);
+  // a matched order belongs to the day the till recorded it, within the report's own dates
+  const firstDay = tal.orders.map(o => o.day).sort()[0];
+  for (const [o, x] of found) if (x.day >= firstDay && x.day <= lastDay) o.day = x.day;
   const posDays = new Set(tal.txns.map(x => x.day + '|' + x.branch));
   const why = o => !posDays.has(o.day + '|' + o.branch) ? 'POS report not imported for this day' : 'No POS sale with this amount';
   const missing = orders.filter(o => !o.cancelled && !found.has(o));
@@ -517,6 +522,8 @@ function talabatImport() {
     for (const o of orders.filter(o => mine(o) && found.has(o))) {
       const x = found.get(o);
       if (Math.abs(x.total - o.subtotal) > 0.005) line('Rung after discount', x.txn_no, x.time, x.total, o.subtotal);
+      // rung on a day outside this report: already in that day's sales, so not added again
+      if (x.day !== o.day) { apart += +x.total; continue; }
       if (x.channel === channel) continue;
       // the aggregator's own dine out, and cash already deposited, stay where they were rung
       if (x.channel.toLowerCase().includes(name.toLowerCase()) || (/^cash$/i.test(x.channel) && row?.deposit_ref)) apart += +x.total;
