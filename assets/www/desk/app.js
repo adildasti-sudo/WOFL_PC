@@ -559,6 +559,98 @@ function uomBox() {
   } }, 'Add unit');
   return h('details', { className: 'card' }, h('summary', {}, 'Units of measure'), h('p', {}, uoms.filter(u => u.status === 'approved').map(u => u.name).join(', ')), l, h('div', { className: 'bar' }, add, msg));
 }
+// many items at once from an Excel or CSV file
+const ITEM_COLS = ['Item name', 'Description', 'Base unit', 'Pack size', 'Price per pack', 'Status'];
+// rows as read from the sheet; the header row is found by name, so column order does not matter
+function readItemRows(rows, items, units) {
+  const key = x => String(x ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+  const top = rows.findIndex(r => r.some(c => key(c) === 'item name') && r.some(c => key(c) === 'base unit'));
+  if (top < 0) throw new Error('No header row found. The sheet needs at least "Item name" and "Base unit" columns.');
+  const at = ITEM_COLS.map(c => rows[top].findIndex(x => key(x) === key(c))), seen = new Set(), out = [];
+  const num = (v, blank) => String(v).trim() === '' ? blank : Number(String(v).replace(/,/g, ''));
+  rows.slice(top + 1).forEach((r, n) => {
+    const [name, description, unit, sizeText, priceText, state] = at.map(i => i < 0 ? '' : String(r[i] ?? '').trim());
+    if (![name, description, unit, sizeText, priceText].some(Boolean)) return;
+    const size = num(sizeText, 1), price = num(priceText, 0), uom = units.filter(u => u.status !== 'rejected').find(u => key(u.name) === key(unit));
+    let problem = '';
+    if (!name || !unit) problem = 'Item name and base unit are needed';
+    else if (!(size > 0)) problem = 'Pack size must be a number above 0';
+    else if (!(price >= 0)) problem = 'Price must be a number';
+    else if (state && !['active', 'inactive'].includes(key(state))) problem = 'Status must be Active or Inactive';
+    else if (uom && uom.status !== 'approved') problem = 'This unit is not approved yet';
+    else if (items.some(x => x.status !== 'rejected' && key(x.name) === key(name))) problem = 'Already in the list';
+    else if (seen.has(key(name))) problem = 'Repeated in this file';
+    if (!problem) seen.add(key(name));
+    out.push({ row: top + n + 2, name, description, unit, size, price, active: key(state) !== 'inactive', uom, problem });
+  });
+  return out;
+}
+// the same sheet as the bank's: paste a block copied from Excel, starting at any cell
+function pasteItems() {
+  const [ul, unit] = field('Base unit (if cell is empty)', '', uomList());
+  const body = h('tbody'), out = h('p'), cells = [];
+  const addRow = () => {
+    const inputs = ITEM_COLS.map((c, n) => {
+      const i = h('input', { type: 'text', autocomplete: 'off', ariaLabel: c });
+      i.dataset.col = n; i.dataset.row = cells.length;
+      i.style.cssText = `width:${[180, 220, 90, 90, 110, 90][n]}px;min-height:34px;border-radius:0;padding:0 6px`;
+      return i;
+    });
+    const status = h('td'); cells.push({ inputs, status });
+    body.append(h('tr', {}, inputs.map(i => h('td', { style: 'padding:0' }, i)), status));
+  };
+  for (let n = 0; n < 5; n++) addRow();
+  let lines = [], ready = [], fresh = [];
+  const check = () => {
+    for (const c of cells) { c.status.textContent = ''; c.status.className = ''; }
+    // a header row pasted along with the data is ignored
+    const used = cells.filter(c => c.inputs.some(i => i.value.trim()) && !same(c.inputs[0].value, ITEM_COLS[0]));
+    lines = readItemRows([ITEM_COLS, ...used.map(c => c.inputs.map((i, n) => i.value.trim() || (n === 2 && c.inputs[0].value.trim() ? unit.value : '')))], pItems, uoms);
+    for (const l of lines) {
+      l.skip = l.problem === 'Already in the list' || l.problem === 'Repeated in this file';
+      const s = used[l.row - 2].status;
+      s.className = l.problem && !l.skip ? 'msg' : '';
+      s.textContent = l.skip ? (l.problem === 'Already in the list' ? 'Already in the list. Skipped' : 'Repeated. Skipped') : l.problem || (l.uom ? 'OK' : 'OK · new unit ' + l.unit);
+    }
+    ready = lines.filter(l => !l.problem);
+    fresh = [...new Map(ready.filter(l => !l.uom).map(l => [l.unit.toLowerCase(), l.unit])).values()];
+    const bad = lines.filter(l => l.problem && !l.skip).length;
+    out.textContent = lines.length ? `${ready.length} to save` + (fresh.length ? ` · New units: ${fresh.join(', ')}` : '') + (bad ? ` · ${bad} with errors (nothing is saved until fixed)` : '') : '';
+  };
+  body.onpaste = e => {
+    const text = e.clipboardData.getData('text/plain').replace(/[\r\n]+$/, '');
+    if (!/[\t\n]/.test(text)) return; // a single value pastes as usual
+    e.preventDefault();
+    const top = +e.target.dataset.row, left = +e.target.dataset.col;
+    text.split(/\r?\n/).forEach((line, r) => {
+      while (cells.length <= top + r) addRow();
+      line.split('\t').forEach((v, c) => { const i = cells[top + r].inputs[left + c]; if (i) i.value = v.trim(); });
+    });
+    check();
+  };
+  body.oninput = unit.onchange = check;
+  // Enter moves down as in Excel, it does not save
+  body.onkeydown = e => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const r = +e.target.dataset.row + 1;
+    if (r === cells.length) addRow();
+    cells[r].inputs[+e.target.dataset.col].focus();
+  };
+  const sheet = h('div', { className: 'card scroll' }, h('table', {}, h('thead', {}, h('tr', {}, [...ITEM_COLS, 'Check'].map(c => h('th', {}, c)))), body));
+  const f = form([h('p', {}, 'Click the cell where your first copied column belongs, then paste. You can paste several columns and rows, and repeat for columns that are apart in Excel. A blank pack size is 1, a blank status is Active.'),
+    h('div', { className: 'grid' }, ul), sheet, h('button', { type: 'button', onclick: addRow }, '+ Add row'), out], async () => {
+    check();
+    if (lines.some(l => l.problem && !l.skip)) throw new Error('Fix the rows with errors.');
+    if (!ready.length) throw new Error('Nothing to save.');
+    for (const name of fresh) if (!uoms.some(u => u.status === 'approved' && same(u.name, name))) uoms.push(ok(await pc.from('uoms').insert({ name, status: 'approved' }).select('*'))[0]);
+    // one insert: all items are saved, or none
+    const res = ok(await pc.from('items').insert(ready.map(x => ({ units: [], name: x.name, description: x.description || null, uom_id: uoms.find(u => u.status === 'approved' && same(u.name, x.unit)).id, pack_size: x.size, price: x.price, status: 'approved', active: x.active }))).select('id'));
+    if (!res.length) throw new Error('Not saved. Sign in on the Admin page as admin.');
+  });
+  f.lastChild.firstChild.textContent = 'Save all';
+  return panel('paste items', 'Paste from Excel (many entries)', f);
+}
 function itemScreen() {
   if (!petty) return [h('p', { className: 'msg' }, 'Sign in on the Admin page to manage items.')];
   const it = itemEdit;
@@ -586,7 +678,7 @@ function itemScreen() {
     if (!res.length) throw new Error('Not saved. Sign in on the Admin page as admin.');
     itemEdit = null;
   });
-  return [uomBox(), h('h3', {}, it ? 'Edit item' : 'New item'), f, table([['Item', x => x.name], ['Description', x => x.description], ['Unit', x => unitsOf(x).map(u => u.label).join(', ')], ['Pack price', x => money(x.price), 1], ['Status', x => x.active ? 'Active' : 'Inactive']],
+  return [uomBox(), ...(it ? [] : [pasteItems()]), h('h3', {}, it ? 'Edit item' : 'New item'), f, table([['Item', x => x.name], ['Description', x => x.description], ['Unit', x => unitsOf(x).map(u => u.label).join(', ')], ['Pack price', x => money(x.price), 1], ['Status', x => x.active ? 'Active' : 'Inactive']],
     pItems.filter(x => x.status === 'approved'), x => { itemEdit = x; draw(); scrollTo(0, 0); })];
 }
 // every order, newest first (only the open vendor's on a vendor page)
