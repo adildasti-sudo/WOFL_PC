@@ -567,6 +567,15 @@ function talabatImport() {
       await reload(); draw();
     } catch (e) { msg.textContent = /variances/.test(e.message) ? 'Run cashdesk-db/app20.sql in the Cash Desk project first.' : e.message; go.disabled = false; }
   } }, `Save ${save.length} days and update sales`);
+  const exportMatch = h('button', { type: 'button', onclick: async () => {
+    exportMatch.disabled = true;
+    try {
+      const days = list.map(d => d.day).sort(), [from, to] = [days[0], days[days.length - 1]];
+      const report = books.matchReport(name, orders.filter(o => !o.cancelled), found, missing.map(o => [o, why(o)]), extra, nice);
+      await window.woflExcel({ ...report, title: `${name} matching · ${nice(from)} to ${nice(to)}`, file: `${name}_matching_${from}_to_${to}` });
+    } catch (e) { msg.textContent = `Could not create the file: ${e.message}`; }
+    exportMatch.disabled = false;
+  } }, 'Export to Excel');
   const orderCols = [['Date', o => nice(o.day)], ['Time', o => o.time], ['Branch', o => o.branch || o.restaurant], ['Order ID', o => o.id], ['Amount', o => money(o.subtotal), 1]];
   const block = (title, rows, cols) => rows.length ? h('details', {}, h('summary', {}, `${title} (${rows.length})`), table(cols, rows)) : [];
   const count = orders.filter(o => !o.cancelled).length;
@@ -581,7 +590,7 @@ function talabatImport() {
       block('All matched orders', orders.filter(o => found.has(o)), [...orderCols, ['Transaction', o => found.get(o).txn_no], ['POS time', o => found.get(o).time]]),
     ] : h('p', { className: 'msg' }, 'Choose the branch and channel to see the matching.'),
     name === 'Careem' ? h('label', { className: 'pick' }, h('input', { type: 'checkbox', checked: !!tal.lastComplete, onchange: e => { tal.lastComplete = e.target.checked; draw(); } }), `${nice(lastDay)} is complete: the report was downloaded after that day ended`) : [],
-    h('div', { className: 'bar' }, go, close, msg))];
+    h('div', { className: 'bar' }, go, ready ? exportMatch : [], close, msg))];
 }
 // the transactions behind one Sales row
 function salesLines(row) {

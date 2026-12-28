@@ -239,3 +239,14 @@ test('card report: branch goes by terminal, sales after midnight stay with their
   const assumptions = { ref: [{ title: 'Card terminal and machine IDs', rows: [['Card', 'Mudon', 283358, 'X', 'Yes']] }] };
   assert.deepStrictEqual([books.terminalBranch(assumptions, 'Terminal 283358'), books.terminalBranch(assumptions, 'Terminal 1'), books.terminalBranch(undefined, 'Terminal 1')], ['Mudon', '', '']);
 });
+
+test('matching export: totals for matched, not found and POS only', () => {
+  const order = (id, subtotal) => ({ id, subtotal, day: '2026-12-25', time: '', branch: 'Expo' });
+  const a = order('a', 10), b = order('b', 20.5);
+  const r = books.matchReport('Card', [a, b], new Map([[a, { txn_no: 'T1', time: '10:00', channel: 'CARD', total: '10', day: '2026-12-25' }]]),
+    [[b, 'No POS sale with this amount']], [{ day: '2026-12-25', branch: 'Expo', time: '11:00', txn_no: 'T2', total: '5' }], d => d);
+  assert.deepStrictEqual(r.rows, [['2026-12-25', 'Expo', 1, 10, 1, 20.5, 1, 5]]);
+  assert.deepStrictEqual(r.total, ['Total', '', 1, 10, 1, 20.5, 1, 5]);
+  assert.deepStrictEqual(r.sheets.map(s => s.total[0] === 'Total' && s.rows.length), [1, 1, 1]);
+  assert.deepStrictEqual(r.sheets[0].total, ['Total', '', '', '', 10, '', '', '', 10, 0]);
+});

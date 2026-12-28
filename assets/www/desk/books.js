@@ -209,6 +209,31 @@ function matchOrders(orders, txns, channel) {
   return { found, used };
 }
 
+// Aggregators export: totals by date and branch, then the orders behind them. missing = [order, reason] pairs.
+function matchReport(name, orders, found, missing, extra, date) {
+  const cents = v => Math.round(v * 100) / 100, add = (list, f) => cents(list.reduce((a, x) => a + (+f(x) || 0), 0));
+  const total = (head, rows, from, to = head.length) => ['Total', ...head.slice(1).map((_, i) => i + 1 >= from && i + 1 < to ? add(rows, r => r[i + 1]) : '')];
+  const byDay = (a, b) => a.day.localeCompare(b.day) || String(a.branch).localeCompare(String(b.branch)) || String(a.time).localeCompare(String(b.time));
+  const sheet = (title, head, rows, from, to, counts) => ({ name: title, head, rows, total: total(head, rows, from, to), counts });
+  const matched = orders.filter(o => found.has(o)).sort(byDay);
+  const loose = [...missing].sort((a, b) => byDay(a[0], b[0])), spare = [...extra].sort(byDay);
+  const keys = new Map([...matched, ...loose.map(m => m[0]), ...spare].map(x => [x.day + '|' + x.branch, x]));
+  const summary = [...keys.values()].sort((a, b) => a.day.localeCompare(b.day) || String(a.branch).localeCompare(String(b.branch))).map(k => {
+    const mine = x => x.day === k.day && x.branch === k.branch;
+    const m = matched.filter(mine), l = loose.map(x => x[0]).filter(mine), s = spare.filter(mine);
+    return [date(k.day), k.branch, m.length, add(m, o => o.subtotal), l.length, add(l, o => o.subtotal), s.length, add(s, x => x.total)];
+  });
+  const sheets = [
+    sheet('Matched', ['Date', 'Time', 'Branch', 'Order ID', `${name} amount`, 'POS transaction', 'POS time', 'POS channel', 'POS amount', 'Difference'],
+      matched.map(o => { const x = found.get(o); return [date(o.day), o.time, o.branch, o.id, o.subtotal, x.txn_no, x.time, x.channel, +x.total, cents(x.total - o.subtotal)]; }), 4),
+    sheet('Not found in POS', ['Date', 'Time', 'Branch', 'Order ID', 'Amount', 'Why'], loose.map(([o, why]) => [date(o.day), o.time, o.branch, o.id, o.subtotal, why]), 4, 5),
+    sheet('POS not in report', ['Date', 'Time', 'Branch', 'Transaction', 'Amount'], spare.map(x => [date(x.day), x.time, x.branch, x.txn_no, +x.total]), 4)];
+  // the text columns between the amounts are not added up
+  sheets[0].total = sheets[0].total.map((v, i) => [5, 6, 7].includes(i) ? '' : v);
+  const head = ['Date', 'Branch', 'Matched', 'Matched amount', 'Not found in POS', 'Not found amount', 'POS not in report', 'POS only amount'];
+  return { ...sheet('Summary', head, summary, 2, head.length, [2, 4, 6]), sheets };
+}
+
 function books({ setup, sales, bank, bills, cheques, statements }, to, log) {
   const note = (key, item, v) => { if (log && v) log.push([key, item, v]); };
   const start = setup.opening?.start || '2026-10-01', prepaidOpening = n(setup.opening?.prepayments);
@@ -669,6 +694,7 @@ books.careemReport = careemReport;
 books.noonReport = noonReport;
 books.cardReport = cardReport;
 books.terminalBranch = terminalBranch;
+books.matchReport = matchReport;
 books.deliverooReport = deliverooReport;
 books.matchOrders = matchOrders;
 books.matchName = matchName;
