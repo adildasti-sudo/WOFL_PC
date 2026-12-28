@@ -150,6 +150,23 @@ function deliverooReport(rows) {
   return orders;
 }
 
+// The bank's card transaction report: tab-separated text named .xls. It gives the date of each sale but no time.
+function cardReport(rows) {
+  const head = (rows[0] || []).map(c => String(c ?? '').trim().replace(/\s+/g, ' ')), col = Object.fromEntries(head.map((c, i) => [c, i]));
+  for (const c of ['Commercial Name', 'Txn Date', 'Voucher Nbr / RRN', 'Card Type', 'Txn Amount', 'Comm Amount', 'VAT Amount', 'Net Amount'])
+    if (!(c in col)) throw new Error(`Not a card transaction report: no "${c}" column.`);
+  // total lines have no date
+  const orders = rows.slice(1).filter(r => /^\d\d\/\d\d\/\d{4}$/.test(String(r[col['Txn Date']] ?? '').trim())).map(r => {
+    // numbers that must stay text arrive as =CONCATENATE("123", " ")
+    const get = k => String(r[col[k]] ?? '').trim().replace(/^=CONCATENATE\("([^"]*)".*\)$/i, '$1'), num = k => +get(k).replace(/,/g, '') || 0;
+    const [d, m, y] = get('Txn Date').split('/');
+    return { id: get('Voucher Nbr / RRN'), restaurant: get('Commercial Name'), day: `${y}-${m}-${d}`, time: '', payment: get('Card Type'), cancelled: false,
+      subtotal: num('Txn Amount'), less: 0, commission: Math.round((num('Comm Amount') + num('VAT Amount')) * 100) / 100, net: num('Net Amount'), pending: false };
+  });
+  if (!orders.length) throw new Error('The report has no transactions.');
+  return orders;
+}
+
 // pairs each order (with its branch) to one POS transaction: same branch, day and amount, nearest time
 function matchOrders(orders, txns, channel) {
   const mins = x => +x.slice(0, 2) * 60 + +x.slice(3, 5), stamp = (day, time) => Date.parse(day + 'T00:00Z') / 60000 + mins(time), cents = v => Math.round(v * 100), pairs = [];
@@ -635,6 +652,7 @@ books.salesReport = salesReport;
 books.talabatReport = talabatReport;
 books.careemReport = careemReport;
 books.noonReport = noonReport;
+books.cardReport = cardReport;
 books.deliverooReport = deliverooReport;
 books.matchOrders = matchOrders;
 books.matchName = matchName;

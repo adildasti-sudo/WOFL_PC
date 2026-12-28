@@ -223,3 +223,10 @@ test('Deliveroo report: commission includes VAT', () => {
     ['M', '6291', 'Completed', '2026-12-07', '16:49:05', '78', '23.4', '1.17']]);
   assert.deepStrictEqual([o.time, o.commission, o.net, o.cancelled], ['16:49', 24.57, 53.43, false]);
 });
+
+test('card report: total lines skipped, VAT added to commission', () => {
+  const rows = [['Commercial Name', ' Txn Date', 'Voucher Nbr / RRN', 'Card Type', 'Txn Amount', 'Comm Amount', 'VAT  Amount', ' Net Amount'],
+    ['BR2', '22/12/2026', '=CONCATENATE("0022", " ")', 'VISA', '16.00', '.37', '.02', '15.61'], ['', 'Total', '', '', '=SUBTOTAL(9,k2:k2)', '', '', '']];
+  const orders = books.cardReport(rows);
+  assert.deepStrictEqual([orders.length, orders[0].id, orders[0].day, orders[0].commission], [1, '0022', '2026-12-22', 0.39]);
+});

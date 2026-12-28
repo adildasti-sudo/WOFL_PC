@@ -454,11 +454,14 @@ async function readTalabat(files) {
     let source = '';
     const all = new Map();
     for (file of files) {
-    const book = XLSX.read(await file.text(), { type: 'string', raw: true });
-    const rows = XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]], { header: 1 });
+    const text = await file.text(), card = text.startsWith('Main Merchant No');
+    // the card report is plain tab-separated text; reading it as a workbook would treat =CONCATENATE as a formula
+    let rows;
+    if (card) rows = text.split(/\r?\n/).map(l => l.split('\t'));
+    else { const book = XLSX.read(text, { type: 'string', raw: true }); rows = XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]], { header: 1 }); }
     const has = name => (rows[0] || []).some(c => String(c).includes(name));
-    const kind = has('Deliveroo commission') ? 'Deliveroo' : has('FOOD_GROSS_BASKET_AMOUNT') ? 'Careem' : has('order_nr') ? 'Noon' : 'Talabat';
-      if (source && kind !== source) throw new Error('Drop reports from one aggregator at a time.');
+    const kind = card ? 'Card' : has('Deliveroo commission') ? 'Deliveroo' : has('FOOD_GROSS_BASKET_AMOUNT') ? 'Careem' : has('order_nr') ? 'Noon' : 'Talabat';
+      if (source && kind !== source) throw new Error('Drop one kind of report at a time.');
       source = kind;
       // weekly files overlap on their end dates: the same order is counted once
       for (const o of books[source.toLowerCase() + 'Report'](rows)) all.set([o.restaurant, o.id, o.day, o.time].join('|'), o);
@@ -477,8 +480,8 @@ async function readTalabat(files) {
   tab = 'Aggregators'; draw();
 }
 function talabatImport() {
-  const input = h('input', { type: 'file', accept: '.csv,.xlsx', multiple: true, hidden: true, onchange: () => input.files.length && readTalabat([...input.files]) });
-  const zone = h('div', { className: 'card drop' }, h('b', {}, 'Drop Talabat, Deliveroo, Careem or Noon order reports here'),
+  const input = h('input', { type: 'file', accept: '.csv,.xlsx,.xls', multiple: true, hidden: true, onchange: () => input.files.length && readTalabat([...input.files]) });
+  const zone = h('div', { className: 'card drop' }, h('b', {}, 'Drop Talabat, Deliveroo, Careem, Noon or card reports here'),
     h('div', { className: 'bar' }, h('button', { type: 'button', onclick: () => input.click() }, 'Choose files'), h('span', {}, 'Orders are matched to your POS sales. Nothing is saved until you press Save.')), input);
   if (!tal) return [zone];
   const close = h('button', { type: 'button', onclick: () => { tal = null; draw(); } }, 'Close');
@@ -490,7 +493,7 @@ function talabatImport() {
   const lastDay = tal.orders.map(o => o.day).sort().pop(), held = d => name === 'Careem' && d.day === lastDay && !tal.lastComplete;
   const orders = tal.orders.map(o => ({ ...o, branch: branchOf(o.restaurant) }));
   const choose = (label, value, options, set) => { const [el, i] = field(label, '', ['', ...options]); el.style.display = ''; i.value = value || ''; i.onchange = () => { set(i.value); draw(); }; return el; };
-  const unknown = [...new Set(tal.orders.map(o => o.restaurant))].filter(n => tal.picks[n] || !branchOf(n)).map(n => choose(`Branch for "${n}"`, branchOf(n), branches, v => { tal.picks[n] = v; }));
+  const unknown = [...new Set(tal.orders.map(o => o.restaurant))].filter(n => name === 'Card' || tal.picks[n] || !branchOf(n)).map(n => choose(`Branch for "${n}"`, branchOf(n), branches, v => { tal.picks[n] = v; }));
   if (tal.channel || !channel) unknown.push(choose(`Sales channel for ${name}`, channel, channels, v => { tal.channel = v; }));
   const ready = channel && orders.every(o => o.branch);
   const { found, used } = books.matchOrders(orders, tal.txns, channel);
