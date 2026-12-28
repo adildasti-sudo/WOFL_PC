@@ -49,7 +49,7 @@ public class MainActivity extends Activity {
  static byte[] get(String u)throws IOException{java.net.HttpURLConnection c=(java.net.HttpURLConnection)new java.net.URL(u).openConnection();c.setConnectTimeout(15000);c.setReadTimeout(60000);c.setUseCaches(false);return read(c.getInputStream());}
  protected void onResume(){super.onResume();if(System.currentTimeMillis()-checked<3600000)return;checked=System.currentTimeMillis();
   new Thread(new Runnable(){public void run(){try{
-   String base="https://github.com/adildasti-sudo/WOFL_PC/releases/";
+   String base="https://github.com/adildasti-sudo/WOFL_releases/releases/";
    int latest=Integer.parseInt(new String(get(base+"latest/download/version.txt"),"UTF-8").trim());
    File next=new File(getFilesDir(),"ota_next"),tmp=new File(getFilesDir(),"ota_tmp");
    if(latest<=current||latest<=OtaBundle.version(next))return;

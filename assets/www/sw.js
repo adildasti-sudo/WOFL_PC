@@ -1,7 +1,7 @@
 // WOFL Petty Cash Tracking — service worker
 // Cache-first strategy: once installed, the app never needs the network again.
 // Bump CACHE_NAME whenever any shell file changes so clients pick up the update.
-const CACHE_NAME = 'wofl-petty-cash-v106';
+const CACHE_NAME = 'wofl-petty-cash-v107';
 
 const SHELL_FILES = [
   './admin-cashdesk.js',
@@ -65,7 +65,12 @@ const SHELL_FILES = [
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME)
-      .then((cache) => cache.addAll(SHELL_FILES))
+      .then((cache) => Promise.all(SHELL_FILES.map((url) => fetch(url).then((response) => {
+        if (!response.ok) throw new Error(`${url} ${response.status}`);
+        // Cloudflare redirects .html addresses, and a browser refuses a redirected response for a page load
+        const copy = response.redirected ? new Response(response.body, { status: response.status, statusText: response.statusText, headers: response.headers }) : response;
+        return cache.put(url, copy);
+      }))))
       .then(() => self.skipWaiting())
   );
 });

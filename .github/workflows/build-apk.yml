@@ -4,7 +4,7 @@ on:
     branches: [main]
   workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
 concurrency:
   group: release
 jobs:
@@ -42,15 +42,16 @@ jobs:
         with:
           name: WOFL-OTA-update
           path: ota-out/
-      - name: Publish update to GitHub Releases
+      - name: Publish update to the public releases repository
         if: github.ref == 'refs/heads/main'
         run: |
           VER=$(cat ota-out/version.txt)
-          if gh release view "v$VER" >/dev/null 2>&1; then
-            gh release upload "v$VER" ota-out/update.bin ota-out/version.txt WOFL-Petty-Cash.apk --clobber
+          if gh release view "v$VER" --repo "$RELEASES_REPO" >/dev/null 2>&1; then
+            gh release upload "v$VER" ota-out/update.bin ota-out/version.txt WOFL-Petty-Cash.apk --clobber --repo "$RELEASES_REPO"
           else
             gh release create "v$VER" ota-out/update.bin ota-out/version.txt WOFL-Petty-Cash.apk \
-              --target "$GITHUB_SHA" --title "Version $VER" --notes "Automatic build" --latest
+              --repo "$RELEASES_REPO" --title "Version $VER" --notes "Automatic build" --latest
           fi
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          RELEASES_REPO: adildasti-sudo/WOFL_releases

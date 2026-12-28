@@ -38,49 +38,19 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y postgresql-client
       - run: bash tests/db/run.sh
   deploy:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: [test, database]
     runs-on: ubuntu-24.04
     concurrency:
       group: pages
-    permissions:
-      actions: read
-      contents: read
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       # a new cache name on every publish, so installed phones pick up changes
       - run: sed -i "s/const CACHE_NAME = '[^']*'/const CACHE_NAME = 'wofl-web-${{ github.run_number }}'/" assets/www/sw.js
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v4
-        with:
-          name: github-pages-${{ github.run_attempt }}
-          path: assets/www
-      - name: Wait for Pages artifact indexing
+      - run: npx --yes wrangler@4.172.1 pages deploy assets/www --project-name=wofl-pettycash --branch=main
         env:
-          GH_TOKEN: ${{ github.token }}
-          ARTIFACT_NAME: github-pages-${{ github.run_attempt }}
-        run: |
-          for attempt in $(seq 1 20); do
-            count=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts" \
-              --jq "[.artifacts[] | select(.name == \"${ARTIFACT_NAME}\" and .expired == false)] | length")
-            if [ "$count" -eq 1 ]; then
-              echo "Pages artifact is visible to the deployment token."
-              exit 0
-            fi
-            if [ "$count" -gt 1 ]; then
-              echo "::error::Found multiple Pages artifacts named ${ARTIFACT_NAME} for this run."
-              exit 1
-            fi
-            sleep 2
-          done
-          echo "::error::Pages artifact ${ARTIFACT_NAME} did not become visible."
-          exit 1
-      - id: deploy
-        uses: actions/deploy-pages@v4
-        with:
-          artifact_name: github-pages-${{ github.run_attempt }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

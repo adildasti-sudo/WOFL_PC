@@ -320,7 +320,7 @@ Staging steps (same approach as the earlier migrations):
    - Pay an approved reimbursement claim, and archive a closed month's receipts from **Admin**.
 4. Run it in production only after those checks, with a production backup, and release the matching app version at the same time.
 
-Password reset from the Android app: the emailed link opens in a browser, so the app uses `webAppUrl` from `config.js` (the public address of the web app, currently `https://adildasti-sudo.github.io/WOFL_PC/`). Make sure it opens your web app, and that the same address (with `**` at the end) is listed under **Authentication → URL Configuration → Redirect URLs**. The Android build now runs the automated tests first, and the web workflow also applies every migration to a temporary Postgres and runs `tests/db` before it deploys. You can run those database tests yourself with `bash tests/db/run.sh` when a local Postgres is available.
+Password reset from the Android app: the emailed link opens in a browser, so the app uses `webAppUrl` from `config.js` (the public address of the web app, currently `https://wofl-pettycash.pages.dev/`). Make sure it opens your web app, and that the same address (with `**` at the end) is listed under **Authentication → URL Configuration → Redirect URLs**. The Android build now runs the automated tests first, and the web workflow also applies every migration to a temporary Postgres and runs `tests/db` before it deploys. You can run those database tests yourself with `bash tests/db/run.sh` when a local Postgres is available.
 
 ## Backup, restore, MFA, and operational prerequisites
 
