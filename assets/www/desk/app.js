@@ -487,7 +487,7 @@ function talabatImport() {
   const close = h('button', { type: 'button', onclick: () => { tal = null; draw(); } }, 'Close');
   if (tal.error || tal.done) return [zone, h('p', { role: 'status', className: tal.error ? 'msg' : '' }, tal.error || tal.done), close];
   const saved = setup.import_map || {}, branches = salesBranches(), channels = setup.channels.map(c => c.name);
-  const branchOf = name => !tracking() ? 'Main' : tal.picks[name] || (branches.includes(saved.branches?.[name]) ? saved.branches[name] : books.matchName(name, branches, true));
+  const branchOf = name => !tracking() ? 'Main' : tal.picks[name] || (branches.includes(saved.branches?.[name]) ? saved.branches[name] : books.matchName(books.terminalBranch(setup.assumptions, name) || name, branches, true));
   const name = tal.source, channel = tal.channel || channels.find(c => c.toLowerCase() === name.toLowerCase()) || channels.find(c => c.toLowerCase().includes(name.toLowerCase())) || '';
   // Careem has no "not worked out yet" mark, so its last day is held back until confirmed complete
   const lastDay = tal.orders.map(o => o.day).sort().pop(), held = d => name === 'Careem' && d.day === lastDay && !tal.lastComplete;

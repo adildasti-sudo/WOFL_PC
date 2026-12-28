@@ -225,8 +225,17 @@ test('Deliveroo report: commission includes VAT', () => {
 });
 
 test('card report: total lines skipped, VAT added to commission', () => {
-  const rows = [['Commercial Name', ' Txn Date', 'Voucher Nbr / RRN', 'Card Type', 'Txn Amount', 'Comm Amount', 'VAT  Amount', ' Net Amount'],
-    ['BR2', '22/12/2026', '=CONCATENATE("0022", " ")', 'VISA', '16.00', '.37', '.02', '15.61'], ['', 'Total', '', '', '=SUBTOTAL(9,k2:k2)', '', '', '']];
+  const rows = [[' Terminal', ' Txn Date', 'Voucher Nbr / RRN', 'Card Type', 'Txn Amount', 'Comm Amount', 'VAT  Amount', ' Net Amount'],
+    ['00283358', '22/12/2026', '=CONCATENATE("0022", " ")', 'VISA', '16.00', '.37', '.02', '15.61'], ['', 'Total', '', '', '=SUBTOTAL(9,k2:k2)', '', '', '']];
   const orders = books.cardReport(rows);
   assert.deepStrictEqual([orders.length, orders[0].id, orders[0].day, orders[0].commission], [1, '0022', '2026-12-22', 0.39]);
+});
+
+test('card report: branch goes by terminal, sales after midnight stay with their batch', () => {
+  const head = ['Terminal', 'Txn Date', 'Voucher Nbr / RRN', 'Card Type', 'Txn Amount', 'Comm Amount', 'VAT Amount', 'Net Amount'];
+  const row = (terminal, date, id) => [terminal, date, id, 'VISA', '10', '0', '0', '10'];
+  const orders = books.cardReport([head, ...Array.from({ length: 11 }, (_, i) => row('00283358', '25/12/2026', String(i))), row('00287837', '26/12/2026', 'late')]);
+  assert.deepStrictEqual([orders[0].restaurant, orders[11].restaurant, orders[11].day], ['Terminal 283358', 'Terminal 287837', '2026-12-25']);
+  const assumptions = { ref: [{ title: 'Card terminal and machine IDs', rows: [['Card', 'Mudon', 283358, 'X', 'Yes']] }] };
+  assert.deepStrictEqual([books.terminalBranch(assumptions, 'Terminal 283358'), books.terminalBranch(assumptions, 'Terminal 1'), books.terminalBranch(undefined, 'Terminal 1')], ['Mudon', '', '']);
 });

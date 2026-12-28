@@ -153,18 +153,33 @@ function deliverooReport(rows) {
 // The bank's card transaction report: tab-separated text named .xls. It gives the date of each sale but no time.
 function cardReport(rows) {
   const head = (rows[0] || []).map(c => String(c ?? '').trim().replace(/\s+/g, ' ')), col = Object.fromEntries(head.map((c, i) => [c, i]));
-  for (const c of ['Commercial Name', 'Txn Date', 'Voucher Nbr / RRN', 'Card Type', 'Txn Amount', 'Comm Amount', 'VAT Amount', 'Net Amount'])
+  for (const c of ['Terminal', 'Txn Date', 'Voucher Nbr / RRN', 'Card Type', 'Txn Amount', 'Comm Amount', 'VAT Amount', 'Net Amount'])
     if (!(c in col)) throw new Error(`Not a card transaction report: no "${c}" column.`);
   // total lines have no date
   const orders = rows.slice(1).filter(r => /^\d\d\/\d\d\/\d{4}$/.test(String(r[col['Txn Date']] ?? '').trim())).map(r => {
     // numbers that must stay text arrive as =CONCATENATE("123", " ")
     const get = k => String(r[col[k]] ?? '').trim().replace(/^=CONCATENATE\("([^"]*)".*\)$/i, '$1'), num = k => +get(k).replace(/,/g, '') || 0;
     const [d, m, y] = get('Txn Date').split('/');
-    return { id: get('Voucher Nbr / RRN'), restaurant: get('Commercial Name'), day: `${y}-${m}-${d}`, time: '', payment: get('Card Type'), cancelled: false,
+    // one merchant has several machines in different places, so the branch goes by the terminal
+    return { id: get('Voucher Nbr / RRN'), restaurant: `Terminal ${get('Terminal').replace(/^0+/, '')}`, day: `${y}-${m}-${d}`, time: '', payment: get('Card Type'), cancelled: false,
       subtotal: num('Txn Amount'), less: 0, commission: Math.round((num('Comm Amount') + num('VAT Amount')) * 100) / 100, net: num('Net Amount'), pending: false };
   });
   if (!orders.length) throw new Error('The report has no transactions.');
+  // a day's batch can hold a few sales made after midnight: they belong to the batch's day
+  const [first, next, more] = [...new Set(orders.map(o => o.day))].sort();
+  if (next && !more && Date.parse(next) - Date.parse(first) === 864e5) {
+    const late = orders.filter(o => o.day === next);
+    if (late.length < orders.length / 10) for (const o of late) o.day = first;
+  }
   return orders;
+}
+
+// the branch the workbook's "Card terminal and machine IDs" table gives for a terminal
+function terminalBranch(assumptions, name) {
+  const id = v => String(v ?? '').trim().replace(/\.0+$/, '').replace(/^0+/, ''), terminal = /^Terminal (\d+)$/.exec(name)?.[1];
+  const table = assumptions?.ref?.find(t => t.title === 'Card terminal and machine IDs');
+  const row = terminal && table?.rows.find(r => id(r[2]) === terminal && !/^(no|false|0)$/i.test(String(r[4]).trim()));
+  return row ? String(row[1]) : '';
 }
 
 // pairs each order (with its branch) to one POS transaction: same branch, day and amount, nearest time
@@ -653,6 +668,7 @@ books.talabatReport = talabatReport;
 books.careemReport = careemReport;
 books.noonReport = noonReport;
 books.cardReport = cardReport;
+books.terminalBranch = terminalBranch;
 books.deliverooReport = deliverooReport;
 books.matchOrders = matchOrders;
 books.matchName = matchName;
