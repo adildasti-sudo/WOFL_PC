@@ -448,13 +448,22 @@ function salesImport() {
 }
 // Talabat order report dropped on Aggregators: matched to POS sales; day statements saved on request
 let tal = null; // { orders, txns, picks, channel, done, error }
-async function readTalabat(file) {
+async function readTalabat(files) {
+  let file = files[0];
   try {
+    let source = '';
+    const all = new Map();
+    for (file of files) {
     const book = XLSX.read(await file.text(), { type: 'string', raw: true });
     const rows = XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]], { header: 1 });
     const has = name => (rows[0] || []).some(c => String(c).includes(name));
-    const source = has('FOOD_GROSS_BASKET_AMOUNT') ? 'Careem' : has('order_nr') ? 'Noon' : 'Talabat';
-    const orders = books[source.toLowerCase() + 'Report'](rows);
+    const kind = has('Deliveroo commission') ? 'Deliveroo' : has('FOOD_GROSS_BASKET_AMOUNT') ? 'Careem' : has('order_nr') ? 'Noon' : 'Talabat';
+      if (source && kind !== source) throw new Error('Drop reports from one aggregator at a time.');
+      source = kind;
+      // weekly files overlap on their end dates: the same order is counted once
+      for (const o of books[source.toLowerCase() + 'Report'](rows)) all.set([o.restaurant, o.id, o.day, o.time].join('|'), o);
+    }
+    const orders = [...all.values()];
     const days = orders.map(o => o.day).sort(), txns = [];
     // a day either side, for orders around midnight
     const shift = (d, n) => new Date(Date.parse(d) + n * 864e5).toISOString().slice(0, 10);
@@ -468,9 +477,9 @@ async function readTalabat(file) {
   tab = 'Aggregators'; draw();
 }
 function talabatImport() {
-  const input = h('input', { type: 'file', accept: '.csv,.xlsx', hidden: true, onchange: () => input.files[0] && readTalabat(input.files[0]) });
-  const zone = h('div', { className: 'card drop' }, h('b', {}, 'Drop a Talabat, Careem or Noon order report here'),
-    h('div', { className: 'bar' }, h('button', { type: 'button', onclick: () => input.click() }, 'Choose file'), h('span', {}, 'Orders are matched to your POS sales. Nothing is saved until you press Save.')), input);
+  const input = h('input', { type: 'file', accept: '.csv,.xlsx', multiple: true, hidden: true, onchange: () => input.files.length && readTalabat([...input.files]) });
+  const zone = h('div', { className: 'card drop' }, h('b', {}, 'Drop Talabat, Deliveroo, Careem or Noon order reports here'),
+    h('div', { className: 'bar' }, h('button', { type: 'button', onclick: () => input.click() }, 'Choose files'), h('span', {}, 'Orders are matched to your POS sales. Nothing is saved until you press Save.')), input);
   if (!tal) return [zone];
   const close = h('button', { type: 'button', onclick: () => { tal = null; draw(); } }, 'Close');
   if (tal.error || tal.done) return [zone, h('p', { role: 'status', className: tal.error ? 'msg' : '' }, tal.error || tal.done), close];
@@ -592,7 +601,7 @@ for (const type of ['dragover', 'drop']) addEventListener(type, e => {
   e.preventDefault();
   if (type !== 'drop' || !setup || !e.dataTransfer.files.length) return;
   if (tab === 'Sales') readReports([...e.dataTransfer.files]);
-  if (tab === 'Aggregators' && statements) readTalabat(e.dataTransfer.files[0]);
+  if (tab === 'Aggregators' && statements) readTalabat([...e.dataTransfer.files]);
 });
 
 // a list with ticks to delete several entries at once

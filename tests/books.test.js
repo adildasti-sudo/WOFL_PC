@@ -217,3 +217,9 @@ test('Noon report: fees with VAT, matched by day and amount to Noon sales only',
   assert.equal(books.matchOrders(orders, [sale('CARD', '2026-12-02'), noon], 'NOON').found.get(orders[0]), noon);
   assert.equal(books.matchOrders(orders, [sale('CARD', '2026-12-02'), sale('NOON', '2026-12-03')], 'NOON').found.size, 0);
 });
+
+test('Deliveroo report: commission includes VAT', () => {
+  const [o] = books.deliverooReport([['Restaurant name', 'Order number', 'Order status', 'Date submitted', 'Time submitted', 'Subtotal', 'Deliveroo commission', 'VAT on Deliveroo commission'],
+    ['M', '6291', 'Completed', '2026-12-07', '16:49:05', '78', '23.4', '1.17']]);
+  assert.deepStrictEqual([o.time, o.commission, o.net, o.cancelled], ['16:49', 24.57, 53.43, false]);
+});

@@ -134,6 +134,22 @@ function noonReport(rows) {
   return orders;
 }
 
+// Deliveroo's orders report (CSV). Order numbers are short and come round again, so date and time tell orders apart.
+function deliverooReport(rows) {
+  const head = (rows[0] || []).map(c => String(c ?? '').replace(/^\uFEFF/, '').trim()), col = Object.fromEntries(head.map((c, i) => [c, i]));
+  for (const c of ['Restaurant name', 'Order number', 'Order status', 'Date submitted', 'Time submitted', 'Subtotal', 'Deliveroo commission', 'VAT on Deliveroo commission'])
+    if (!(c in col)) throw new Error(`Not a Deliveroo order report: no "${c}" column.`);
+  const orders = rows.slice(1).filter(r => r && r[col['Order number']]).map(r => {
+    const get = k => String(r[col[k]] ?? '').trim(), num = k => +get(k).replace(/,/g, '') || 0;
+    if (!/^\d{4}-\d\d-\d\d$/.test(get('Date submitted'))) throw new Error(`Order ${get('Order number')}: the date cannot be read.`);
+    const cancelled = /cancel|reject/i.test(get('Order status')), subtotal = num('Subtotal'), commission = Math.round((num('Deliveroo commission') + num('VAT on Deliveroo commission')) * 100) / 100;
+    return { id: get('Order number'), restaurant: get('Restaurant name'), day: get('Date submitted'), time: get('Time submitted').slice(0, 5), payment: '', cancelled,
+      subtotal, less: 0, commission, net: Math.round((subtotal - commission) * 100) / 100, pending: false };
+  });
+  if (!orders.length) throw new Error('The report has no orders.');
+  return orders;
+}
+
 // pairs each order (with its branch) to one POS transaction: same branch, day and amount, nearest time
 function matchOrders(orders, txns, channel) {
   const mins = x => +x.slice(0, 2) * 60 + +x.slice(3, 5), stamp = (day, time) => Date.parse(day + 'T00:00Z') / 60000 + mins(time), cents = v => Math.round(v * 100), pairs = [];
@@ -619,6 +635,7 @@ books.salesReport = salesReport;
 books.talabatReport = talabatReport;
 books.careemReport = careemReport;
 books.noonReport = noonReport;
+books.deliverooReport = deliverooReport;
 books.matchOrders = matchOrders;
 books.matchName = matchName;
 books.vatPart = vatPart;
