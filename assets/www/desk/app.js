@@ -191,7 +191,19 @@ function chartOfAccounts(row) {
   const [yl, type] = field('Account type', '', ['', ...types]);
   const [cl, code] = field('Account code'), [nl, name] = field('Account name'), [sl, state] = field('Status', '', ['Active', 'Inactive']);
   if (row) { setValues([[code, codes[row.name]], [name, row.name], [state, off.includes(row.name) ? 'Inactive' : 'Active'], [type, info[row.name]?.type]]); name.readOnly = true; }
-  const f = form([h('b', {}, row ? 'Edit account' : 'Add account'), h('div', { className: 'grid' }, cl, nl, yl, sl)], async () => {
+  // a vendor has one account: ticking it here moves it to this one
+  const all = [...(suppliers || [])].filter(v => v.id).sort((a, b) => a.name.localeCompare(b.name));
+  const picks = all.map(v => {
+    const mine = !!row && v.category === row.name, box = h('input', { type: 'checkbox', checked: mine, disabled: mine });
+    return { v, box, el: h('label', { className: 'pick', style: 'align-items:center;gap:8px;grid-auto-flow:column;justify-content:start' }, box, ` ${v.name}${!mine && v.category ? ` (now ${accountName(v.category)})` : ''}`) };
+  });
+  const find = h('input', { type: 'search', placeholder: 'Search vendors', ariaLabel: 'Search vendors' });
+  find.oninput = () => picks.forEach(p => { p.el.style.display = p.v.name.toLowerCase().includes(find.value.trim().toLowerCase()) ? '' : 'none'; });
+  find.onkeydown = e => { if (e.key === 'Enter') e.preventDefault(); };
+  const linker = h('details', {}, h('summary', {}, 'Link vendors'), find,
+    h('div', { style: 'max-height:240px;overflow:auto' }, picks.map(p => p.el)),
+    h('p', { className: 'msg' }, 'To move a vendor out, open the other account and tick it there.'));
+  const f = form([h('b', {}, row ? 'Edit account' : 'Add account'), h('div', { className: 'grid' }, cl, nl, yl, sl), linker], async () => {
     const n = row ? row.name : name.value.trim(), c = code.value.trim();
     if (!n) throw new Error('Type the account name.');
     if (!row && setup.categories.some(x => x.toLowerCase() === n.toLowerCase())) throw new Error('This account already exists.');
@@ -199,7 +211,12 @@ function chartOfAccounts(row) {
     await saveSetup('account_codes', { ...codes, [n]: c });
     await saveSetup('inactive_accounts', [...off.filter(x => x !== n), ...(state.value === 'Inactive' ? [n] : [])]);
     await saveSetup('account_info', { ...info, [n]: { ...info[n], type: type.value } });
+    const chosen = picks.filter(p => p.box.checked && !p.box.disabled).map(p => p.v);
+    if (chosen.length && state.value === 'Inactive') throw new Error('Make the account Active before linking vendors.');
+    const old = (bills || []).filter(b => chosen.some(v => v.name === b.supplier && v.category)).length;
+    if (old && !confirm(`${old} saved bill(s) of these vendors may move to ${n} in the reports. Continue?`)) throw new Error('Nothing was linked.');
     if (!row) await saveSetup('categories', [...setup.categories, n]);
+    for (const v of chosen) await write('cd_suppliers', { category: n }, v.id);
   }, row && (async () => {
     // entries already posted keep the account name, so past reports do not change
     await saveSetup('categories', setup.categories.filter(x => x !== row.name));
