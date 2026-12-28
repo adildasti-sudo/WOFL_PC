@@ -445,6 +445,8 @@ function vatLine(rate, saved, changed) {
   return { fields: f.map(x => x[0]), setNet: v => { typed = 'net'; net.value = v === '' ? '' : text(v); work(); },
     get: () => ({ net: +net.value, vat_rate: +pct.value, vat: +tax.value, gross: +gross.value }) };
 }
+// takes a line off the form only; the item or account itself is not touched
+const removeButton = (list, entry, row, changed) => h('button', { type: 'button', className: 'chip', onclick: () => { list.splice(list.indexOf(entry), 1); row.remove(); changed(); } }, 'Remove line');
 // item lines, shared by purchase orders and bills; bills pass a VAT rate to get VAT on each line
 function itemLines(show, rate) {
   const lines = [], box = h('div', {});
@@ -479,9 +481,12 @@ function itemLines(show, rate) {
     price.oninput = () => { fromPrice(); show(); };
     f[2][1].onchange = () => { const u = units().find(y => y.label === f[2][1].value); if (u) f[3][1].value = u.price || ''; fromPrice(); show(); };
     item.onchange = () => { const x = usable.find(y => y.id === item.value); f[0][1].value = x?.description || ''; fillUnits(); f[2][1].onchange(); };
-    lines.push([item, ...f.map(x => x[1]), money]); const list = () => usable.map(x => [x.id, `${x.name} (${uomName(x.uom_id)})`]);
+    const entry = [item, ...f.map(x => x[1]), money];
+    lines.push(entry); const list = () => usable.map(x => [x.id, `${x.name} (${uomName(x.uom_id)})`]);
     const panel = (typed, done) => newItem(typed, id => { if (id) usable.push(pItems.find(x => x.id === id)); done(id); });
-    box.append(h('div', { className: 'grid' }, picker('Item', item, list, '+ New item', panel), f.map(x => x[0]), money?.fields || []));
+    const line = h('div', { className: 'grid' }, picker('Item', item, list, '+ New item', panel), f.map(x => x[0]), money?.fields || []);
+    line.append(removeButton(lines, entry, line, show));
+    box.append(line);
   };
   return { box, add, clean, usable };
 }
@@ -678,7 +683,9 @@ function vendorBills(vendor, row, po) {
       const money = vatLine(r, l.amount != null ? { net: l.amount, vat: tax, gross: l.gross ?? Math.round((l.amount + tax) * 100) / 100 } : null, show);
       const list = () => setup.categories.filter(c => !(setup.inactive_accounts || []).includes(c)).map(c => [c, accountName(c)]).sort((a, b) => a[1].localeCompare(b[1]));
       const account = picker('Account', f[0][1], list, '+ New account', newAccount);
-      accounts.push([f[0][1], f[1][1], money]); accountBox.append(h('div', { className: 'grid' }, account, f[1][0], money.fields));
+      const entry = [f[0][1], f[1][1], money], line = h('div', { className: 'grid' }, account, f[1][0], money.fields);
+      line.append(removeButton(accounts, entry, line, show));
+      accounts.push(entry); accountBox.append(line);
     };
     (src.lines?.length ? src.lines : [{}]).forEach(items.add);
     (row?.account_lines?.length ? row.account_lines : [{}]).forEach(addAccount);
