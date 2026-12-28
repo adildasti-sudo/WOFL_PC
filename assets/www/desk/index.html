@@ -56,6 +56,21 @@ button.card{text-align:left;white-space:normal;padding:12px}button.card.on{backg
 .settings td:first-child,.settings th:first-child{position:sticky;left:0;background:var(--card);z-index:1}.settings th:first-child{z-index:3}
 .settings input.bad{border-color:var(--brand);outline:2px solid var(--brand)}.settings .auto{display:block;text-align:right;color:var(--soft);font-variant-numeric:tabular-nums;white-space:nowrap}
 .settings-bar{position:sticky;top:env(safe-area-inset-top,0px);z-index:8}.settings-bar .changes{margin-bottom:8px}.settings-bar .scroll{max-height:40vh}
+/* Phones only: the browser view above stays as it is */
+@media screen and (max-width:700px){
+body::before{content:"";position:fixed;inset:0 0 auto;height:56px;z-index:25;background:var(--card);border-bottom:1px solid var(--line)}
+main{padding:66px 8px 40px}nav{width:240px}nav button{min-height:48px}button,input,select{min-height:44px;font-size:16px}.chip{min-height:36px;font-size:13px}
+.bar>button.main{flex:1}.over{padding:0}.over>div{min-height:100%;border-radius:0;padding:10px}.settings-bar{top:56px}
+.scroll.stack:not(.days){max-height:none;overflow:visible;border:0;background:none;padding:0}
+.stack:not(.days) table,.stack:not(.days) tbody{display:block}.stack:not(.days) thead{display:none}
+.stack:not(.days) tr{display:block;background:var(--card);border:1px solid var(--line);border-radius:12px;margin-bottom:8px;padding:8px 12px}.stack:not(.days) tr[hidden]{display:none}
+.stack:not(.days) td{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:baseline;gap:4px 12px;position:static;min-width:0;border:0;padding:3px 0;white-space:normal;overflow-wrap:anywhere;text-align:right}
+.stack:not(.days) td::before{content:attr(data-label);margin-right:auto;color:var(--soft);font-size:12px;font-weight:400}
+/* daily table: the forecast columns are left out so the live balance fits; the month forecast stays in the summary */
+.month .days thead tr:first-child th:nth-child(2),.month .days thead tr+tr th:nth-child(-n+3),.month .days tbody td:nth-child(n+2):nth-child(-n+4),.month .days tfoot td:nth-child(n+2):nth-child(-n+4){display:none}
+.month .days th,.month .days td{padding:5px 4px}.month .days .items{min-width:150px;flex-wrap:wrap}.month .days .items .chip{max-width:150px}
+.stack:not(.days) td:empty{display:none}.stack:not(.days) td.first{justify-content:flex-start;font-weight:700;text-align:left}.stack:not(.days) td.first::before{display:none}
+}
 @media print{.over,#menu,nav,form,a,.noprint{display:none}.scroll{max-height:none;overflow:visible}body{background:#fff;color:#000}body.side main,main{margin:0;padding:0}}a{color:var(--soft)}
 </style>
 <script>try{document.documentElement.dataset.theme=localStorage.getItem("wofl-appearance")||(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light")}catch(e){}</script></head>

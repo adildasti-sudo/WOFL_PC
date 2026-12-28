@@ -221,10 +221,12 @@ const field = (label, type = 'text', options) => {
   return [el, i];
 };
 // table: cols = [title, value(row), isNumber]
-const table = (cols, rows, pick) => h('div', { className: 'card scroll' }, h('table', {},
+// phones show each row of a narrow table as its own card (see index.html)
+const table = (cols, rows, pick) => h('div', { className: 'card scroll' + (cols.length <= 8 ? ' stack' : '') }, h('table', {},
   h('thead', {}, h('tr', {}, cols.map((c, n) => h('th', { className: (c[2] ? 'n' : '') + (n ? '' : ' first') }, c[0])))),
   h('tbody', {}, rows.map(r => {
     const tr = h('tr', {}, cols.map((c, n) => h('td', { className: (c[2] ? 'n' : '') + (n ? '' : ' first') }, [c[1](r) ?? ''].flat())));
+    cols.forEach((c, n) => tr.children[n].setAttribute('data-label', c[0]));
     if (pick) { tr.tabIndex = 0; tr.onclick = () => pick(r); tr.onkeydown = e => { if (e.key === 'Enter' && e.target === tr) pick(r); }; }
     return tr;
   }))));
@@ -1223,7 +1225,7 @@ const screens = {
     const summary = table([['AED', x => x[0]], ['Forecast (plan)', x => amt(r.forecast[x[1]]), 1], ['Actual to date', x => amt(r.actual[x[1]]), 1], ['Projected month-end (live)', x => amt(r.live[x[1]]), 1], ['Variance (live - plan)', x => amt(r.live[x[1]] - r.forecast[x[1]]), 1]], glance);
     summary.querySelectorAll('tbody tr').forEach((tr, i) => { if (['inflows', 'outflows', 'closing'].includes(glance[i][1])) tr.classList.add('sum'); });
     const facts = h('div', { className: 'card facts' },
-      fact('Lowest expected balance', amt(low.live), 'on ' + nice(low.day) + (low.live < (+setup.assumptions?.general.minCash || 0) ? `, below your minimum buffer of ${money(+setup.assumptions.general.minCash)}` : '')),
+      fact('Lowest expected balance', amt(low.live), 'on ' + nice(low.day) + (low.live < (+setup.assumptions?.general.minCash || 0) ? `, below your minimum buffer of ${money(+setup.assumptions?.general.minCash || 0)}` : '')),
       todayDue ? fact('Planned for today', money(todayDue), 'Counted in the live balance once it is in Bank') : [],
       h('p', {}, 'Not counted in the balance'),
       fact('Overdue payments', total(lapsed.map(p => p.left))),
