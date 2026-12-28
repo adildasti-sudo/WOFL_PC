@@ -184,9 +184,10 @@ const accountField = label => {
   for (const c of open) i.add(new Option(accountName(c), c));
   return [el, i];
 };
+const accountTypes = () => [...new Set(['Expense', 'Cost of Goods Sold', 'Income', 'Bank', 'Other Current Asset', 'Fixed Asset', 'Other Asset', 'Accounts Payable', 'Other Current Liability', 'Equity', 'Non-Posting', ...Object.values(setup.account_info || {}).map(a => a.type).filter(Boolean)])];
 function chartOfAccounts(row) {
   const off = setup.inactive_accounts || [], codes = setup.account_codes || {};
-  const info = setup.account_info || {}, types = [...new Set(['Expense', 'Cost of Goods Sold', 'Income', 'Bank', 'Other Current Asset', 'Fixed Asset', 'Other Asset', 'Accounts Payable', 'Other Current Liability', 'Equity', 'Non-Posting', ...Object.values(info).map(a => a.type).filter(Boolean)])];
+  const info = setup.account_info || {}, types = accountTypes();
   const [yl, type] = field('Account type', '', ['', ...types]);
   const [cl, code] = field('Account code'), [nl, name] = field('Account name'), [sl, state] = field('Status', '', ['Active', 'Inactive']);
   if (row) { setValues([[code, codes[row.name]], [name, row.name], [state, off.includes(row.name) ? 'Inactive' : 'Active'], [type, info[row.name]?.type]]); name.readOnly = true; }
@@ -361,6 +362,68 @@ function pettyPurchases(vendor) {
   return box;
 }
 
+// search box over a drop-down, with a button to create what is missing without leaving the form
+const picker = (label, select, options, newLabel, panel) => {
+  const q = h('input', { type: 'search', placeholder: 'Type to search', autocomplete: 'off', ariaLabel: 'Search ' + label }), slot = h('div', {});
+  const fill = keep => {
+    const words = q.value.trim().toLowerCase().split(/\s+/), found = options().filter(([, t]) => words.every(w => t.toLowerCase().includes(w)));
+    const old = [...select.options].find(o => o.value === keep);
+    if (old && keep && !found.some(([v]) => v === keep)) found.unshift([keep, old.text]);
+    select.replaceChildren(new Option(q.value && !found.length ? 'Not found: add it below' : '— choose ' + label.toLowerCase() + ' —', ''), ...found.map(([v, t]) => new Option(t, v)));
+    select.value = keep || '';
+    return found;
+  };
+  const choose = v => { q.value = ''; fill(v); select.dispatchEvent(new select.ownerDocument.defaultView.Event('change')); };
+  q.oninput = e => { e.stopPropagation(); fill(select.value); };
+  q.onkeydown = e => { if (e.key !== 'Enter') return; e.preventDefault(); const first = fill('')[0]; if (first) choose(first[0]); };
+  const add = h('button', { type: 'button', className: 'chip', onclick: () => slot.replaceChildren(panel(q.value.trim(), v => { slot.replaceChildren(); if (v) choose(v); })) }, newLabel);
+  select.style.width = '100%';
+  return h('div', {}, h('label', {}, label, q), select, add, slot);
+};
+function quickPanel(title, fields, save, done) {
+  const msg = h('span', { className: 'msg', role: 'status' });
+  const go = h('button', { type: 'button', className: 'main', onclick: async () => {
+    go.disabled = true; msg.textContent = 'Saving…';
+    try { done(await save()); } catch (e) { msg.textContent = e.message; go.disabled = false; }
+  } }, 'Save and use');
+  const box = h('div', { className: 'card' }, h('b', {}, title), h('div', { className: 'grid' }, fields), h('div', { className: 'bar' }, go, h('button', { type: 'button', onclick: () => done() }, 'Cancel'), msg));
+  // Enter here saves the new record, not the bill underneath
+  box.onkeydown = e => { if (e.key === 'Enter' && e.target.tagName !== 'BUTTON') { e.preventDefault(); go.click(); } };
+  box.oninput = e => e.stopPropagation();
+  return box;
+}
+function newItem(typed, done) {
+  if (!petty) return h('p', { className: 'msg' }, 'Sign in on the Admin page to add items.');
+  const [nl, name] = field('Item name'), [dl, desc] = field('Description'), [ul, unit] = field('Base unit (or type a new one)'), [sl, size] = field('Pack size'), [pl, price] = field('Price per pack', 'number');
+  const list = h('datalist', { id: 'quick-uoms' }, uomList().filter(Boolean).map(u => new Option(u)));
+  unit.setAttribute('list', 'quick-uoms'); name.value = typed; size.value = 1; size.inputMode = 'decimal';
+  return quickPanel('New item', [nl, dl, ul, sl, pl, list], async () => {
+    const n = name.value.trim(), u = unit.value.trim();
+    if (!n || !u || !(+size.value > 0)) throw new Error('Enter the item name, unit and pack size.');
+    if (pItems.some(x => same(x.name, n))) throw new Error('This item already exists. Search for it, or check its status under Items.');
+    let uom = uoms.find(x => same(x.name, u));
+    if (uom && uom.status !== 'approved') throw new Error('This unit is not approved yet.');
+    if (!uom) { uom = ok(await pc.from('uoms').insert({ name: u, status: 'approved' }).select('*'))[0]; uoms.push(uom); }
+    const res = ok(await pc.from('items').insert({ units: [], name: n, description: desc.value.trim() || null, uom_id: uom.id, pack_size: +size.value, price: +price.value || 0, status: 'approved', active: true }).select('*'));
+    if (!res.length) throw new Error('Not saved. Sign in on the Admin page as admin.');
+    pItems.push(res[0]);
+    return res[0].id;
+  }, done);
+}
+function newAccount(typed, done) {
+  const [cl, code] = field('Account code'), [nl, name] = field('Account name'), [yl, type] = field('Account type', '', accountTypes());
+  name.value = typed; type.value = 'Expense';
+  return quickPanel('New account', [cl, nl, yl], async () => {
+    const n = name.value.trim(), c = code.value.trim(), codes = setup.account_codes || {}, info = setup.account_info || {};
+    if (!n) throw new Error('Type the account name.');
+    if (setup.categories.some(x => same(x, n))) throw new Error('This account already exists. Search for it, or check its status in the chart of accounts.');
+    if (c && setup.categories.some(x => codes[x] === c)) throw new Error('This code is already used.');
+    // the name goes into the list last, so a failed save can simply be tried again
+    const changes = { account_codes: { ...codes, [n]: c }, account_info: { ...info, [n]: { type: type.value } }, categories: [...setup.categories, n] };
+    for (const [key, value] of Object.entries(changes)) { await saveSetup(key, value); setup[key] = value; }
+    return n;
+  }, done);
+}
 // item lines, shared by purchase orders and bills
 function itemLines(show) {
   const lines = [], box = h('div', {});
@@ -381,7 +444,9 @@ function itemLines(show) {
     f.forEach(([, i], n) => { if (n !== 2) { i.value = [l.description, l.qty, , l.price][n] ?? ''; i.oninput = show; } });
     f[2][1].onchange = () => { const u = units().find(y => y.label === f[2][1].value); if (u) f[3][1].value = u.price || ''; show(); };
     item.onchange = () => { const x = usable.find(y => y.id === item.value); f[0][1].value = x?.description || ''; fillUnits(); f[2][1].onchange(); };
-    lines.push([item, ...f.map(x => x[1])]); box.append(h('div', { className: 'grid' }, h('label', {}, 'Item', item), f.map(x => x[0])));
+    lines.push([item, ...f.map(x => x[1])]); const list = () => usable.map(x => [x.id, `${x.name} (${uomName(x.uom_id)})`]);
+    const panel = (typed, done) => newItem(typed, id => { if (id) usable.push(pItems.find(x => x.id === id)); done(id); });
+    box.append(h('div', { className: 'grid' }, picker('Item', item, list, '+ New item', panel), f.map(x => x[0])));
   };
   return { box, add, clean, usable };
 }
@@ -576,7 +641,9 @@ function vendorBills(vendor, row, po) {
       setValues([[f[0][1], l.account], [f[1][1], l.memo]]);
       f[2][1].value = l.amount ?? ''; f[2][1].min = ''; f[3][1].value = String(l.vat_rate ?? (vendor.not_vat ? 0 : 5));
       f.forEach(([, i]) => { i.oninput = i.onchange = show; });
-      accounts.push(f.map(x => x[1])); accountBox.append(h('div', { className: 'grid' }, f.map(x => x[0])));
+      const list = () => setup.categories.filter(c => !(setup.inactive_accounts || []).includes(c)).map(c => [c, accountName(c)]).sort((a, b) => a[1].localeCompare(b[1]));
+      const account = picker('Account', f[0][1], list, '+ New account', newAccount);
+      accounts.push(f.map(x => x[1])); accountBox.append(h('div', { className: 'grid' }, account, f.slice(1).map(x => x[0])));
     };
     (src.lines?.length ? src.lines : [{}]).forEach(items.add);
     (row?.account_lines?.length ? row.account_lines : [{}]).forEach(addAccount);
