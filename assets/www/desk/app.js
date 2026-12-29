@@ -1268,6 +1268,7 @@ function vendorBills(vendor, row, po) {
 }
 
 const screens = {
+  Payroll: () => window.WoflPayroll({ h, ok, field, table, money, today, pc }),
   Changes() {
     const [vl, view] = field('Show', '', ['To review', 'All recent']);
     view.value = changeView; view.onchange = () => { changeView = view.value; draw(); };
