@@ -1,6 +1,6 @@
-/* Cash Desk -> Payroll: employees, monthly pay run, send, payment and bank list. */
+/* Cash Desk -> Payroll: employees, monthly pay run, send, payment, bank list and end of service. */
 (() => {
-  let month = '', view = 'Pay run', who = '', filter = 'Active', search = '';
+  let month = '', view = 'Pay run', who = '', eosWho = '', filter = 'Active', search = '';
   const nice = d => new Date(d + 'T00:00').toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
   const yearsOn = (d, n) => `${+d.slice(0, 4) + n}${d.slice(4) === '-02-29' ? '-02-28' : d.slice(4)}`;
   const PAY = [['basic', 'Basic salary'], ['housing', 'Housing allowance'], ['transport', 'Transport allowance'], ['other', 'Other allowance']];
@@ -206,7 +206,7 @@
       return [
         button('‹ All employees', () => go(() => { who = ''; }), 'pr-back'),
         h('div', { className: 'pr-hero' }, person(emp.employee_name, [emp.designation, emp.employee_code].filter(Boolean).join(', ')), badge(emp.active ? 'Active' : 'Inactive'),
-          h('span', { className: 'pr-space' }), button('Edit profile', () => editPerson(emp), 'main')),
+          h('span', { className: 'pr-space' }), button('End of service', () => go(() => { view = 'End of service'; eosWho = emp.employee_code; who = ''; })), button('Edit profile', () => editPerson(emp), 'main')),
         h('div', { className: 'pr-stats' }, stat('Monthly salary', 'AED ' + money(salaryOf(emp)), 'Current'), stat('Joined', d ? nice(d) : 'Missing', d ? `${served} completed years` : 'Add it in Edit profile'),
           stat('Advance due', money(due(emp)), 'Still to recover'), stat('Paid to date', money(sumOf(mine.filter(s => s.paid_at), 'net')), `${mine.length} payslips`)),
         h('div', { className: 'pr-two' }, section('Pay', facts([...PAY.map(([k, label]) => [label, +emp[k] ? money(emp[k]) : '']), ['Bank', emp.bank], ['IBAN', emp.iban]])),
@@ -217,12 +217,17 @@
           ['Status', s => badge(s.paid_at ? 'Paid' : 'Draft')]], mine) : empty('No payslips yet.'))];
     }
 
+    function eos() {
+      const emp = staff.find(e => e.employee_code === eosWho);
+      return window.WoflEos({ h, field, today, staff, slips, leave, advanceDue: emp ? due(emp) : 0, code: eosWho, pick: code => go(() => { eosWho = code; }) });
+    }
+
     function render() {
       const emp = view === 'Employees' && staff.find(e => e.employee_code === who);
       msg.textContent = note;
       box.replaceChildren(h('header', { className: 'pr-head' }, h('h2', {}, 'Payroll'),
-        h('div', { className: 'pr-tabs' }, ['Pay run', 'Employees', 'Leave and tickets'].map(v => button(v, () => go(() => { view = v; who = ''; }), v === view ? 'sel' : '')))),
-        msg, ...(emp ? profile(emp) : view === 'Employees' ? directory() : view === 'Pay run' ? payRun() : leaveList()));
+        h('div', { className: 'pr-tabs' }, ['Pay run', 'Employees', 'Leave and tickets', 'End of service'].map(v => button(v, () => go(() => { view = v; who = ''; }), v === view ? 'sel' : '')))),
+        msg, ...(emp ? profile(emp) : view === 'Employees' ? directory() : view === 'Pay run' ? payRun() : view === 'End of service' ? [eos()] : leaveList()));
     }
     load().catch(e => box.replaceChildren(h('p', { className: 'msg' }, `Payroll could not open: ${e.message}. Sign in on the Admin page, and check the payroll SQL has been run.`)));
     return [box];

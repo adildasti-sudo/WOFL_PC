@@ -8,6 +8,7 @@ const SHELL_FILES = [
   './admin-cashdesk.js?v=2',
   './desk/index.html',
   './desk/app.js',
+  './desk/eos.js',
   './desk/payroll.js',
   './desk/payroll.css',
   './desk/books.js',

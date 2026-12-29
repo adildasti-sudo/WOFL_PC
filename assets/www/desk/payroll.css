@@ -33,3 +33,18 @@
 .pr-table td:first-child::before{display:none}.pr-space{display:none}
 }
 .pr-badge.pending{background:#fdf0cf;color:#805800}.pr-badge.part{background:#e1ecfa;color:#1f548f}
+/* End of service */
+.eos{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;align-items:start}.eos fieldset{min-width:0}.eos label.wide,.eos-hint{grid-column:1/-1}.eos-hint{margin:0;font-size:12px;color:var(--soft)}
+.eos label[hidden]{display:none}.eos label.pick{display:flex;align-self:center}
+.eos-out{min-width:0}.eos-out ul{list-style:none;margin:0 0 16px;padding:0;background:var(--card);border:1px solid var(--line);border-radius:14px}
+.eos-out li{padding:12px 16px;border-bottom:1px solid var(--line)}.eos-out li:last-child{border-bottom:0}.eos-out li.zero{opacity:.65}
+.eos-row{display:flex;justify-content:space-between;gap:12px;font-variant-numeric:tabular-nums}.eos-how{font-size:13px;color:var(--soft);margin:2px 0 6px}
+.eos-law{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:baseline}.eos-law span{font-size:11px;font-weight:700;padding:2px 8px;border-radius:99px;background:var(--shade);color:var(--brand)}.eos-law small{flex:1 1 200px}
+.eos-total{background:var(--brand);color:#fff;border-radius:16px;padding:18px 20px;margin-bottom:12px}.eos-total b{display:block;font-size:34px;margin:4px 0;font-variant-numeric:tabular-nums}.payroll .eos-total small{color:#fff;opacity:.85}
+.eos-meta{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:16px}.eos-meta>div{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px}.eos-meta span{font-size:12px;color:var(--soft)}.eos-meta b{display:block}
+.eos-notes{font-size:12px;color:var(--soft);margin-bottom:14px}.eos-notes p{margin:4px 0}
+@media(min-width:1000px){.eos{grid-template-columns:minmax(0,1fr) minmax(0,1.1fr)}}
+@media print{body.eos-print{--bg:#fff;--card:#fff;--ink:#000;--soft:#444;--shade:#eee}body.eos-print .eos{display:block}body.eos-print .eos-form,body.eos-print .pr-head,body.eos-print .pr-note{display:none}.eos-out li{break-inside:avoid}.eos-total{color:#000;background:none;border:2px solid #000}.payroll .eos-total small{color:#000}}
+.pr-tabs{max-width:100%;overflow-x:auto}.eos fieldset input,.eos fieldset select{width:100%;min-width:0}.eos .pick input{width:20px}.eos label{min-width:0}
+@media(max-width:700px){.eos-meta{grid-template-columns:minmax(0,1fr)}.eos-total b{font-size:28px}}
+.eos-warn{background:#fdf0cf;color:#805800;border-radius:12px;padding:10px 14px;font-size:13px;font-weight:700}
