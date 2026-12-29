@@ -9,6 +9,7 @@ const SHELL_FILES = [
   './desk/index.html',
   './desk/app.js',
   './desk/eos.js',
+  './desk/leave.js',
   './desk/payroll.js',
   './desk/payroll.css',
   './desk/books.js',

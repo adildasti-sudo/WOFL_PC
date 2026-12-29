@@ -109,7 +109,7 @@
     function editLeave(r) {
       const [kl, kind] = field('Type', '', ['Leave salary', 'Ticket']), [sl, state] = field('Status', '', ['Pending', 'Paid', 'Part paid', 'Upcoming', 'Exit', 'Not recorded']);
       const made = inputs([['year_no', 'Year number', 'number', r.year_no], ['due_date', 'Due date', 'date', r.due_date], ['amount', 'Amount (AED)', 'number', r.amount], ['note', 'Note', 'text', r.note]]);
-      made[0][2].step = '1'; kind.value = r.kind || 'Leave salary'; state.value = r.status || 'Pending';
+      made[0][2].step = '1'; kind.value = r.kind || 'Leave salary'; state.value = r.status && r.status !== 'Accruing' ? r.status : 'Pending';
       drawer(r.id ? 'Edit record' : 'New record', group('Leave salary or ticket', [kl, sl, made.map(x => x[1])]), [
         button('Save record', () => run(async () => {
           const v = Object.fromEntries(made.map(([k, , i]) => [k, i.value.trim() || null]));
@@ -124,10 +124,17 @@
       ['Type', r => r.kind], ['Due date', r => r.due_date ? nice(r.due_date) : '—'], ['Amount', r => r.amount === null ? '—' : money(r.amount), 1],
       ['Status', r => badge(r.status)], ['Note', r => r.note || '']], rows, editLeave);
 
+    const ledgerOf = (e, on = today(), exit) => window.WoflLeave(leave.filter(r => r.employee_code === e.employee_code), e.join_date, on, exit);
+    const named = e => ({ ...e, employee_code: e.employee_code });
     function leaveList() {
-      const active = new Set(staff.filter(e => e.active).map(e => e.employee_code));
-      const open = leave.filter(r => active.has(r.employee_code) && ['Pending', 'Part paid'].includes(r.status)).sort((a, b) => String(a.due_date).localeCompare(String(b.due_date)));
-      return [section('Pending for active employees', open.length ? leaveTable(open, true) : empty('Nothing is pending.'))];
+      const books = staff.filter(e => e.active).map(e => ({ e, l: ledgerOf(named(e)) }));
+      const open = [...books.flatMap(({ e, l }) => (l?.years || []).filter(r => !r.running && r.days > 0).map(r => ({ ...r, employee_code: e.employee_code }))),
+        ...leave.filter(r => r.kind === 'Ticket' && ['Pending', 'Part paid'].includes(r.status) && staff.some(e => e.active && e.employee_code === r.employee_code))]
+        .sort((a, b) => String(a.due_date).localeCompare(String(b.due_date)));
+      return [section('Due now (and pending tickets)', open.length ? leaveTable(open, true) : empty('Nothing is due.')),
+        section('Leave balance today, 2.5 days a month', grid([['Employee', x => person(x.e.employee_name, x.e.employee_code)],
+          ['Balance days', x => x.l ? h('b', {}, x.l.balance.toFixed(2)) : 'No records or joining date', 1],
+          ['Current year ends', x => { const r = x.l?.years.find(y => y.running); return r ? nice(r.due_date) : '—'; }]], books, x => go(() => { view = 'Employees'; who = x.e.employee_code; })))];
     }
 
     function payRun() {
@@ -202,7 +209,8 @@
       const mine = slips.filter(s => s.employee_code === emp.employee_code).reverse();
       const d = emp.join_date, now = today(), year = +now.slice(0, 4);
       const served = d ? Math.max(0, year - +d.slice(0, 4) - (yearsOn(d, year - +d.slice(0, 4)) > now ? 1 : 0)) : 0;
-      const records = leave.filter(r => r.employee_code === emp.employee_code).sort((a, b) => b.year_no - a.year_no);
+      const book = ledgerOf(emp);
+      const records = [...(book?.years || []), ...leave.filter(r => r.employee_code === emp.employee_code && (r.kind === 'Ticket' || r.status === 'Exit' || !r.due_date))].sort((a, b) => b.year_no - a.year_no);
       return [
         button('‹ All employees', () => go(() => { who = ''; }), 'pr-back'),
         h('div', { className: 'pr-hero' }, person(emp.employee_name, [emp.designation, emp.employee_code].filter(Boolean).join(', ')), badge(emp.active ? 'Active' : 'Inactive'),
@@ -211,7 +219,7 @@
           stat('Advance due', money(due(emp)), 'Still to recover'), stat('Paid to date', money(sumOf(mine.filter(s => s.paid_at), 'net')), `${mine.length} payslips`)),
         h('div', { className: 'pr-two' }, section('Pay', facts([...PAY.map(([k, label]) => [label, +emp[k] ? money(emp[k]) : '']), ['Bank', emp.bank], ['IBAN', emp.iban]])),
           section('Contact', facts([['Phone', emp.phone], ['Email', emp.email], ['App user', (users.find(u => u.user_id === emp.recipient) || {}).email]]))),
-        section('Leave salary and tickets', h('div', { className: 'pr-toolbar' }, button('+ Add record', () => editLeave({ employee_code: emp.employee_code, year_no: served + 1, due_date: d ? yearsOn(d, served + 1) : null }))),
+        section(book ? `Leave salary and tickets: balance ${book.balance.toFixed(2)} days` : 'Leave salary and tickets', h('div', { className: 'pr-toolbar' }, button('+ Add record', () => editLeave({ employee_code: emp.employee_code, year_no: served + 1, due_date: d ? yearsOn(d, served + 1) : null }))),
           records.length ? leaveTable(records) : empty('No records yet.')),
         section('Payslips', mine.length ? grid([['Month', s => monthName(s.period.slice(0, 7))], ['Gross', s => money(s.gross), 1], ['Deductions', s => money(s.total_deductions), 1], ['Net pay', s => h('b', {}, money(s.net)), 1],
           ['Status', s => badge(s.paid_at ? 'Paid' : 'Draft')]], mine) : empty('No payslips yet.'))];
@@ -219,7 +227,7 @@
 
     function eos() {
       const emp = staff.find(e => e.employee_code === eosWho);
-      return window.WoflEos({ h, field, today, staff, slips, leave, advanceDue: emp ? due(emp) : 0, code: eosWho, pick: code => go(() => { eosWho = code; }) });
+      return window.WoflEos({ h, field, today, staff, slips, leave, advanceDue: emp ? due(emp) : 0, code: eosWho, leaveOn: date => emp ? ledgerOf(emp, date, true) : null, pick: code => go(() => { eosWho = code; }) });
     }
 
     function render() {

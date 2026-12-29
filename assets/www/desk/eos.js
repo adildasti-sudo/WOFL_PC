@@ -51,8 +51,9 @@
 
     // 2. Salary and leave
     if (num(f.salaryDays)) add(earn, 'Unpaid salary', dayWage * num(f.salaryDays), `${fmt(r2(dayWage))} × ${num(f.salaryDays)} days (full wage)`, 'FDL Arts. 22, 53, 67', 'Wages earned and not yet paid. A month counts as 30 days.');
-    const accrued = years >= 1 ? 30 * years : months >= 6 ? 2 * months : 0, balance = Math.max(0, accrued - num(f.leaveTaken));
-    add(earn, 'Unused annual leave', dayBasic * balance, `${accrued.toFixed(2)} earned − ${num(f.leaveTaken)} taken = ${balance.toFixed(2)} days × ${fmt(r2(dayBasic))} (basic)`,
+    const given = f.leaveBalance !== undefined && f.leaveBalance !== '';
+    const accrued = years >= 1 ? 30 * years : months >= 6 ? 2 * months : 0, balance = Math.max(0, given ? +f.leaveBalance || 0 : accrued - num(f.leaveTaken));
+    add(earn, 'Unused annual leave', dayBasic * balance, given ? `${balance.toFixed(2)} days unpaid${+f.leaveBalance < 0 ? ` (paid ${fmt(-f.leaveBalance)} days in advance)` : ''} × ${fmt(r2(dayBasic))} (basic)` : `${accrued.toFixed(2)} earned − ${num(f.leaveTaken)} taken = ${balance.toFixed(2)} days × ${fmt(r2(dayBasic))} (basic)`,
       'FDL Art. 29(1), 29(9); CR Art. 19(2)', accrued ? '30 days a year (2 days a month between 6 and 12 months), paid on basic salary.' : 'No statutory leave before six months of service.');
 
     // 3. Extra work
@@ -90,7 +91,7 @@
 
   if (typeof module !== 'undefined') { module.exports = calculate; return; }
 
-  window.WoflEos = ({ h, field, today, staff, slips, leave, advanceDue, code, pick }) => {
+  window.WoflEos = ({ h, field, today, staff, slips, leave, advanceDue, code, leaveOn, pick }) => {
     const date = d => new Date(d + 'T00:00').toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
     const emp = staff.find(e => e.employee_code === code) || {};
     const inputs = {}, out = h('div', { className: 'eos-out', ariaLive: 'polite' });
@@ -98,7 +99,7 @@
       const [el, i] = field(label, type, options && []);
       if (options) options.forEach(([v, t]) => i.add(new Option(t, v)));
       if (type === 'checkbox') { el.className = 'pick'; el.replaceChildren(i, label); i.checked = !!value; } else i.value = value ?? '';
-      i.oninput = () => { if (key === 'reason') defaults(); if (key === 'end') salary(); show(); };
+      i.oninput = () => { if (key === 'reason') defaults(); if (key === 'end') { salary(); balanceAt(); } show(); };
       inputs[key] = i; return el;
     };
     const card = (title, hint, ...body) => h('fieldset', {}, h('legend', {}, title), hint ? h('p', { className: 'eos-hint' }, hint) : '', body);
@@ -112,7 +113,7 @@
       inputs.salaryDays.value = paid ? 0 : last ? 30 : Math.min(30, +d.slice(8));
     };
     const defaults = () => { const [, by, days, ticket] = REASONS[inputs.reason.value]; inputs.noticeBy.value = by; inputs.noticeDays.value = days; inputs.noticeServed.value = days; inputs.ticketDue.checked = ticket; };
-    const taken = 30 * leave.filter(r => r.employee_code === code && r.kind === 'Leave salary' && r.status === 'Paid').length;
+    const balanceAt = () => { const l = inputs.end.value && leaveOn(inputs.end.value); inputs.leaveBalance.value = l ? l.balance.toFixed(2) : ''; };
     const form = h('div', { className: 'eos-form' },
       card('1. Employee and exit', '', h('label', { className: 'wide' }, 'Employee', who),
         add('join', 'Joining date', 'date', emp.join_date), add('end', 'Last working day', 'date', today()),
@@ -122,8 +123,8 @@
         add('national', 'UAE national (pension scheme)', 'checkbox')),
       card('2. Last monthly salary (AED)', 'Gratuity and leave use basic only. Salary and notice use the full wage.',
         add('basic', 'Basic', 'number', emp.basic), add('housing', 'Housing', 'number', emp.housing), add('transport', 'Transport', 'number', emp.transport), add('other', 'Other allowance', 'number', emp.other)),
-      card('3. Salary, leave and notice', taken ? `${taken} leave days pre-filled from paid leave salary records (30 each). Check against actual days taken.` : 'Enter all annual leave already taken or paid, in days.',
-        add('salaryDays', 'Salary days not yet paid'), add('leaveTaken', 'Leave days taken or paid (whole service)', 'number', taken || ''),
+      card('3. Salary, leave and notice', 'Leave balance comes from the leave records: 2.5 days a month, less leave paid. Change it if needed; a minus figure means paid in advance.',
+        add('salaryDays', 'Salary days not yet paid'), add('leaveBalance', 'Unpaid leave balance (days)'),
         add('noticeBy', 'Notice pay owed by', '', '', [['', 'Nobody'], ['employer', 'Employer'], ['employee', 'Employee']]),
         add('noticeDays', 'Contract notice (days)'), add('noticeServed', 'Notice days served or waived')),
       card('4. Extra work not yet paid', '', add('otDay', 'Overtime hours (day)'), add('otNight', 'Overtime hours (10 pm to 4 am)'), add('restDays', 'Rest days worked'), add('holidays', 'Public holidays worked')),
@@ -157,7 +158,7 @@
         h('div', { className: 'eos-meta' }, [['Service counted', `${r.full} years ${r.rest} days`, 'FDL Arts. 51(4), 33(2), 67'], ['Pay by', date(r.due), r.dueLaw],
           ['Claim time limit', date(r.claimBy), 'FDL Art. 54(9), as amended'], ['Exit ground', REASONS[f.reason][0], r.reasonLaw]]
           .map(([k, v, l]) => h('div', {}, h('span', {}, k), h('b', {}, v), h('small', {}, l)))),
-        f.leaveTaken === '' && r.years >= 0.5 ? h('p', { className: 'eos-warn', role: 'alert' }, 'Leave days taken is blank, so the whole service is paid as unused leave. Enter the days already taken or paid.') : '',
+        f.leaveBalance === '' && r.years >= 0.5 ? h('p', { className: 'eos-warn', role: 'alert' }, 'Leave balance is blank, so the whole service is paid as unused leave. Enter the unpaid balance.') : '',
         h('h3', {}, 'Dues'), h('ul', {}, r.earn.map(l => line(l))),
         r.cut.length ? h('div', {}, h('h3', {}, 'Deductions'), h('ul', {}, r.cut.map(l => line(l, true)))) : '',
         h('div', { className: 'eos-notes' }, h('b', {}, 'Also due at exit'),
@@ -165,7 +166,7 @@
           h('p', {}, 'FDL = Federal Decree-Law 33/2021 as amended. CR = Cabinet Resolution 1/2022. Arabic text prevails. A contract or policy that is more generous applies (FDL Art. 65). Not for DIFC, ADGM, domestic workers or government staff, or staff in the alternative savings scheme (FDL Art. 51(8)).')),
         h('div', { className: 'pr-toolbar noprint' }, h('button', { type: 'button', className: 'main', onclick: excel }, 'Download Excel'), h('button', { type: 'button', onclick: print }, 'Print / Save as PDF')));
     }
-    defaults(); salary(); show();
+    inputs.leaveBalance.removeAttribute('min'); defaults(); salary(); balanceAt(); show();
     return h('div', { className: 'eos' }, form, out);
   };
 })();
