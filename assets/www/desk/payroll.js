@@ -10,7 +10,7 @@
 
   window.WoflPayroll = ({ h, ok, field, money, today, pc }) => {
     month = month || today().slice(0, 7);
-    let staff = [], slips = [], users = [], note = '';
+    let staff = [], slips = [], users = [], leave = [], note = '';
     const box = h('div', { className: 'payroll' }, h('p', {}, 'Loading…'));
     const msg = h('p', { className: 'pr-note', role: 'status' });
     const read = async (name, order) => {
@@ -21,7 +21,7 @@
       }
     };
     const load = async () => {
-      [staff, slips, users] = await Promise.all([read('pay_employees', 'employee_name'), read('payslips', 'period'),
+      [staff, slips, leave, users] = await Promise.all([read('pay_employees', 'employee_name'), read('payslips', 'period'), read('pay_leave', 'year_no'),
         pc.from('profiles').select('user_id,email').eq('approved', true).then(ok)]);
       render();
     };
@@ -106,6 +106,30 @@
         }), 'main'));
     }
 
+    function editLeave(r) {
+      const [kl, kind] = field('Type', '', ['Leave salary', 'Ticket']), [sl, state] = field('Status', '', ['Pending', 'Paid', 'Part paid', 'Upcoming', 'Exit', 'Not recorded']);
+      const made = inputs([['year_no', 'Year number', 'number', r.year_no], ['due_date', 'Due date', 'date', r.due_date], ['amount', 'Amount (AED)', 'number', r.amount], ['note', 'Note', 'text', r.note]]);
+      made[0][2].step = '1'; kind.value = r.kind || 'Leave salary'; state.value = r.status || 'Pending';
+      drawer(r.id ? 'Edit record' : 'New record', group('Leave salary or ticket', [kl, sl, made.map(x => x[1])]), [
+        button('Save record', () => run(async () => {
+          const v = Object.fromEntries(made.map(([k, , i]) => [k, i.value.trim() || null]));
+          if (!+v.year_no) throw new Error('Type the year number.');
+          const row = { ...v, year_no: +v.year_no, amount: v.amount === null ? null : +v.amount, kind: kind.value, status: state.value, employee_code: r.employee_code };
+          ok(await (r.id ? pc.from('pay_leave').update(row).eq('id', r.id) : pc.from('pay_leave').insert(row)));
+        }), 'main'),
+        r.id ? confirmButton('Delete record', async () => { ok(await pc.from('pay_leave').delete().eq('id', r.id)); }) : '']);
+    }
+    const leaveTable = (rows, withName) => grid([
+      withName ? ['Employee', r => person((staff.find(e => e.employee_code === r.employee_code) || {}).employee_name || r.employee_code, r.employee_code)] : ['Year', r => String(r.year_no)],
+      ['Type', r => r.kind], ['Due date', r => r.due_date ? nice(r.due_date) : '—'], ['Amount', r => r.amount === null ? '—' : money(r.amount), 1],
+      ['Status', r => badge(r.status)], ['Note', r => r.note || '']], rows, editLeave);
+
+    function leaveList() {
+      const active = new Set(staff.filter(e => e.active).map(e => e.employee_code));
+      const open = leave.filter(r => active.has(r.employee_code) && ['Pending', 'Part paid'].includes(r.status)).sort((a, b) => String(a.due_date).localeCompare(String(b.due_date)));
+      return [section('Pending for active employees', open.length ? leaveTable(open, true) : empty('Nothing is pending.'))];
+    }
+
     function payRun() {
       const period = month + '-01', days = new Date(+month.slice(0, 4), +month.slice(5), 0).getDate();
       const list = slips.filter(s => s.period === period).sort((a, b) => a.employee_name.localeCompare(b.employee_name));
@@ -178,8 +202,7 @@
       const mine = slips.filter(s => s.employee_code === emp.employee_code).reverse();
       const d = emp.join_date, now = today(), year = +now.slice(0, 4);
       const served = d ? Math.max(0, year - +d.slice(0, 4) - (yearsOn(d, year - +d.slice(0, 4)) > now ? 1 : 0)) : 0;
-      const cycles = d ? Array.from({ length: served + 1 }, (_, i) => ({ n: i + 1, day: yearsOn(d, i + 1) })).reverse() : [];
-      const setCycles = n => run(async () => { ok(await pc.from('pay_employees').update({ cycles_done: n }).eq('id', emp.id)); });
+      const records = leave.filter(r => r.employee_code === emp.employee_code).sort((a, b) => b.year_no - a.year_no);
       return [
         button('‹ All employees', () => go(() => { who = ''; }), 'pr-back'),
         h('div', { className: 'pr-hero' }, person(emp.employee_name, [emp.designation, emp.employee_code].filter(Boolean).join(', ')), badge(emp.active ? 'Active' : 'Inactive'),
@@ -188,8 +211,8 @@
           stat('Advance due', money(due(emp)), 'Still to recover'), stat('Paid to date', money(sumOf(mine.filter(s => s.paid_at), 'net')), `${mine.length} payslips`)),
         h('div', { className: 'pr-two' }, section('Pay', facts([...PAY.map(([k, label]) => [label, +emp[k] ? money(emp[k]) : '']), ['Bank', emp.bank], ['IBAN', emp.iban]])),
           section('Contact', facts([['Phone', emp.phone], ['Email', emp.email], ['App user', (users.find(u => u.user_id === emp.recipient) || {}).email]]))),
-        section('Leave cycles', d ? grid([['Year', c => String(c.n)], ['Due date', c => nice(c.day)], ['Status', c => badge(c.n <= emp.cycles_done ? 'Done' : c.day <= now ? 'Due' : 'Upcoming')],
-          ['', c => c.n === emp.cycles_done + 1 && c.day <= now ? button('Mark done', () => setCycles(c.n)) : c.n === emp.cycles_done ? button('Undo', () => setCycles(c.n - 1)) : '']], cycles) : empty('Add the joining date to see leave cycles.')),
+        section('Leave salary and tickets', h('div', { className: 'pr-toolbar' }, button('+ Add record', () => editLeave({ employee_code: emp.employee_code, year_no: served + 1, due_date: d ? yearsOn(d, served + 1) : null }))),
+          records.length ? leaveTable(records) : empty('No records yet.')),
         section('Payslips', mine.length ? grid([['Month', s => monthName(s.period.slice(0, 7))], ['Gross', s => money(s.gross), 1], ['Deductions', s => money(s.total_deductions), 1], ['Net pay', s => h('b', {}, money(s.net)), 1],
           ['Status', s => badge(s.paid_at ? 'Paid' : 'Draft')]], mine) : empty('No payslips yet.'))];
     }
@@ -198,8 +221,8 @@
       const emp = view === 'Employees' && staff.find(e => e.employee_code === who);
       msg.textContent = note;
       box.replaceChildren(h('header', { className: 'pr-head' }, h('h2', {}, 'Payroll'),
-        h('div', { className: 'pr-tabs' }, ['Pay run', 'Employees'].map(v => button(v, () => go(() => { view = v; who = ''; }), v === view ? 'sel' : '')))),
-        msg, ...(emp ? profile(emp) : view === 'Employees' ? directory() : payRun()));
+        h('div', { className: 'pr-tabs' }, ['Pay run', 'Employees', 'Leave and tickets'].map(v => button(v, () => go(() => { view = v; who = ''; }), v === view ? 'sel' : '')))),
+        msg, ...(emp ? profile(emp) : view === 'Employees' ? directory() : view === 'Pay run' ? payRun() : leaveList()));
     }
     load().catch(e => box.replaceChildren(h('p', { className: 'msg' }, `Payroll could not open: ${e.message}. Sign in on the Admin page, and check the payroll SQL has been run.`)));
     return [box];

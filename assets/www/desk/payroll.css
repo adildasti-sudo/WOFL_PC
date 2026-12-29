@@ -32,3 +32,4 @@
 .payroll .pr-table td{display:flex;justify-content:space-between;align-items:center;gap:12px;border:0;padding:4px 14px}.pr-table td::before{content:attr(data-label);color:var(--soft);font-size:12px}
 .pr-table td:first-child::before{display:none}.pr-space{display:none}
 }
+.pr-badge.pending{background:#fdf0cf;color:#805800}.pr-badge.part{background:#e1ecfa;color:#1f548f}
