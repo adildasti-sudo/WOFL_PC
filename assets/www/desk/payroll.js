@@ -10,7 +10,7 @@
 
   window.WoflPayroll = ({ h, ok, field, money, today, pc }) => {
     month = month || today().slice(0, 7);
-    let staff = [], slips = [], users = [], leave = [], note = '';
+    let staff = [], slips = [], users = [], leave = [], company = {}, note = '';
     const box = h('div', { className: 'payroll' }, h('p', {}, 'Loading…'));
     const msg = h('p', { className: 'pr-note', role: 'status' });
     const read = async (name, order) => {
@@ -23,6 +23,8 @@
     const load = async () => {
       [staff, slips, leave, users] = await Promise.all([read('pay_employees', 'employee_name'), read('payslips', 'period'), read('pay_leave', 'year_no'),
         pc.from('profiles').select('user_id,email').eq('approved', true).then(ok)]);
+      // empty until phase19.sql has been run; the rest of Payroll still works
+      company = (await pc.from('pay_company').select('*').maybeSingle()).data || {};
       render();
     };
     const run = async job => {
@@ -92,7 +94,7 @@
       const of = list => inputs(list.map(([k, l, t = 'text']) => [k, l, t, e[k]]));
       const job = of([['employee_code', 'Employee ID'], ['employee_name', 'Full name'], ['designation', 'Designation'], ['join_date', 'Joining date', 'date']]);
       const pay = of([...PAY.map(([k, l]) => [k, l, 'number']), ['advance_total', 'Advances given (total to date)', 'number'], ['advance_monthly', 'Recover per month', 'number']]);
-      const contact = of([['bank', 'Bank'], ['iban', 'IBAN'], ['phone', 'Phone', 'tel'], ['email', 'Email', 'email']]);
+      const contact = of([['bank', 'Bank'], ['iban', 'IBAN or salary card number'], ['routing_code', 'Bank routing code (9 digits)'], ['mol_id', 'MOHRE person ID (14 digits)'], ['phone', 'Phone', 'tel'], ['email', 'Email', 'email']]);
       const [ul, user] = field('App user (receives payslip)', '', []), [sl, state] = field('Status', '', ['Active', 'Inactive']);
       user.add(new Option('—', '')); users.forEach(u => user.add(new Option(u.email, u.user_id)));
       user.value = e.recipient || ''; state.value = e.active === false ? 'Inactive' : 'Active';
@@ -104,6 +106,37 @@
           if (!row.employee_code || !row.employee_name) throw new Error('Type the employee ID and name.');
           ok(await (e.id ? pc.from('pay_employees').update(row).eq('id', e.id) : pc.from('pay_employees').insert(row)));
         }), 'main'));
+    }
+
+    // WPS salary file: employer details, who is in it and who is not, then the download
+    function sifPanel(list) {
+      const made = inputs([['employer_id', 'Employer ID (MOHRE establishment number)', 'text', company.employer_id], ['routing_code', 'Employer bank routing code (9 digits)', 'text', company.routing_code]]);
+      const typed = () => Object.fromEntries(made.map(([k, , i]) => [k, i.value.trim()]));
+      const report = h('div', {});
+      const make = () => window.WoflSif.build({ company: typed(), month, slips: list, staff });
+      const show = () => {
+        const f = make(), missing = window.WoflSif.employerProblems(typed());
+        report.replaceChildren(
+          h('p', {}, h('b', {}, `${f.included.length} employee(s) in the file, AED ${money(f.total)}`)),
+          missing.length ? h('p', { className: 'pr-note' }, 'Still needed: ' + missing.join(', ')) : '',
+          f.skipped.length ? h('div', {}, h('p', { className: 'pr-note' }, `${f.skipped.length} left out. Fix their profile, or pay them another way:`),
+            h('ul', {}, f.skipped.map(x => h('li', {}, `${x.name} (${x.code}): ${x.why}`)))) : '');
+      };
+      made.forEach(([, , i]) => { i.oninput = show; });
+      show();
+      drawer(`WPS SIF file, ${monthName(month)}`, [group('Employer', made.map(x => x[1])), report], button('Download SIF file', async () => {
+        const missing = window.WoflSif.employerProblems(typed());
+        if (missing.length || !make().included.length) { msg.textContent = missing.length ? 'Fill in the employer details first.' : 'No employee is ready for the file.'; return; }
+        const { error } = await pc.from('pay_company').upsert({ id: 1, ...typed() });
+        if (error) { msg.textContent = error.message; return; }
+        company = typed();
+        const f = make();
+        // octet-stream keeps the .SIF ending; a text type can get .txt added on phones
+        const url = URL.createObjectURL(new Blob([f.text], { type: 'application/octet-stream' }));
+        Object.assign(document.createElement('a'), { href: url, download: f.name }).click();
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+        msg.textContent = `Created ${f.name}`;
+      }, 'main'));
     }
 
     function editLeave(r) {
@@ -169,7 +202,7 @@
       const drafts = list.filter(s => !s.paid_at && !s.published_at && s.recipient);
       return [
         h('div', { className: 'pr-toolbar' }, h('div', { className: 'pr-month' }, button('‹', () => shift(-1)), pick, button('›', () => shift(1))), badge(state),
-          h('span', { className: 'pr-space' }), list.length ? button('Bank list (Excel)', exportList) : '', button(list.length ? 'Add missing employees' : 'Create pay run', () => run(createRun), list.length ? '' : 'main')),
+          h('span', { className: 'pr-space' }), list.length ? button('WPS SIF file', () => sifPanel(list)) : '', list.length ? button('Bank list (Excel)', exportList) : '', button(list.length ? 'Add missing employees' : 'Create pay run', () => run(createRun), list.length ? '' : 'main')),
         h('div', { className: 'pr-stats' }, stat('Net payroll', 'AED ' + money(sumOf(list, 'net')), `${list.length} employees`), stat('Gross pay', money(sumOf(list, 'gross')), 'Before deductions'),
           stat('Deductions', money(sumOf(list, 'total_deductions')), 'Including unpaid days'), stat('Still to pay', money(sumOf(unpaid, 'net')), `${unpaid.length} payslips`)),
         unpaid.length ? h('div', { className: 'pr-action' }, h('div', {}, h('b', {}, `${monthName(month)} is waiting for payment`), h('small', {}, 'Review each row, then record the payment.')),
@@ -217,7 +250,7 @@
           h('span', { className: 'pr-space' }), button('End of service', () => go(() => { view = 'End of service'; eosWho = emp.employee_code; who = ''; })), button('Edit profile', () => editPerson(emp), 'main')),
         h('div', { className: 'pr-stats' }, stat('Monthly salary', 'AED ' + money(salaryOf(emp)), 'Current'), stat('Joined', d ? nice(d) : 'Missing', d ? `${served} completed years` : 'Add it in Edit profile'),
           stat('Advance due', money(due(emp)), 'Still to recover'), stat('Paid to date', money(sumOf(mine.filter(s => s.paid_at), 'net')), `${mine.length} payslips`)),
-        h('div', { className: 'pr-two' }, section('Pay', facts([...PAY.map(([k, label]) => [label, +emp[k] ? money(emp[k]) : '']), ['Bank', emp.bank], ['IBAN', emp.iban]])),
+        h('div', { className: 'pr-two' }, section('Pay', facts([...PAY.map(([k, label]) => [label, +emp[k] ? money(emp[k]) : '']), ['Bank', emp.bank], ['IBAN or card', emp.iban], ['Routing code', emp.routing_code], ['MOHRE person ID', emp.mol_id]])),
           section('Contact', facts([['Phone', emp.phone], ['Email', emp.email], ['App user', (users.find(u => u.user_id === emp.recipient) || {}).email]]))),
         section(book ? `Leave salary and tickets: balance ${book.balance.toFixed(2)} days` : 'Leave salary and tickets', h('div', { className: 'pr-toolbar' }, button('+ Add record', () => editLeave({ employee_code: emp.employee_code, year_no: served + 1, due_date: d ? yearsOn(d, served + 1) : null }))),
           records.length ? leaveTable(records) : empty('No records yet.')),

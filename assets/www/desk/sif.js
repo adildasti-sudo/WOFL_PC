@@ -1,0 +1,55 @@
+/* UAE Wage Protection System salary file (SIF): one EDR line per employee, an EVP line after it when there is variable pay, and one SCR line last. */
+(() => {
+  const FIXED = ['Basic salary', 'Housing allowance', 'Transport allowance', 'Other allowance'];
+  const cents = n => Math.round((+n || 0) * 100);
+  const aed = c => (c / 100).toFixed(2);
+  const clean = v => String(v ?? '').replace(/[\s-]/g, '').toUpperCase();
+
+  // IBAN check digits (ISO 7064 MOD 97-10)
+  const ibanOk = v => /^AE\d{21}$/.test(v) && [...v.slice(4) + v.slice(0, 4)]
+    .reduce((r, ch) => { const n = parseInt(ch, 36); return (r * (n > 9 ? 100 : 10) + n) % 97; }, 0) === 1;
+
+  const employerProblems = c => [
+    /^\d{1,13}$/.test(clean(c.employer_id)) && +clean(c.employer_id) ? '' : 'Employer ID (MOHRE establishment number, up to 13 digits)',
+    /^\d{9}$/.test(clean(c.routing_code)) ? '' : 'Employer bank routing code (9 digits)'].filter(Boolean);
+
+  // the creation date and time must be the same in the file name and the SCR line; UAE time
+  const stamp = now => {
+    const t = new Date(now.getTime() + 4 * 3600e3).toISOString();
+    return { date: t.slice(0, 10), time: t.slice(11, 19).replace(/:/g, '') };
+  };
+
+  /* month: 'YYYY-MM'. company: { employer_id, routing_code }. slips: payslips of that month. staff: pay_employees rows. */
+  function build({ company, month, slips, staff, now = new Date() }) {
+    const days = new Date(Date.UTC(+month.slice(0, 4), +month.slice(5), 0)).getUTCDate();
+    const lines = [], included = [], skipped = [];
+    let total = 0;
+    for (const s of slips) {
+      const e = staff.find(x => x.employee_code === s.employee_code) || {};
+      const id = clean(e.mol_id), agent = clean(e.routing_code), account = clean(e.iban), net = cents(s.net);
+      const why = [
+        /^\d{14}$/.test(id) ? '' : 'MOHRE person ID must be 14 digits',
+        /^\d{9}$/.test(agent) ? '' : 'bank routing code must be 9 digits',
+        !account ? 'IBAN or card number is missing' : account.startsWith('AE') ? (ibanOk(account) ? '' : 'IBAN is wrong') : /^\d{6,23}$/.test(account) ? '' : 'account or card number is wrong',
+        net > 0 ? '' : 'net pay is zero'].filter(Boolean);
+      if (why.length) { skipped.push({ code: s.employee_code, name: s.employee_name, why: why.join(', ') }); continue; }
+
+      // someone who joined during the month is paid from the joining date, and those earlier days are not unpaid leave
+      const joined = e.join_date && e.join_date.slice(0, 7) === month ? +e.join_date.slice(8) : 1;
+      const leave = Math.min(days - joined + 1, Math.ceil(Math.max(0, (+s.lop_days || 0) - (joined - 1))));
+      const extra = s.earnings.filter(l => !FIXED.includes(l.label)).reduce((t, l) => t + cents(l.amount), 0);
+      const variable = Math.max(0, Math.min(extra, net)), fixed = net - variable;
+      lines.push(['EDR', id, agent, account, `${month}-${String(joined).padStart(2, '0')}`, `${month}-${days}`, days - joined + 1, aed(fixed), aed(variable), leave]);
+      // housing, conveyance, medical, passage, overtime, other allowances, leave encashment
+      if (variable) lines.push(['EVP', id, agent, '0.00', '0.00', '0.00', '0.00', '0.00', aed(variable), '0.00']);
+      total += net;
+      included.push({ code: s.employee_code, name: s.employee_name, net: net / 100 });
+    }
+    const employer = clean(company.employer_id).padStart(13, '0'), { date, time } = stamp(now);
+    lines.push(['SCR', employer, clean(company.routing_code), date, time.slice(0, 4), month.slice(5) + month.slice(0, 4), included.length, aed(total), 'AED', '']);
+    return { name: `${employer}${date.slice(2).replace(/-/g, '')}${time}.SIF`, text: lines.map(l => l.join(',')).join('\r\n'), total: total / 100, included, skipped };
+  }
+
+  const api = { build, employerProblems, ibanOk };
+  if (typeof module !== 'undefined') module.exports = api; else window.WoflSif = api;
+})();

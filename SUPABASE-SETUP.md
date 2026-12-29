@@ -407,3 +407,7 @@ Back up, run `supabase/phase8.sql` in the **SQL Editor** after `phase7.sql`, the
 ## Payslips
 
 Run `supabase/phase10.sql` once, after `phase9.sql`, before releasing the app with Admin > Payslips.
+
+## WPS salary file (SIF)
+
+Run `supabase/phase19.sql` in the petty cash project, after `phase18.sql`, before releasing the matching app. Then fill in each employee's MOHRE person ID, routing code and IBAN, and the employer ID and routing code on the **WPS SIF file** panel.
