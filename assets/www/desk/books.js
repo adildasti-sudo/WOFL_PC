@@ -664,7 +664,7 @@ books.health = ({ setup, suppliers, plan, budget }) => {
   }
   const own = ['sales', 'commission', 'capex', 'owner funding', 'loans (net in)', 'rent & lease'];
   for (const line of new Set((budget || []).map(b => b.line))) if (!own.includes(low(line)) && !accounts.has(low(line))) add('Budget line', line, 'No account with this name, so actuals will not match it');
-  for (const b of setup.branches || []) if (setup.assumptions && !setup.assumptions.branches.includes(b)) add('Branch', b, 'Not part of the budget settings');
+  for (const b of setup.branches || []) if (setup.assumptions && !(setup.inactive || []).includes(b) && !setup.assumptions.branches.includes(b)) add('Branch', b, 'Not part of the budget settings');
   for (const text of books.checkSettings(setup.assumptions, setup.channels, setup.weights)) add('Setting', '', text);
   return out;
 };
