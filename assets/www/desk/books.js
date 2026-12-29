@@ -89,7 +89,7 @@ function suggestEntry(line, history, vendors, channels) {
   const way = e => line.into ? +e.money_in > 0 : +e.money_out > 0;
   const before = generic ? null : [...history].filter(e => way(e) && shape(e.notes) === key).sort((a, b) => b.day.localeCompare(a.day))[0];
   const base = { day: line.day, ref: line.ref, notes, money_in: line.into || null, money_out: line.out || null, site: '', payee: '', category: '' };
-  if (/CHEQUE/i.test(line.desc) && line.out) return { ...base, type: 'Cheque cleared', ref: line.ref.replace(/^0+/, ''), category: 'Rental Check' };
+  if (/CHEQUE/i.test(line.desc) && line.out) return { ...base, type: 'Cheque cleared', ref: line.ref.replace(/^0+/, ''), category: 'Rent & Lease' };
   if (before) return { ...base, type: before.type, category: before.category || '', payee: before.payee || '', site: before.site || '' };
   if (line.into) {
     const squash = x => String(x).toUpperCase().replace(/[^A-Z]/g, ''), d = squash(line.desc);
