@@ -380,6 +380,25 @@ function books({ setup, sales, bank, bills, cheques, statements }, to, log) {
     }
     settle(c, r, c.category || 'Rent & Lease');
   }
+  // leave salary and air ticket provisions, posted from Payroll
+  const pv = setup.provisions;
+  if (pv) {
+    const owe = (item, amount) => { t.liabilities += amount; note('liabilities', item, amount); };
+    const entry = (p, text) => ({ day: p.day, notes: text, amount: n(p.leave) + n(p.ticket) });
+    if (pv.opening && pv.opening.day <= to) {
+      const item = entry(pv.opening, 'Leave and ticket provision brought forward');
+      t.preStart += item.amount; note('preStart', item, item.amount); owe(item, item.amount);
+    }
+    for (const m of pv.months || []) if (m.day <= to) for (const [name, value] of [['Leave salary', n(m.leave)], ['Air ticket', n(m.ticket)]]) {
+      const item = { day: m.day, notes: `${name} provision ${m.month}`, amount: value };
+      cost(name + ' expense', '', value, item); owe(item, value);
+    }
+    // paid out of the provision: the bank entry sits under Payroll & Staff, so take it back off the salary cost
+    for (const p of pv.paid || []) if (p.day <= to) {
+      const item = entry(p, `Leave salary and ticket paid, ${p.name}`);
+      cost('Payroll & Staff', '', -item.amount, item); owe(item, -item.amount);
+    }
+  }
   const openingCash = setup.accounts.reduce((a, x) => a + n(x.opening), 0);
   t.costTotal = Object.values(t.costs).reduce((a, v) => a + v, 0);
   t.incomeTotal = Object.values(t.income).reduce((a, v) => a + v, 0);

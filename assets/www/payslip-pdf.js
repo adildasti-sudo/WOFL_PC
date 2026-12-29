@@ -5,7 +5,7 @@
   const days = (p) => new Date(+p.slice(0, 4), +p.slice(5, 7), 0).getDate();
   const add = (list) => list.reduce((n, x) => n + Math.round((+x.amount || 0) * 100), 0);
   function totals(s) {
-    const gross = add(s.earnings), lop = Math.round(gross * (+s.lop_days || 0) / days(s.period));
+    const gross = add(s.earnings), lop = Math.round(add(s.earnings.filter((l) => !['Leave salary', 'Air ticket'].includes(l.label))) * (+s.lop_days || 0) / days(s.period));
     const cut = lop + add(s.deductions);
     return { gross: gross / 100, lop: lop / 100, cut: cut / 100, net: (gross - cut) / 100 };
   }

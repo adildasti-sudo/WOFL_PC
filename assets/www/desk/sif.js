@@ -41,7 +41,9 @@
       const variable = Math.max(0, Math.min(extra, net)), fixed = net - variable;
       lines.push(['EDR', id, agent, account, `${month}-${String(joined).padStart(2, '0')}`, `${month}-${days}`, days - joined + 1, aed(fixed), aed(variable), leave]);
       // housing, conveyance, medical, passage, overtime, other allowances, leave encashment
-      if (variable) lines.push(['EVP', id, agent, '0.00', '0.00', '0.00', '0.00', '0.00', aed(variable), '0.00']);
+      const sum = label => s.earnings.filter(l => l.label === label).reduce((t, l) => t + cents(l.amount), 0);
+      const passage = Math.min(sum('Air ticket'), variable), encashed = Math.min(sum('Leave salary'), variable - passage);
+      if (variable) lines.push(['EVP', id, agent, '0.00', '0.00', '0.00', aed(passage), '0.00', aed(variable - passage - encashed), aed(encashed)]);
       total += net;
       included.push({ code: s.employee_code, name: s.employee_name, net: net / 100 });
     }

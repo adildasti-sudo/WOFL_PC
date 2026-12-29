@@ -48,7 +48,7 @@
   const period = () => `${q('[data-month]').value || thisMonth}-01`;
   const inMonth = () => all.filter((s) => s.period === period());
   // The most recent payslip of each employee: the source for suggestions and copying.
-  const latest = (list) => [...new Map([...list].sort((a, b) => a.period.localeCompare(b.period)).map((s) => [s.employee_code, s])).values()];
+  const latest = (list) => [...new Map(list.filter((s) => s.run !== 'Separate').sort((a, b) => a.period.localeCompare(b.period)).map((s) => [s.employee_code, s])).values()];
 
   function line(kind, label = '', amount = '') {
     const row = el('div', null, q(`[data-lines="${kind}"]`), 'ps-line');
@@ -98,7 +98,7 @@
     if (!list.length) el('li', 'No payslips for this month. Copy last month or start a new one.', ul, 'adm-empty');
     list.forEach((s) => {
       const li = el('li', null, ul), main = Object.assign(el('button', null, li, 'ps-row'), { type: 'button', onclick: () => open(s) });
-      const who = el('span', null, main); el('strong', s.employee_name, who); el('small', `${s.employee_code}${s.designation ? `, ${s.designation}` : ''}`, who);
+      const who = el('span', null, main); el('strong', s.employee_name, who); el('small', `${s.employee_code}${s.designation ? `, ${s.designation}` : ''}${s.run === 'Separate' ? ', separate run' : ''}`, who);
       const sum = el('span', null, main); el('strong', `AED ${money(s.net)}`, sum); el('em', s.published_at ? 'Sent' : 'Draft', sum, `adm-tag ${s.published_at ? 'is-good' : 'is-warn'}`);
       const pdf = Object.assign(el('button', 'PDF', li, 'btn btn-small btn-secondary'), { type: 'button', onclick: () => P.download(s) });
       pdf.setAttribute('aria-label', `Download payslip of ${s.employee_name}`);
@@ -124,7 +124,7 @@
   F('employee_name').addEventListener('change', () => {
     const last = latest(all).find((s) => s.employee_name.toLowerCase() === F('employee_name').value.trim().toLowerCase());
     if (!last || current.id) return;
-    const done = inMonth().find((s) => s.employee_code === last.employee_code);
+    const done = inMonth().find((s) => s.employee_code === last.employee_code && s.run !== 'Separate');
     if (done) return open(done);
     fill({ ...last, pay_date: F('pay_date').value, lop_days: 0, note: '' }); preview();
   });
@@ -168,7 +168,7 @@
       result = await sb.from('payslips').delete().eq('id', current.id); close();
     }
     if (act === 'copy') {
-      const have = new Set(inMonth().map((s) => s.employee_code));
+      const have = new Set(inMonth().filter((s) => s.run !== 'Separate').map((s) => s.employee_code));
       const rows = latest(all.filter((s) => s.period < period())).filter((s) => !have.has(s.employee_code)).map((s) => ({
         employee_name: s.employee_name, employee_code: s.employee_code, designation: s.designation, recipient: s.recipient,
         earnings: s.earnings, deductions: s.deductions, lop_days: 0, period: period(), pay_date: `${period().slice(0, 8)}27` }));

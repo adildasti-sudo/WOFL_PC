@@ -37,3 +37,9 @@ test('employer details are checked', () => {
   assert.equal(sif.employerProblems(company).length, 0);
   assert.equal(sif.employerProblems({}).length, 2);
 });
+test('leave salary and air ticket have their own EVP columns', () => {
+  const f = run({ slips: [slip({ net: 5500, earnings: [{ label: 'Leave salary', amount: 4000 }, { label: 'Air ticket', amount: 1500 }] })] });
+  const [edr, evp] = f.text.split('\r\n');
+  assert.match(edr, /,0\.00,5500\.00,0$/);
+  assert.equal(evp, 'EVP,12345678901234,203320101,0.00,0.00,0.00,1500.00,0.00,0.00,4000.00');
+});
