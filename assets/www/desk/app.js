@@ -607,12 +607,95 @@ function salesLines(row) {
   })();
   return box;
 }
+// bank statement dropped on Bank: compared with the portal, reviewed and edited here, saved only on Import
+let stm = null; // { file, account, data, rows, done, error }
+async function readStatement(file) {
+  try {
+    const book = XLSX.read(await file.arrayBuffer(), { type: 'array', raw: true });
+    const data = books.bankStatement(XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]], { header: 1, raw: false, defval: '' }));
+    stm = { file: file.name, account: setup.accounts[0].name, data };
+    compareStatement();
+  } catch (e) { stm = { error: e.message }; }
+  draw();
+}
+function compareStatement() {
+  const mine = bank.filter(b => b.account === stm.account), m = books.matchStatement(stm.data.lines, mine);
+  const vendors = (suppliers || []).filter(v => v.active !== false), channels = setup.channels.map(c => c.name);
+  stm.used = m.used;
+  stm.rows = m.rows.map(r => ({ ...r, include: r.status === 'new', entryNew: books.suggestEntry(r.line, bank, vendors, channels) }));
+}
+function statementImport() {
+  const input = h('input', { type: 'file', accept: '.xls,.xlsx,.csv', hidden: true, onchange: () => input.files.length && readStatement(input.files[0]) });
+  const zone = h('div', { className: 'card drop' }, h('b', {}, 'Drop a bank statement here'),
+    h('div', { className: 'bar' }, h('button', { type: 'button', onclick: () => input.click() }, 'Choose file'), h('span', {}, 'Excel statement from the bank. Nothing is saved until you press Import.')), input);
+  if (!stm) return [zone];
+  if (stm.done || stm.error) return [zone, h('p', { role: 'status', className: stm.error ? 'msg' : '' }, stm.done || stm.error)];
+  const { data, rows } = stm, days = data.lines.map(l => l.day).sort(), first = days[0], last = days.at(-1);
+  const [al, account] = field(`Account for statement ${data.number}`, '', setup.accounts.map(a => a.name));
+  account.value = stm.account; account.onchange = () => { stm.account = account.value; compareStatement(); draw(); };
+  const fresh = rows.filter(r => r.include), known = rows.filter(r => !r.include);
+  const opening = +setup.accounts.find(a => a.name === stm.account).opening;
+  const value = e => (+e.money_in || 0) - (+e.money_out || 0);
+  const mine = bank.filter(b => b.account === stm.account);
+  const totals = h('p', { className: 'big' }), check = h('p'), msg = h('span', { className: 'msg', role: 'status' });
+  const button = h('button', { type: 'button', className: 'main' });
+  const sumUp = () => {
+    const list = rows.filter(r => r.include).map(r => r.entryNew), after = opening + sum(mine.filter(b => b.day <= last).map(value)) + sum(list.map(value));
+    totals.textContent = `${list.length} to import · In ${money(sum(list.map(e => e.money_in)))} · Out ${money(sum(list.map(e => e.money_out)))}`;
+    const gap = Math.round((after - data.closing) * 100) / 100, start = Math.round((opening + sum(mine.filter(b => b.day < first).map(value)) - data.opening) * 100) / 100;
+    check.textContent = `After import the portal balance on ${nice(last)} is ${money(after)}; the statement says ${money(data.closing)}. ` + (gap ? `Difference ${money(gap)}` + (start ? `, of which ${money(start)} was already there before ${nice(first)}.` : '.') : 'They agree.');
+    check.className = gap ? 'msg' : '';
+    button.textContent = `Import ${list.length} entries`; button.disabled = !list.length;
+  };
+  const edit = r => {
+    const e = r.entryNew;
+    const text = (key, type, width) => { const i = h('input', { type, ariaLabel: key, value: e[key] ?? '' }); if (type === 'number') i.step = '0.01'; i.style.width = width; i.oninput = () => { e[key] = type === 'number' ? +i.value || null : i.value; sumUp(); }; return i; };
+    const pick = (key, names) => { const el = h('select', { ariaLabel: key }, [...new Set(['', ...names, e[key] || ''])].map(n => new Option(n, n))); el.value = e[key] || ''; el.onchange = () => { e[key] = el.value; }; return el; };
+    const payee = text('payee', 'text', '180px'); payee.setAttribute('list', 'stm-payees');
+    return h('tr', {}, [text('day', 'date', '140px'), pick('type', setup.types.filter(t => t.dir === 'Either' || t.dir === (r.line.into ? 'In' : 'Out')).map(t => t.name)),
+      pick('category', [...active(setup.categories), ...setup.channels.map(c => c.name)]), payee, text(r.line.into ? 'money_in' : 'money_out', 'number', '110px'),
+      h('span', {}, r.line.into ? 'In' : 'Out'), pick('site', active(setup.sites)), text('ref', 'text', '140px'), text('notes', 'text', '260px'),
+      h('button', { type: 'button', onclick: () => { r.include = false; draw(); } }, 'Delete')].map(x => h('td', {}, x)));
+  };
+  const state = { matched: 'Already in the portal', likely: 'Looks already entered (no matching reference)', differs: 'In the portal with a different amount: check', new: 'Deleted from this import' };
+  const amount = l => `${l.into ? '+' : '-'}${money(l.into || l.out)}`;
+  const inFile = mine.filter(b => b.day >= first && b.day <= last && !stm.used.has(b));
+  button.onclick = async () => {
+    const list = rows.filter(r => r.include).map(r => r.entryNew);
+    const bad = list.find(e => !e.day || !e.type || !(+(e.money_in || e.money_out) > 0));
+    if (bad) { msg.textContent = `Enter date, type and amount for ${bad.notes}.`; return; }
+    button.disabled = true; msg.textContent = 'Saving…';
+    try {
+      // the other user may have entered some of these since the file was read
+      const had = new Set(bank.map(b => b.id));
+      await reload();
+      const added = bank.filter(b => !had.has(b.id) && b.account === stm.account);
+      if (added.length) { compareStatement(); draw(); alert('New bank entries were saved by someone else. The statement was compared again: please check and import.'); return; }
+      ok(await sb.from('cd_bank').insert(list.map(e => ({ day: e.day, account: stm.account, type: e.type, category: e.category || null, site: e.site || null, payee: e.payee || null,
+        money_in: e.money_in || null, money_out: e.money_out || null, stmt_date: e.day, ref: e.ref || null, notes: e.notes || null }))).select('id'));
+      stm = { done: `Imported ${list.length} bank entries.` };
+      await reload(); draw();
+    } catch (e) { msg.textContent = e.message; button.disabled = false; }
+  };
+  sumUp();
+  return [zone, h('div', { className: 'card' }, h('b', {}, `${stm.file}: ${data.lines.length} lines, ${nice(first)} to ${nice(last)}`), h('div', { className: 'grid' }, al), totals, check),
+    h('datalist', { id: 'stm-payees' }, (suppliers || []).map(v => new Option(v.name))),
+    fresh.length ? h('div', { className: 'card scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ['Date', 'Type', 'Channel / account', 'Payee', 'Amount', '', 'Site', 'Ref', 'Notes', ''].map(c => h('th', {}, c)))), h('tbody', {}, fresh.map(edit)))) : h('p', {}, 'Nothing new to import.'),
+    h('div', { className: 'bar' }, button, h('button', { type: 'button', onclick: () => { stm = null; draw(); } }, 'Cancel'), msg),
+    h('details', {}, h('summary', {}, `${known.length} line(s) not being imported`), table([['Date', r => nice(r.line.day)], ['Statement', r => r.line.desc], ['Amount', r => amount(r.line), 1], ['Why', r => state[r.status]],
+      ['Portal entry', r => r.entry ? `${nice(r.entry.day)} · ${money(+r.entry.money_in || +r.entry.money_out)} · ${r.entry.payee || r.entry.type}` : ''],
+      ['', r => h('button', { type: 'button', onclick: () => { r.include = true; draw(); } }, 'Import anyway')]], known)),
+    inFile.length ? h('details', {}, h('summary', {}, `${inFile.length} portal entry(ies) in these dates that are not on the statement`),
+      table([['Date', r => nice(r.day)], ['Type', r => r.type], ['Payee / notes', r => r.payee || r.notes || ''], ['In', r => r.money_in && money(r.money_in), 1], ['Out', r => r.money_out && money(r.money_out), 1]], inFile)) : ''];
+}
+
 // files can be dropped anywhere on the Sales tab; elsewhere a stray drop must not leave the app
 for (const type of ['dragover', 'drop']) addEventListener(type, e => {
   if (![...e.dataTransfer?.types || []].includes('Files')) return;
   e.preventDefault();
   if (type !== 'drop' || !setup || !e.dataTransfer.files.length) return;
   if (tab === 'Sales') readReports([...e.dataTransfer.files]);
+  if (tab === 'Bank') readStatement(e.dataTransfer.files[0]);
   if (tab === 'Aggregators' && statements) readTalabat([...e.dataTransfer.files]);
 });
 
@@ -1739,7 +1822,7 @@ const screens = {
     }, row?.id && (async () => { ok(await sb.from('cd_bank').delete().eq('id', row.id)); }));
     const run = Object.fromEntries(setup.accounts.map(a => [a.name, +a.opening])), after = new Map();
     for (const b of bank) after.set(b.id, run[b.account] = (run[b.account] || 0) + (+b.money_in || 0) - (+b.money_out || 0));
-    return [...(row ? [] : [pasteBank()]), f, ...tickList({ name: 'cd_bank', all: bank, latest: 200,
+    return [...(row ? [] : [...statementImport(), pasteBank()]), f, ...tickList({ name: 'cd_bank', all: bank, latest: 200,
       totals: chosen => `In ${money(sum(chosen.map(r => r.money_in)))} · Out ${money(sum(chosen.map(r => r.money_out)))}`,
       warning: chosen => chosen.some(r => r.type === 'Cash deposit') ? 'Deleting a cash deposit puts its sales back to "not banked".' : '',
       cols: [['Date', r => nice(r.day)], ['Account', r => r.account], ['Type', r => r.type], ['Channel', r => r.category], ['In', r => r.money_in && money(r.money_in), 1],

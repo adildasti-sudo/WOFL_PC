@@ -44,6 +44,73 @@ function matchName(value, names, loose) {
   const near = names.filter(x => plainName(x) && (plainName(x).includes(v) || v.includes(plainName(x))));
   return near.length === 1 ? near[0] : '';
 }
+// a bank "Customer Account Statement" sheet (rows of cells) to lines
+function bankStatement(rows) {
+  const text = c => String(c ?? '').trim(), num = c => +text(c).replace(/[,\s]/g, '') || 0;
+  const months = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+  const date = c => { const m = /^(\d{1,2})[- /]([A-Za-z]{3})[- /](\d{4})/.exec(text(c)), n = m ? months.indexOf(m[2].toLowerCase()) + 1 : 0; return n ? `${m[3]}-${String(n).padStart(2, '0')}-${m[1].padStart(2, '0')}` : ''; };
+  const at = rows.findIndex(r => r.map(text).includes('Transaction Date') && r.map(text).includes('Debit Amount'));
+  if (at < 0) throw new Error('This is not a bank account statement: no "Transaction Date" and "Debit Amount" columns.');
+  const head = rows[at].map(text), col = name => head.indexOf(name);
+  const found = label => { for (const r of rows.slice(0, at)) { const c = r.map(text).filter(Boolean), i = c.indexOf(label); if (i >= 0) return c[i + 1] || ''; } return ''; };
+  const lines = rows.slice(at + 1).filter(r => date(r[col('Transaction Date')])).map(r => ({
+    day: date(r[col('Transaction Date')]), ref: text(r[col('Bank Reference No')]), custRef: text(r[col('Customer Reference No')]).replace(/^\.$/, ''),
+    desc: text(r[col('Description')]).replace(/\s+/g, ' '), out: num(r[col('Debit Amount')]), into: num(r[col('Credit Amount')]), balance: num(r[col('Running Balance')]) }));
+  if (!lines.length) throw new Error('The statement has no transactions.');
+  return { number: found('Account No:'), opening: num(found('Opening Balance:')), closing: num(found('Ledger Balance:')), lines };
+}
+
+// pairs statement lines with entries already in the portal, each entry used once
+function matchStatement(lines, entries) {
+  const used = new Set(), found = new Map();
+  const ref = x => String(x || '').trim().toUpperCase().replace(/^0+/, '').slice(0, 15);
+  const cents = x => Math.round(x * 100), days = (a, b) => Math.abs(Date.parse(a) - Date.parse(b)) / 864e5;
+  const way = (l, e) => l.into ? +e.money_in > 0 : +e.money_out > 0, amount = e => +e.money_in || +e.money_out || 0;
+  const refs = new Set(lines.map(l => ref(l.ref)));
+  const pass = (fits, status) => lines.forEach(l => {
+    if (found.has(l)) return;
+    const best = entries.filter(e => !used.has(e) && way(l, e) && fits(l, e)).sort((a, b) => days(a.day, l.day) - days(b.day, l.day))[0];
+    if (best) { used.add(best); found.set(l, { entry: best, status }); }
+  });
+  const same = (l, e) => cents(amount(e)) === cents(l.into || l.out);
+  pass((l, e) => ref(l.ref) && ref(e.ref) === ref(l.ref) && same(l, e), 'matched');
+  // typed by hand: no reference, or one that is not a bank reference on this statement
+  pass((l, e) => same(l, e) && !refs.has(ref(e.ref)) && days(e.day, l.day) <= 3, 'likely');
+  pass((l, e) => ref(l.ref) && ref(e.ref) === ref(l.ref) && cents(amount(e)) !== 0, 'differs');
+  pass((l, e) => !e.ref && days(e.day, l.day) <= 1 && Math.abs(amount(e) - (l.into || l.out)) <= 1, 'differs');
+  return { rows: lines.map(l => ({ line: l, entry: found.get(l)?.entry || null, status: found.get(l)?.status || 'new' })), used };
+}
+
+// type, account, payee and site for a new line: from an earlier entry with the same wording, else from the wording itself
+function suggestEntry(line, history, vendors, channels) {
+  const notes = [line.desc, line.custRef].filter(Boolean).join(' ');
+  const shape = t => { let x = String(t || '').toUpperCase(); if (!/CMS BILL/.test(x)) x = x.replace(/\d+/g, ' ').replace(/\b(JAN|FEB|MAR|APR|MAY|JUN|JUNE|JUL|JULY|AUG|SEP|OCT|NOV|DEC)\b|(JAN|FEB|MAR|APR|MAY|JUNE|JUN|JULY|JUL|AUG|SEP|OCT|NOV|DEC)(?=\s|WOFL)/g, ' '); return x.replace(/[^A-Z0-9]/g, ''); };
+  const key = shape(notes), generic = key.replace(/OWTRF|TRF|WOFL|PAYMENT/g, '').length < 4;
+  const way = e => line.into ? +e.money_in > 0 : +e.money_out > 0;
+  const before = generic ? null : [...history].filter(e => way(e) && shape(e.notes) === key).sort((a, b) => b.day.localeCompare(a.day))[0];
+  const base = { day: line.day, ref: line.ref, notes, money_in: line.into || null, money_out: line.out || null, site: '', payee: '', category: '' };
+  if (/CHEQUE/i.test(line.desc) && line.out) return { ...base, type: 'Cheque cleared', ref: line.ref.replace(/^0+/, ''), category: 'Rental Check' };
+  if (before) return { ...base, type: before.type, category: before.category || '', payee: before.payee || '', site: before.site || '' };
+  if (line.into) {
+    const squash = x => String(x).toUpperCase().replace(/[^A-Z]/g, ''), d = squash(line.desc);
+    if (/CASHDEPOSIT/.test(d)) return { ...base, type: 'Cash deposit', category: 'CASH' };
+    if (/NETWORKIN|MAGNATI/.test(d)) return { ...base, type: 'Card settlement', category: channels.find(c => /card/i.test(c)) || '' };
+    const word = [['CAREEM', /CAREEM/], ['DELIVEROO', /DELIVEROO/], ['KEETA', /KEETA/], ['NOON', /NOONFOOD/], ['ZOMATO', /ZOMATO/], ['TALABAT', /TALABAT|DELIVERYHERO|DELIVERYH/]].find(([, re]) => re.test(d))?.[0];
+    if (word) return { ...base, type: 'Aggregator settlement', category: channels.find(c => squash(c).includes(word)) || '' };
+    return { ...base, type: 'Other receipt (funding / refund)' };
+  }
+  if (/CHRG|CHGS|FEE\b/i.test(line.ref + ' ' + line.desc)) return { ...base, type: 'Bank charges / fees', category: 'Bank Service Charges' };
+  if (/\.SIF_/i.test(line.desc)) return { ...base, type: 'Payroll / WPS', category: 'Payroll & Staff' };
+  if (/^FTA|\bVAT\b/i.test(line.custRef)) return { ...base, type: 'VAT / Govt / Licences', category: 'VAT & Taxes', payee: 'FTA' };
+  const hay = (line.custRef + line.desc).toUpperCase().replace(/[^A-Z]/g, '');
+  const hits = vendors.map(v => {
+    const w = v.name.toUpperCase().replace(/[^A-Z ]/g, '').split(/\s+/).filter(x => x && x !== 'THE'), two = w.slice(0, 2).join(''), one = w[0] || '';
+    return { v, n: two.length >= 5 && hay.includes(two) ? two.length : one.length >= 4 && hay.includes(one) ? one.length : 0 };
+  }).filter(x => x.n).sort((a, b) => b.n - a.n);
+  const v = hits.length && (hits.length === 1 || hits[0].n > hits[1].n) ? hits[0].v : null;
+  return { ...base, type: 'Supplier payment', payee: v?.name || '', category: v?.category || '' };
+}
+
 function salesReport(rows) {
   const text = c => String(c ?? '').trim(), amount = c => Math.round((+text(c).replace(/AED|,|\s/gi, '') || 0) * 100) / 100;
   const two = x => String(x).padStart(2, '0'), months = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
@@ -698,6 +765,9 @@ books.matchReport = matchReport;
 books.deliverooReport = deliverooReport;
 books.matchOrders = matchOrders;
 books.matchName = matchName;
+books.bankStatement = bankStatement;
+books.matchStatement = matchStatement;
+books.suggestEntry = suggestEntry;
 books.vatPart = vatPart;
 root.books = books;
 if (typeof module !== 'undefined') module.exports = books;
