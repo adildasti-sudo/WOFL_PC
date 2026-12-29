@@ -69,7 +69,7 @@
       msg.textContent = ''; box.append(shade);
     }
     const inputs = specs => specs.map(([k, label, type, value]) => { const [el, i] = field(label, type); if (type === 'number') i.step = '0.01'; i.value = value ?? ''; return [k, el, i, type]; });
-    const group = (title, items) => h('fieldset', {}, h('legend', {}, title), items);
+    const group = (title, items) => h('fieldset', {}, h('legend', {}, title), items.flat());
 
     function editSlip(s) {
       if (s.paid_at) return drawer(s.employee_name, facts([['Status', 'Paid on ' + s.paid_at], ['Gross', money(s.gross)],
