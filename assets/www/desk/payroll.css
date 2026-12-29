@@ -1,0 +1,34 @@
+.payroll{max-width:1120px;margin:0 auto;font-family:Museo,system-ui,sans-serif;font-weight:300}
+.payroll h2,.payroll h3,.payroll b,.payroll th,.payroll legend{font-weight:700}.payroll button,.payroll input,.payroll select{font-family:inherit}
+.payroll h2{margin:0;font-size:26px}.payroll h3{margin:0 0 10px;font-size:16px}.payroll small{display:block;color:var(--soft);font-size:12px}
+.pr-head{display:flex;flex-wrap:wrap;gap:8px 32px;align-items:flex-end;border-bottom:1px solid var(--line);margin-bottom:16px}.pr-head h2{padding-bottom:10px}
+.pr-tabs{display:flex}.pr-tabs button{border:0;border-bottom:3px solid transparent;border-radius:0;background:none}.pr-tabs button.sel{border-bottom-color:var(--brand);font-weight:700}
+.pr-toolbar,.pr-hero,.pr-action{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}.pr-space{flex:1}
+.pr-month,.pr-seg{display:flex;gap:4px}.pr-seg{background:var(--shade);padding:4px;border-radius:12px}.pr-seg button{border:0;background:none;min-height:34px}.pr-seg button.sel{background:var(--card);font-weight:700}
+.pr-note{color:var(--brand);margin:0 0 10px}.pr-note:empty{display:none}
+.pr-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));background:var(--card);border:1px solid var(--line);border-radius:14px;margin-bottom:14px}
+.pr-stat{padding:14px 18px}.pr-stat span{font-size:13px;color:var(--soft)}.pr-stat b{display:block;font-size:22px;margin:4px 0;font-variant-numeric:tabular-nums}
+.pr-action{background:var(--shade);border-radius:14px;padding:12px 16px}.pr-action>div{flex:1 1 220px}
+.pr-table{background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:auto;margin-bottom:16px}
+.payroll .pr-table th{position:static;color:var(--soft);background:var(--shade);padding:10px 14px}.payroll .pr-table td{padding:10px 14px;vertical-align:middle}
+.pr-table tbody tr:last-child td{border-bottom:0}.pr-table tfoot td{border-top:2px solid var(--line);border-bottom:0;font-weight:700}
+.pick-row:hover,.pick-row:focus-visible{background:var(--shade)}
+.pr-person{display:flex;gap:10px;align-items:center}.pr-avatar{display:grid;place-items:center;flex:none;width:36px;height:36px;border-radius:50%;background:var(--shade);color:var(--brand);font-weight:700;font-size:13px}
+.pr-hero .pr-avatar{width:56px;height:56px;font-size:19px}.pr-hero .pr-person b{font-size:22px}
+.pr-badge{display:inline-block;padding:3px 10px;border-radius:99px;font-size:12px;background:var(--shade);color:var(--soft)}
+.pr-badge.paid,.pr-badge.active,.pr-badge.done{background:#e2f3e7;color:#1d6b38}.pr-badge.draft,.pr-badge.due{background:#fdf0cf;color:#805800}.pr-badge.sent{background:#e1ecfa;color:#1f548f}
+.pr-back{border:0;background:none;padding:0;margin-bottom:10px}
+.pr-two{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px;margin-bottom:16px}
+.pr-two .pr-section{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 18px}
+.payroll dl{margin:0}.payroll dl>div{display:flex;justify-content:space-between;gap:16px;padding:8px 0;border-top:1px solid var(--line)}.payroll dt{color:var(--soft)}.payroll dd{margin:0;text-align:right;overflow-wrap:anywhere}
+.pr-empty{text-align:center;color:var(--soft);padding:32px 16px;border:1px dashed var(--line);border-radius:14px;margin-bottom:16px}
+.pr-shade{position:fixed;inset:0;z-index:40;background:rgba(0,0,0,.45)}
+.pr-drawer{position:absolute;inset:0 0 0 auto;width:min(480px,100%);display:flex;flex-direction:column;background:var(--bg)}
+.pr-drawer header,.pr-drawer footer{display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between;align-items:center;padding:12px 16px;background:var(--card);border-bottom:1px solid var(--line)}.pr-drawer header h3{margin:0}
+.pr-drawer footer{border-bottom:0;border-top:1px solid var(--line)}.pr-body{flex:1;overflow:auto;padding:16px}
+.payroll fieldset{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;border:1px solid var(--line);border-radius:12px;background:var(--card);padding:12px;margin:0 0 14px}
+@media(max-width:700px){
+.pr-table thead,.pr-table tfoot{display:none}.pr-table table,.pr-table tbody,.pr-table tr{display:block}.pr-table tr{padding:8px 0;border-bottom:1px solid var(--line)}
+.payroll .pr-table td{display:flex;justify-content:space-between;align-items:center;gap:12px;border:0;padding:4px 14px}.pr-table td::before{content:attr(data-label);color:var(--soft);font-size:12px}
+.pr-table td:first-child::before{display:none}.pr-space{display:none}
+}
