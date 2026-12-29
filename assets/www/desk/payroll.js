@@ -1,6 +1,8 @@
 /* Cash Desk -> Payroll: employees, monthly pay run, send, payment and bank list. */
 (() => {
-  let month = '';
+  let month = '', view = 'Pay run', who = '', filter = 'Active', search = '';
+  const nice = d => new Date(d + 'T00:00').toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+  const yearsOn = (d, n) => `${+d.slice(0, 4) + n}${d.slice(4) === '-02-29' ? '-02-28' : d.slice(4)}`;
   const PAY = [['basic', 'Basic salary'], ['housing', 'Housing allowance'], ['transport', 'Transport allowance'], ['other', 'Other allowance']];
   const EXTRA = 'Bonus / adjustment', CUT = 'Other deduction', ADVANCE = 'Advance recovery';
   const cents = n => Math.round((+n || 0) * 100);
@@ -91,7 +93,7 @@
       const editPerson = e => {
         const specs = [['employee_code', 'Employee ID'], ['employee_name', 'Name'], ['designation', 'Designation'], ['join_date', 'Join date', 'date'],
           ...PAY.map(([k, l]) => [k, l, 'number']), ['advance_total', 'Advances given (total to date)', 'number'], ['advance_monthly', 'Recover per month', 'number'],
-          ['bank', 'Bank'], ['iban', 'IBAN']];
+          ['bank', 'Bank'], ['iban', 'IBAN'], ['phone', 'Phone', 'tel'], ['email', 'Email', 'email']];
         const made = specs.map(([k, l, t]) => { const [el, i] = field(l, t); i.value = e[k] ?? ''; return [k, el, i, t]; });
         const [ul, user] = field('App user (receives payslip)', '', []), [sl, state] = field('Status', '', ['Active', 'Inactive']);
         user.add(new Option('—', '')); users.forEach(u => user.add(new Option(u.email, u.user_id)));
@@ -117,9 +119,51 @@
         return `${last.length} employee(s) added. Check their salaries.`;
       };
 
+      const show = () => run(async () => ' ');
+      const head = h('div', {}, h('h3', {}, 'Payroll'),
+        h('div', { className: 'bar' }, ['Pay run', 'Employees'].map(v => button(v, () => { view = v; who = ''; show(); }, v === view))));
+      const salary = e => money(PAY.reduce((t, [k]) => t + cents(e[k]), 0) / 100);
+
+      // one employee's profile
+      const emp = view === 'Employees' && staff.find(e => e.employee_code === who);
+      if (emp) {
+        const mine = slips.filter(s => s.employee_code === who).reverse();
+        const d = emp.join_date, served = d ? Math.max(0, +today().slice(0, 4) - +d.slice(0, 4) - (yearsOn(d, +today().slice(0, 4) - +d.slice(0, 4)) > today() ? 1 : 0)) : 0;
+        const facts = [['Employee ID', emp.employee_code], ['Status', emp.active ? 'Active' : 'Inactive'], ['Designation', emp.designation],
+          ['Joining date', d && nice(d)], ['Completed years', d && served], ...PAY.map(([k, label]) => [label, +emp[k] ? money(emp[k]) : '']),
+          ['Monthly salary', salary(emp)], ['Advance due', money(due(emp))], ['Bank', emp.bank], ['IBAN', emp.iban], ['Phone', emp.phone], ['Email', emp.email]];
+        const cycles = d ? Array.from({ length: served + 1 }, (_, i) => ({ n: i + 1, day: yearsOn(d, i + 1) })).reverse() : [];
+        const setCycles = n => run(async () => { ok(await pc.from('pay_employees').update({ cycles_done: n }).eq('id', emp.id)); });
+        return box.replaceChildren(head,
+          h('div', { className: 'bar' }, button('Back to employees', () => { who = ''; show(); }), button('Edit profile', () => editPerson(emp), true)), msg,
+          h('div', { className: 'card' }, h('h3', {}, emp.employee_name), h('div', { className: 'grid' }, facts.map(([k, v]) => h('label', {}, k, h('b', {}, String(v || v === 0 ? v : 'Not entered')))))),
+          person,
+          h('h3', {}, 'Leave cycles'),
+          d ? table([['Year', c => c.n], ['Due date', c => nice(c.day)], ['Status', c => c.n <= emp.cycles_done ? 'Done' : c.day <= today() ? 'Due' : 'Upcoming'],
+            ['', c => c.n === emp.cycles_done + 1 && c.day <= today() ? button('Mark done', () => setCycles(c.n)) : c.n === emp.cycles_done ? button('Undo', () => setCycles(c.n - 1)) : '']], cycles)
+            : h('p', {}, 'Enter the joining date to see leave cycles.'),
+          h('h3', {}, 'Payslips'),
+          mine.length ? table([['Month', s => nice(s.period).slice(3)], ['Gross', s => money(s.gross), 1], ['Deductions', s => money(s.total_deductions), 1], ['Net', s => money(s.net), 1], ['Status', s => s.paid_at ? 'Paid' : 'Draft']], mine) : h('p', {}, 'No payslips yet.'));
+      }
+
+      if (view === 'Employees') {
+        const count = on => staff.filter(e => e.active === on).length;
+        const list_ = h('div', {});
+        const draw = () => list_.replaceChildren(table([['Name', e => e.employee_name], ['ID', e => e.employee_code], ['Joining date', e => e.join_date ? nice(e.join_date) : 'Not entered'],
+          ['Monthly salary', salary, 1], ['Status', e => e.active ? 'Active' : 'Inactive']],
+          staff.filter(e => e.active === (filter === 'Active') && `${e.employee_name} ${e.employee_code}`.toLowerCase().includes(search.toLowerCase())),
+          e => { who = e.employee_code; show(); }));
+        const find = h('input', { type: 'search', placeholder: 'Search employees', value: search, oninput: () => { search = find.value; draw(); } });
+        draw();
+        return box.replaceChildren(head,
+          h('div', { className: 'bar' }, ['Active', 'Inactive'].map(f => button(`${f} (${count(f === 'Active')})`, () => { filter = f; show(); }, f === filter)),
+            button('+ Add employee', () => editPerson({})), button('Add from past payslips', () => run(importStaff))),
+          msg, person, find, list_);
+      }
+
       const pick = h('input', { type: 'month', value: month, onchange: () => { if (pick.value) { month = pick.value; run(async () => ' '); } } });
       const [pl, paidOn] = field('Payment date', 'date'); paidOn.value = today();
-      box.replaceChildren(h('h3', {}, 'Payroll'),
+      return box.replaceChildren(head,
         h('div', { className: 'card' }, h('div', { className: 'grid' }, h('label', {}, 'Pay month', pick), pl),
           h('p', {}, `${list.length} payslip(s). Gross ${total(list, 'gross')}, deductions ${total(list, 'total_deductions')}, net AED ${total(list, 'net')}. Still to pay AED ${total(unpaid, 'net')}.`),
           h('div', { className: 'bar' }, button('Create pay run', () => run(createRun), true), confirmButton('Send to staff', send),
@@ -129,12 +173,7 @@
             }), button('Bank list (Excel)', exportList)), msg),
         editor,
         list.length ? table([['Employee', s => s.employee_name], ['Gross', s => money(s.gross), 1], ['LOP days', s => +s.lop_days || '', 1], ['Deductions', s => money(s.total_deductions), 1], ['Net', s => money(s.net), 1],
-          ['Status', s => s.paid_at ? 'Paid' : s.published_at ? 'Sent' : 'Draft']], list, editSlip) : h('p', {}, 'No pay run for this month yet.'),
-        h('h3', {}, 'Employees'),
-        h('div', { className: 'bar' }, button('+ Add employee', () => editPerson({})), button('Add from past payslips', () => run(importStaff))),
-        person,
-        table([['Name', e => e.employee_name], ['ID', e => e.employee_code], ['Monthly salary', e => money(PAY.reduce((t, [k]) => t + cents(e[k]), 0) / 100), 1],
-          ['Advance due', e => money(due(e)), 1], ['Status', e => e.active ? 'Active' : 'Inactive']], staff, editPerson));
+          ['Status', s => s.paid_at ? 'Paid' : s.published_at ? 'Sent' : 'Draft']], list, editSlip) : h('p', {}, 'No pay run for this month yet.'));
     }
     load().catch(e => box.replaceChildren(h('p', { className: 'msg' }, `Payroll could not open: ${e.message}. Sign in on the Admin page, and run supabase/phase16.sql once.`)));
     return [box];
