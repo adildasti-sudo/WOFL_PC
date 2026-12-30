@@ -52,3 +52,5 @@
 .pr-tabs{max-width:100%;overflow-x:auto}.eos fieldset input,.eos fieldset select{width:100%;min-width:0}.eos .pick input{width:20px}.eos label{min-width:0}
 @media(max-width:700px){.eos-meta{grid-template-columns:minmax(0,1fr)}.eos-total b{font-size:28px}}
 .eos-warn{background:#fdf0cf;color:#805800;border-radius:12px;padding:10px 14px;font-size:13px;font-weight:700}
+.payroll .pr-ticks{grid-column:1/-1;margin:0}.payroll fieldset label.pick{display:flex;gap:8px;align-items:center;grid-column:1/-1}.payroll fieldset label.pick[hidden]{display:none}.payroll label.pick input{width:20px;flex:none}
+.pr-body .pr-section ul{margin:0 0 10px;padding-left:18px}.pr-body .pr-section{margin-bottom:18px}

@@ -415,3 +415,7 @@ Run `supabase/phase19.sql` in the petty cash project, after `phase18.sql`, befor
 ## Leave salary, tickets and staff documents
 
 Run `supabase/phase20.sql` in the petty cash project, after `phase19.sql`, before releasing the matching app.
+
+## Several employer MOL IDs
+
+Run `supabase/phase22.sql` in the petty cash project, after `phase21.sql`, before releasing the matching app. Then open **Payroll > Employees > Employers (MOL IDs)**, add each company with its MOL ID and bank routing code, and tick its employees. **WPS SIF file** then makes one file per MOL ID. An employee with no employer is left out and listed. A paid payslip keeps the employer it was paid under.

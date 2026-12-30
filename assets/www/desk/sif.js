@@ -52,6 +52,17 @@
     return { name: `${employer}${date.slice(2).replace(/-/g, '')}${time}.SIF`, text: lines.map(l => l.join(',')).join('\r\n'), total: total / 100, included, skipped };
   }
 
-  const api = { build, employerProblems, ibanOk };
+  // one file per employer MOL ID. A paid payslip keeps the employer it was paid under.
+  function split({ employers, month, slips, staff, now }) {
+    const of = s => s.employer || (staff.find(x => x.employee_code === s.employee_code) || {}).employer;
+    const known = new Set(employers.map(c => c.id));
+    return {
+      files: employers.map(employer => ({ employer, slips: slips.filter(s => of(s) === employer.id) })).filter(x => x.slips.length)
+        .map(({ employer, slips: mine }) => ({ employer, ...build({ company: employer, month, slips: mine, staff, now }) })),
+      unassigned: slips.filter(s => !known.has(of(s))).map(s => ({ code: s.employee_code, name: s.employee_name }))
+    };
+  }
+
+  const api = { build, split, employerProblems, ibanOk };
   if (typeof module !== 'undefined') module.exports = api; else window.WoflSif = api;
 })();

@@ -1,6 +1,6 @@
 /* Cash Desk -> Payroll: employees, monthly pay run, send, payment, bank list and end of service. */
 (() => {
-  let month = '', view = 'Pay run', runType = 'Salary', provMonth = '', who = '', eosWho = '', filter = 'Active', search = '';
+  let firmFilter = '', month = '', view = 'Pay run', runType = 'Salary', provMonth = '', who = '', eosWho = '', filter = 'Active', search = '';
   const nice = d => new Date(d + 'T00:00').toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
   const yearsOn = (d, n) => `${+d.slice(0, 4) + n}${d.slice(4) === '-02-29' ? '-02-28' : d.slice(4)}`;
   const PAY = [['basic', 'Basic salary'], ['housing', 'Housing allowance'], ['transport', 'Transport allowance'], ['other', 'Other allowance']];
@@ -13,7 +13,7 @@
 
   window.WoflPayroll = ({ h, ok, field, money, today, pc, desk }) => {
     month = month || today().slice(0, 7);
-    let staff = [], slips = [], users = [], leave = [], company = {}, provisions = null, note = '',
+    let staff = [], slips = [], users = [], leave = [], employers = [], employersReady = false, provisions = null, note = '',
       schedules = [], receipts = [], skips = [], ready = false;
     const box = h('div', { className: 'payroll' }, h('p', {}, 'Loading…'));
     const msg = h('p', { className: 'pr-note', role: 'status' });
@@ -27,8 +27,9 @@
     const load = async () => {
       [staff, slips, leave, users] = await Promise.all([read('pay_employees', 'employee_name'), read('payslips', 'period'), read('pay_leave', 'year_no'),
         pc.from('profiles').select('user_id,email').eq('approved', true).then(ok)]);
-      // empty until phase19.sql has been run; the rest of Payroll still works
-      company = (await pc.from('pay_company').select('*').maybeSingle()).data || {};
+      // empty until phase22.sql has been run; the rest of Payroll still works
+      const firms = await pc.from('pay_employers').select('*').order('name');
+      employersReady = !firms.error; employers = firms.data || [];
       // empty until phase21.sql has been run; the rest of Payroll still works
       const [a, b, c] = await Promise.all(['pay_schedules', 'pay_receipts', 'pay_skips'].map(t => pc.from(t).select('*')));
       ready = !a.error && !b.error && !c.error;
@@ -83,6 +84,7 @@
     const salaryOf = e => PAY.reduce((t, [k]) => t + cents(e[k]), 0) / 100;
     const due = e => sumOf(schedules.filter(s => s.employee_code === e.employee_code && window.WoflLoans.isLoan(s))
       .map(s => ({ n: Math.max(0, window.WoflLoans.state(s, slips, receipts, today().slice(0, 7)).balance) })), 'n');
+    const employerOf = id => employers.find(c => c.id === id);
     const monthName = m => new Date(m + '-01T00:00').toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
 
     // building blocks
@@ -156,46 +158,83 @@
       const [ul, user] = field('App user (receives payslip)', '', []), [sl, state] = field('Status', '', ['Active', 'Inactive']);
       user.add(new Option('—', '')); users.forEach(u => user.add(new Option(u.email, u.user_id)));
       user.value = e.recipient || ''; state.value = e.active === false ? 'Inactive' : 'Active';
+      const [fl, firm] = field('Employer (MOL ID)', '', []);
+      firm.add(new Option('Not set', '')); employers.forEach(c => firm.add(new Option(`${c.name} (${c.employer_id})`, c.id)));
+      firm.value = e.employer || '';
       if (e.id) job[0][2].readOnly = true;
       const docs = of([...DOCS.flatMap(([no, expiry, label]) => [...(no ? [[no, `${label} number`]] : []), [expiry, `${label} expiry`, 'date']]), ['ticket_amount', 'Air ticket a year (estimate, AED)', 'number']]);
-      drawer(e.id ? 'Edit profile' : 'New employee', [group('Employment', [job.map(x => x[1]), sl]), group('Documents and ticket', docs.map(x => x[1])), group('Monthly pay (AED)', pay.map(x => x[1])), group('Bank and contact', [contact.map(x => x[1]), ul])],
+      drawer(e.id ? 'Edit profile' : 'New employee', [group('Employment', [job.map(x => x[1]), employersReady ? fl : '', sl]), group('Documents and ticket', docs.map(x => x[1])), group('Monthly pay (AED)', pay.map(x => x[1])), group('Bank and contact', [contact.map(x => x[1]), ul])],
         button('Save employee', () => run(async () => {
           const row = Object.fromEntries([...job, ...pay, ...contact, ...docs].map(([k, , i, t]) => [k, t === 'number' ? +i.value || 0 : i.value.trim() || null]));
           row.employee_code = (row.employee_code || '').toUpperCase(); row.recipient = user.value || null; row.active = state.value === 'Active';
+          if (employersReady) row.employer = firm.value || null;
           if (!row.employee_code || !row.employee_name) throw new Error('Type the employee ID and name.');
           ok(await (e.id ? pc.from('pay_employees').update(row).eq('id', e.id) : pc.from('pay_employees').insert(row)));
         }), 'main'));
     }
 
-    // WPS salary file: employer details, who is in it and who is not, then the download
+    // one company registration (MOL ID) with MOHRE: its details and who is employed under it
+    function editEmployer(c = {}) {
+      const made = inputs([['name', 'Name (as you call this company)', 'text', c.name], ['employer_id', 'MOL ID (MOHRE establishment number)', 'text', c.employer_id],
+        ['routing_code', 'Bank routing code of this company (9 digits)', 'text', c.routing_code]]);
+      const mine = staff.filter(e => e.active || (c.id && e.employer === c.id)).map(e => {
+        const tick = h('input', { type: 'checkbox', checked: !!c.id && e.employer === c.id });
+        const other = e.employer !== c.id && employerOf(e.employer);
+        return { e, tick, row: h('label', { className: 'pick' }, tick, h('span', {}, `${e.employee_name} (${e.employee_code})`, other ? h('small', {}, `Now under ${other.name}`) : '')) };
+      });
+      const shown = () => mine.filter(x => !x.row.hidden);
+      const find = h('input', { type: 'search', placeholder: 'Search name or ID', oninput: () => {
+        mine.forEach(x => { x.row.hidden = !`${x.e.employee_name} ${x.e.employee_code}`.toLowerCase().includes(find.value.toLowerCase()); }); } });
+      drawer(c.id ? c.name : 'New employer', [group('Company', made.map(x => x[1])),
+        group('Employees under this MOL ID', [h('div', { className: 'pr-toolbar pr-ticks' }, find, button('Tick all shown', () => shown().forEach(x => { x.tick.checked = true; })),
+          button('Untick all shown', () => shown().forEach(x => { x.tick.checked = false; }))), mine.map(x => x.row)])], [
+        button('Save employer', () => run(async () => {
+          const v = Object.fromEntries(made.map(([k, , i]) => [k, i.value.trim()]));
+          const number = v.employer_id.replace(/[\s-]/g, ''), routing = v.routing_code.replace(/[\s-]/g, '');
+          if (!v.name) throw new Error('Type a name for this employer.');
+          if (!/^\d{1,13}$/.test(number) || !+number) throw new Error('The MOL ID is a number of up to 13 digits.');
+          if (routing && !/^\d{9}$/.test(routing)) throw new Error('The bank routing code is 9 digits.');
+          const row = { name: v.name, employer_id: number.padStart(13, '0'), routing_code: routing || null };
+          if (employers.some(x => x.id !== c.id && x.employer_id === row.employer_id)) throw new Error('That MOL ID is already set up.');
+          const id = c.id ? (ok(await pc.from('pay_employers').update(row).eq('id', c.id)), c.id) : ok(await pc.from('pay_employers').insert(row).select('id').single()).id;
+          const add = mine.filter(x => x.tick.checked && x.e.employer !== id).map(x => x.e.id);
+          const drop = mine.filter(x => !x.tick.checked && c.id && x.e.employer === c.id).map(x => x.e.id);
+          if (add.length) ok(await pc.from('pay_employees').update({ employer: id }).in('id', add));
+          if (drop.length) ok(await pc.from('pay_employees').update({ employer: null }).in('id', drop));
+        }), 'main'),
+        c.id && !staff.some(e => e.employer === c.id) && !slips.some(s => s.employer === c.id) ? confirmButton('Delete employer', async () => { ok(await pc.from('pay_employers').delete().eq('id', c.id)); }) : '']);
+    }
+    const employerTable = () => employers.length ? grid([['Employer', c => person(c.name, c.employer_id)], ['Bank routing code', c => c.routing_code || h('span', { className: 'pr-badge due' }, 'Missing')],
+      ['Active employees', c => String(staff.filter(e => e.active && e.employer === c.id).length), 1]], employers, c => { go(() => {}); editEmployer(c); }) : empty('No employers yet. Add one for each MOL ID.');
+    function employerList() {
+      if (!employersReady) { msg.textContent = 'Run supabase/phase22.sql first.'; return; }
+      drawer('Employers (MOL IDs)', [employerTable()], button('+ Add employer', () => { go(() => {}); editEmployer(); }, 'main'));
+    }
+
+    // WPS salary files: one per MOL ID, with who is in each and who is left out
     function sifPanel(list) {
-      const made = inputs([['employer_id', 'Employer ID (MOHRE establishment number)', 'text', company.employer_id], ['routing_code', 'Employer bank routing code (9 digits)', 'text', company.routing_code]]);
-      const typed = () => Object.fromEntries(made.map(([k, , i]) => [k, i.value.trim()]));
-      const report = h('div', {});
-      const make = () => window.WoflSif.build({ company: typed(), month, slips: list, staff });
-      const show = () => {
-        const f = make(), missing = window.WoflSif.employerProblems(typed());
-        report.replaceChildren(
-          h('p', {}, h('b', {}, `${f.included.length} employee(s) in the file, AED ${money(f.total)}`)),
-          missing.length ? h('p', { className: 'pr-note' }, 'Still needed: ' + missing.join(', ')) : '',
-          f.skipped.length ? h('div', {}, h('p', { className: 'pr-note' }, `${f.skipped.length} left out. Fix their profile, or pay them another way:`),
-            h('ul', {}, f.skipped.map(x => h('li', {}, `${x.name} (${x.code}): ${x.why}`)))) : '');
-      };
-      made.forEach(([, , i]) => { i.oninput = show; });
-      show();
-      drawer(`WPS SIF file, ${monthName(month)}`, [group('Employer', made.map(x => x[1])), report], button('Download SIF file', async () => {
-        const missing = window.WoflSif.employerProblems(typed());
-        if (missing.length || !make().included.length) { msg.textContent = missing.length ? 'Fill in the employer details first.' : 'No employee is ready for the file.'; return; }
-        const { error } = await pc.from('pay_company').upsert({ id: 1, ...typed() });
-        if (error) { msg.textContent = error.message; return; }
-        company = typed();
-        const f = make();
+      if (!employersReady) { msg.textContent = 'Run supabase/phase22.sql first.'; return; }
+      const split = () => window.WoflSif.split({ employers, month, slips: list, staff });
+      const { files, unassigned } = split();
+      const download = id => {
+        const f = split().files.find(x => x.employer.id === id);
         // octet-stream keeps the .SIF ending; a text type can get .txt added on phones
         const url = URL.createObjectURL(new Blob([f.text], { type: 'application/octet-stream' }));
         Object.assign(document.createElement('a'), { href: url, download: f.name }).click();
         setTimeout(() => URL.revokeObjectURL(url), 60000);
-        msg.textContent = `Created ${f.name}`;
-      }, 'main'));
+        msg.textContent = `Created ${f.name} for ${f.employer.name}`;
+      };
+      drawer(`WPS SIF files, ${monthName(month)}`, [
+        unassigned.length ? section(`${unassigned.length} not in any file: no employer set`, h('ul', {}, unassigned.map(x => h('li', {}, `${x.name} (${x.code})`)))) : '',
+        ...files.map(f => {
+          const missing = window.WoflSif.employerProblems(f.employer), ready = !missing.length && f.included.length;
+          return section(f.employer.name, h('p', {}, `MOL ID ${f.employer.employer_id}. `, h('b', {}, `${f.included.length} employee(s), AED ${money(f.total)}`)),
+            missing.length ? h('p', { className: 'pr-note' }, 'Still needed: ' + missing.join(', ')) : '',
+            f.skipped.length ? h('div', {}, h('p', { className: 'pr-note' }, `${f.skipped.length} left out. Fix their profile, or pay them another way:`),
+              h('ul', {}, f.skipped.map(x => h('li', {}, `${x.name} (${x.code}): ${x.why}`)))) : '',
+            ready ? button(`Download ${f.employer.name} file`, () => download(f.employer.id), 'main') : '');
+        }),
+        files.length ? '' : empty('No employee in this run has an employer set.')], button('Employers (MOL IDs)', () => { go(() => {}); employerList(); }));
     }
 
     const slipOf = r => slips.find(s => s.id === r.payslip_id);
@@ -281,9 +320,9 @@
       };
       const exportList = () => {
         const rows = list.map(s => { const e = staff.find(x => x.employee_code === s.employee_code) || {};
-          return [s.employee_code, s.employee_name, e.bank || '', e.iban || '', +s.gross, +s.total_deductions, +s.net, s.paid_at || '']; });
+          return [s.employee_code, s.employee_name, employerOf(s.employer || e.employer)?.name || '', employerOf(s.employer || e.employer)?.employer_id || '', e.bank || '', e.iban || '', +s.gross, +s.total_deductions, +s.net, s.paid_at || '']; });
         const book = XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['ID', 'Name', 'Bank', 'IBAN', 'Gross', 'Deductions', 'Net', 'Paid on'], ...rows]), 'Payroll');
+        XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['ID', 'Name', 'Employer', 'MOL ID', 'Bank', 'IBAN', 'Gross', 'Deductions', 'Net', 'Paid on'], ...rows]), 'Payroll');
         XLSX.writeFile(book, `WOFL-payroll-${month}${runType === 'Separate' ? '-separate' : ''}.xlsx`);
       };
       const shift = n => go(() => { const d = new Date(Date.UTC(+month.slice(0, 4), +month.slice(5) - 1 + n, 1)); month = d.toISOString().slice(0, 7); });
@@ -319,26 +358,33 @@
     function directory() {
       const count = on => staff.filter(e => e.active === on).length, holder = h('div', {});
       const show = () => {
-        const rows = staff.filter(e => e.active === (filter === 'Active') && `${e.employee_name} ${e.employee_code}`.toLowerCase().includes(search.toLowerCase()));
+        const rows = staff.filter(e => e.active === (filter === 'Active') && (!firmFilter || (firmFilter === 'none' ? !employerOf(e.employer) : e.employer === firmFilter)) && `${e.employee_name} ${e.employee_code}`.toLowerCase().includes(search.toLowerCase()));
         holder.replaceChildren(rows.length ? grid([['Employee', e => person(e.employee_name, e.designation || e.employee_code)], ['Employee ID', e => e.employee_code],
+          ...(employers.length ? [['Employer', e => employerOf(e.employer)?.name || h('span', { className: 'pr-badge due' }, 'Not set')]] : []),
           ['Joining date', e => e.join_date ? nice(e.join_date) : h('span', { className: 'pr-badge due' }, 'Missing')], ['Monthly salary', e => money(salaryOf(e)), 1], ['Status', e => badge(e.active ? 'Active' : 'Inactive')]],
           rows, e => go(() => { who = e.employee_code; })) : empty('No employees match.'));
       };
       const find = h('input', { type: 'search', placeholder: 'Search name or ID', value: search, oninput: () => { search = find.value; show(); } });
       show();
+      const [, firms] = field('', '', []);
+      firms.ariaLabel = 'Employer';
+      [['', 'All employers'], ...employers.map(c => [c.id, c.name]), ['none', 'No employer set']].forEach(([v, t]) => firms.add(new Option(t, v)));
+      firms.value = firmFilter; firms.onchange = () => { firmFilter = firms.value; show(); };
+      const unset = employers.length ? staff.filter(e => e.active && !employerOf(e.employer)).length : 0;
       const limit = new Date(Date.parse(today()) + 60 * 864e5).toISOString().slice(0, 10);
       const expiring = staff.filter(e => e.active).flatMap(e => DOCS.filter(([, k]) => e[k] && e[k] <= limit).map(([, k, label]) => ({ e, label, on: e[k] }))).sort((a, b) => a.on.localeCompare(b.on));
       return [expiring.length ? section('Documents expired or expiring within 60 days', grid([['Employee', x => person(x.e.employee_name, x.e.employee_code)], ['Document', x => x.label], ['Expiry', x => nice(x.on)],
           ['Status', x => badge(x.on < today() ? 'Due' : 'Upcoming')]], expiring, x => go(() => { who = x.e.employee_code; }))) : '',
         h('div', { className: 'pr-toolbar' }, h('div', { className: 'pr-seg' }, ['Active', 'Inactive'].map(f => button(`${f} (${count(f === 'Active')})`, () => go(() => { filter = f; }), f === filter ? 'sel' : ''))),
-        find, h('span', { className: 'pr-space' }), button('Add from past payslips', () => run(async () => {
+        find, employers.length ? firms : '', h('span', { className: 'pr-space' }), button('Employers (MOL IDs)', employerList), button('Add from past payslips', () => run(async () => {
           const have = new Set(staff.map(e => e.employee_code));
           const last = [...new Map(slips.filter(s => s.run !== 'Separate').map(s => [s.employee_code, s])).values()].filter(s => !have.has(s.employee_code));
           if (!last.length) return 'No new employees in past payslips.';
           ok(await pc.from('pay_employees').insert(last.map(s => ({ employee_code: s.employee_code, employee_name: s.employee_name, designation: s.designation, recipient: s.recipient,
             ...Object.fromEntries(PAY.map(([k, label]) => [k, +amount(s.earnings, label) || 0])) }))));
           return `${last.length} employee(s) added.`;
-        })), button('+ Add employee', () => editPerson({}), 'main')), holder];
+        })), button('+ Add employee', () => editPerson({}), 'main')),
+        unset ? h('p', { className: 'pr-note' }, `${unset} active employee(s) have no employer MOL ID, so they are left out of the salary files.`) : '', holder];
     }
 
     function profile(emp) {
@@ -353,7 +399,7 @@
           h('span', { className: 'pr-space' }), button('End of service', () => go(() => { view = 'End of service'; eosWho = emp.employee_code; who = ''; })), button('Edit profile', () => editPerson(emp), 'main')),
         h('div', { className: 'pr-stats' }, stat('Monthly salary', 'AED ' + money(salaryOf(emp)), 'Current'), stat('Joined', d ? nice(d) : 'Missing', d ? `${served} completed years` : 'Add it in Edit profile'),
           stat('Loans outstanding', money(due(emp)), 'Still to recover'), stat('Paid to date', money(sumOf(mine.filter(s => s.paid_at), 'net')), `${mine.length} payslips`)),
-        h('div', { className: 'pr-two' }, section('Pay', facts([...PAY.map(([k, label]) => [label, +emp[k] ? money(emp[k]) : '']), ['Bank', emp.bank], ['IBAN or card', emp.iban], ['Routing code', emp.routing_code], ['MOHRE person ID', emp.mol_id]])),
+        h('div', { className: 'pr-two' }, section('Pay', facts([['Employer', employerOf(emp.employer) && `${employerOf(emp.employer).name} (${employerOf(emp.employer).employer_id})`], ...PAY.map(([k, label]) => [label, +emp[k] ? money(emp[k]) : '']), ['Bank', emp.bank], ['IBAN or card', emp.iban], ['Routing code', emp.routing_code], ['MOHRE person ID', emp.mol_id]])),
           section('Contact', facts([['Phone', emp.phone], ['Email', emp.email], ['App user', (users.find(u => u.user_id === emp.recipient) || {}).email]]))),
         section(book ? `Leave salary and tickets: balance ${book.balance.toFixed(2)} days` : 'Leave salary and tickets', h('div', { className: 'pr-toolbar' }, button('+ Add record', () => editLeave({ employee_code: emp.employee_code, year_no: served + 1, due_date: d ? yearsOn(d, served + 1) : null }))),
           records.length ? leaveTable(records) : empty('No records yet.')),

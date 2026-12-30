@@ -43,3 +43,16 @@ test('leave salary and air ticket have their own EVP columns', () => {
   assert.match(edr, /,0\.00,5500\.00,0$/);
   assert.equal(evp, 'EVP,12345678901234,203320101,0.00,0.00,0.00,1500.00,0.00,0.00,4000.00');
 });
+
+test('each MOL ID gets its own file, and a paid payslip keeps its old employer', () => {
+  const employers = [{ id: 'a', name: 'A', employer_id: '0000000111111', routing_code: '302620122' }, { id: 'b', name: 'B', employer_id: '0000000222222', routing_code: '302620122' }];
+  const staff = [person({ employer: 'a' }), person({ employee_code: 'E2', employer: 'b' }), person({ employee_code: 'E3' })];
+  const slips = [slip(), slip({ employee_code: 'E2', net: 4000 }), slip({ employee_code: 'E3', employee_name: 'C' })];
+  const out = sif.split({ employers, month: '2026-11', slips, staff, now: new Date('2026-12-01T06:05:09Z') });
+  assert.deepEqual(out.files.map(f => [f.employer.name, f.included.map(x => x.code), f.total]), [['A', ['E1'], 5000], ['B', ['E2'], 4000]]);
+  assert.match(out.files[1].text, /SCR,0000000222222,.*,1,4000\.00,AED,$/);
+  assert.match(out.files[1].name, /^0000000222222/);
+  assert.deepEqual(out.unassigned.map(x => x.code), ['E3']);
+  const moved = sif.split({ employers, month: '2026-11', slips: [slip({ employer: 'b' })], staff });
+  assert.deepEqual(moved.files.map(f => f.employer.name), ['B']);
+});
