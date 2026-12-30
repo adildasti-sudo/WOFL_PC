@@ -356,6 +356,13 @@
           ['Current year ends', x => { const r = x.l?.years.find(y => y.running); return r ? nice(r.due_date) : '—'; }]], books, x => go(() => { view = 'Employees'; who = x.e.employee_code; })))];
     }
 
+    function planView() {
+      const shift = n => go(() => { const d = new Date(Date.UTC(+month.slice(0, 4), +month.slice(5) - 1 + n, 1)); month = d.toISOString().slice(0, 7); });
+      if (!desk) return [empty('The batch plan needs Cash Desk.')];
+      return [h('div', { className: 'pr-toolbar' }, h('div', { className: 'pr-month' }, button('‹', () => shift(-1)), h('b', {}, monthName(month)), button('›', () => shift(1)))),
+        window.WoflPlan.view({ h, money, button, section, grid, stat, run, desk, month, label: monthName(month), staff, slips })];
+    }
+
     function payRun() {
       const period = month + '-01', days = new Date(+month.slice(0, 4), +month.slice(5), 0).getDate();
       const list = slips.filter(s => s.period === period && (s.run || 'Salary') === runType).sort((a, b) => a.employee_name.localeCompare(b.employee_name));
@@ -406,7 +413,7 @@
             if (!paidOn.value) throw new Error('Choose the payment date.');
             ok(await pc.from('payslips').update({ paid_at: paidOn.value }).in('id', unpaid.map(s => s.id)));
           }, 'main')) : '',
-        ...(batched && list.length ? window.WoflBatches.view({ h, ok, pc, field, money, today, button, confirmButton, section, grid, drawer, run, list, lines, slips, staff, employerOf, sifPanel, month, runType, isCash: window.WoflSif.isCash }) : []),
+        ...(batched && list.length ? window.WoflBatches.view({ h, ok, pc, field, money, today, button, confirmButton, section, grid, drawer, run, list, lines, slips, staff, employerOf, sifPanel, month, runType, isCash: window.WoflSif.isCash, desk }) : []),
         list.length ? grid([['Employee', s => person(s.employee_name, s.employee_code)], ['Gross', s => money(s.gross), 1], ['Unpaid days', s => String(+s.lop_days || '—'), 1],
           ['Deductions', s => money(s.total_deductions), 1], ['Net pay', s => h('b', {}, money(s.net)), 1], ['Balance', s => money(bal(s).balance), 1], ['Status', s => badge(s.paid_at ? 'Paid' : bal(s).paid ? 'Part paid' : s.published_at ? 'Sent' : 'Draft')]], list, editSlip,
           ['Total', money(sumOf(list, 'gross')), '', money(sumOf(list, 'total_deductions')), money(sumOf(list, 'net')), money(sumOf(list.map(s => ({ n: bal(s).balance })), 'n')), ''])
@@ -538,8 +545,8 @@
       const emp = view === 'Employees' && staff.find(e => e.employee_code === who);
       msg.textContent = note;
       box.replaceChildren(h('header', { className: 'pr-head' }, h('h2', {}, 'Payroll'),
-        h('div', { className: 'pr-tabs' }, ['Pay run', 'Employees', 'Leave and tickets', 'Loans', 'Deductions', 'Provisions', 'End of service', 'Org chart'].map(v => button(v, () => go(() => { view = v; who = ''; }), v === view ? 'sel' : '')))),
-        msg, ...(emp ? profile(emp) : view === 'Employees' ? directory() : view === 'Pay run' ? payRun() : view === 'End of service' ? [eos()] : view === 'Provisions' ? provisionView() : view === 'Org chart' ? orgChart()
+        h('div', { className: 'pr-tabs' }, ['Pay run', 'Batch plan', 'Employees', 'Leave and tickets', 'Loans', 'Deductions', 'Provisions', 'End of service', 'Org chart'].map(v => button(v, () => go(() => { view = v; who = ''; }), v === view ? 'sel' : '')))),
+        msg, ...(emp ? profile(emp) : view === 'Employees' ? directory() : view === 'Pay run' ? payRun() : view === 'Batch plan' ? planView() : view === 'End of service' ? [eos()] : view === 'Provisions' ? provisionView() : view === 'Org chart' ? orgChart()
         : view === 'Loans' || view === 'Deductions' ? window.WoflLoans.view({ h, ok, field, money, today, pc, nice, monthName, staff, slips, schedules, receipts, skips, ready, run, go, grid, stat, section, drawer, group, button, confirmButton, facts, badge, person, empty, ensureLoanAccount }, view) : leaveList()));
       // on a narrow screen the chosen tab is kept in view
       const tabs = box.querySelector('.pr-tabs'), on = tabs?.querySelector('.sel');
