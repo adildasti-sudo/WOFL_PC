@@ -1275,7 +1275,9 @@ function vendorBills(vendor, row, po) {
 }
 
 const screens = {
-  Payroll: () => window.WoflPayroll({ h, ok, field, table, money, today, pc, desk: { sb, saveSetup, reload } }),
+  Payroll: () => window.WoflPayroll({ h, ok, field, table, money, today, pc, desk: { sb, saveSetup, reload, setup: () => setup,
+    // the monthly cashflow's daily balances, with the payroll screen's unsaved lines applied
+    cash: (m, draft) => plan && books.monthly({ setup: { ...setup, suppliers }, bank, bills, cheques: cheques || [] }, draft(plan), budget || [], m, today()).days } }),
   Changes() {
     const [vl, view] = field('Show', '', ['To review', 'All recent']);
     view.value = changeView; view.onchange = () => { changeView = view.value; draw(); };
