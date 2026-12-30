@@ -58,17 +58,22 @@
     return { name: `${employer}${date.slice(2).replace(/-/g, '')}${time}.SIF`, text: lines.map(l => l.join(',')).join('\r\n'), total: total / 100, included, skipped };
   }
 
+  // staff paid in cash carry a CASH- employee ID and never go to the bank
+  const isCash = code => /^CASH-/i.test(code || '');
+
   // one file per employer MOL ID. A paid payslip keeps the employer it was paid under.
   function split({ employers, month, slips, staff, now }) {
     const of = s => s.employer || (staff.find(x => x.employee_code === s.employee_code) || {}).employer;
     const known = new Set(employers.map(c => c.id));
+    const bank = slips.filter(s => !isCash(s.employee_code));
     return {
-      files: employers.map(employer => ({ employer, slips: slips.filter(s => of(s) === employer.id) })).filter(x => x.slips.length)
+      cash: slips.filter(s => isCash(s.employee_code)).map(s => ({ code: s.employee_code, name: s.employee_name, net: +s.net || 0 })),
+      files: employers.map(employer => ({ employer, slips: bank.filter(s => of(s) === employer.id) })).filter(x => x.slips.length)
         .map(({ employer, slips: mine }) => ({ employer, ...build({ company: employer, month, slips: mine, staff, now }) })),
-      unassigned: slips.filter(s => !known.has(of(s))).map(s => ({ code: s.employee_code, name: s.employee_name }))
+      unassigned: bank.filter(s => !known.has(of(s))).map(s => ({ code: s.employee_code, name: s.employee_name }))
     };
   }
 
-  const api = { build, split, employerProblems, ibanOk };
+  const api = { build, split, employerProblems, ibanOk, isCash };
   if (typeof module !== 'undefined') module.exports = api; else window.WoflSif = api;
 })();

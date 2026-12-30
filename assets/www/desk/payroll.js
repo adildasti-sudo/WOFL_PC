@@ -217,8 +217,9 @@
     // WPS salary files: one per MOL ID, with who is in each and who is left out
     function sifPanel(list) {
       if (!employersReady) { msg.textContent = 'Run supabase/phase22.sql first.'; return; }
-      const split = () => window.WoflSif.split({ employers, month, slips: list, staff });
-      const { files, unassigned } = split();
+      // unticked employees are left out, for example when their salary has already been sent
+      const left = new Set();
+      const split = () => window.WoflSif.split({ employers, month, slips: list.filter(s => !left.has(s.employee_code)), staff });
       const download = id => {
         const f = split().files.find(x => x.employer.id === id);
         // octet-stream keeps the .SIF ending; a text type can get .txt added on phones
@@ -227,17 +228,33 @@
         setTimeout(() => URL.revokeObjectURL(url), 60000);
         msg.textContent = `Created ${f.name} for ${f.employer.name}`;
       };
+      const all = window.WoflSif.split({ employers, month, slips: list, staff });
+      const fileBox = first => {
+        const { employer } = first, holder = h('div', {});
+        const missing = window.WoflSif.employerProblems(employer);
+        const show = () => {
+          const f = split().files.find(x => x.employer.id === employer.id) || { included: [], total: 0 };
+          holder.replaceChildren(h('p', {}, `MOL ID ${employer.employer_id}. `, h('b', {}, `${f.included.length} employee(s), AED ${money(f.total)}`)),
+            !missing.length && f.included.length ? button(`Download ${employer.name} file`, () => download(employer.id), 'main') : '');
+        };
+        show();
+        return section(employer.name, holder,
+          missing.length ? h('p', { className: 'pr-note' }, 'Still needed: ' + missing.join(', ')) : '',
+          h('div', {}, first.included.map(x => {
+            const tick = h('input', { type: 'checkbox', checked: true });
+            tick.onchange = () => { if (tick.checked) left.delete(x.code); else left.add(x.code); show(); };
+            const paid = (list.find(s => s.employee_code === x.code) || {}).paid_at;
+            return h('label', { className: 'pick' }, tick, h('span', {}, `${x.name}, AED ${money(x.net)}`, paid ? h('small', {}, `Marked paid on ${paid}`) : ''));
+          })),
+          first.skipped.length ? h('div', {}, h('p', { className: 'pr-note' }, `${first.skipped.length} left out. Fix their profile, or pay them another way:`),
+            h('ul', {}, first.skipped.map(x => h('li', {}, `${x.name} (${x.code}): ${x.why}`)))) : '');
+      };
       drawer(`WPS SIF files, ${monthName(month)}`, [
-        unassigned.length ? section(`${unassigned.length} not in any file: no employer set`, h('ul', {}, unassigned.map(x => h('li', {}, `${x.name} (${x.code})`)))) : '',
-        ...files.map(f => {
-          const missing = window.WoflSif.employerProblems(f.employer), ready = !missing.length && f.included.length;
-          return section(f.employer.name, h('p', {}, `MOL ID ${f.employer.employer_id}. `, h('b', {}, `${f.included.length} employee(s), AED ${money(f.total)}`)),
-            missing.length ? h('p', { className: 'pr-note' }, 'Still needed: ' + missing.join(', ')) : '',
-            f.skipped.length ? h('div', {}, h('p', { className: 'pr-note' }, `${f.skipped.length} left out. Fix their profile, or pay them another way:`),
-              h('ul', {}, f.skipped.map(x => h('li', {}, `${x.name} (${x.code}): ${x.why}`)))) : '',
-            ready ? button(`Download ${f.employer.name} file`, () => download(f.employer.id), 'main') : '');
-        }),
-        files.length ? '' : empty('No employee in this run has an employer set.')], button('Employers (MOL IDs)', () => { go(() => {}); employerList(); }));
+        all.unassigned.length ? section(`${all.unassigned.length} not in any file: no employer set`, h('ul', {}, all.unassigned.map(x => h('li', {}, `${x.name} (${x.code})`)))) : '',
+        all.files.length ? h('p', {}, 'Untick anyone who has already been paid for this month.') : '',
+        ...all.files.map(fileBox),
+        all.cash.length ? section(`Paid in cash: AED ${money(sumOf(all.cash, 'net'))}`, h('ul', {}, all.cash.map(x => h('li', {}, `${x.name}, AED ${money(x.net)}`)))) : '',
+        all.files.length ? '' : empty('No employee in this run has an employer set.')], button('Employers (MOL IDs)', () => { go(() => {}); employerList(); }));
     }
 
     const slipOf = r => slips.find(s => s.id === r.payslip_id);
@@ -361,9 +378,9 @@
     function directory() {
       const count = on => staff.filter(e => e.active === on).length, holder = h('div', {});
       const show = () => {
-        const rows = staff.filter(e => e.active === (filter === 'Active') && (!firmFilter || (firmFilter === 'none' ? !employerOf(e.employer) : e.employer === firmFilter)) && `${e.employee_name} ${e.employee_code}`.toLowerCase().includes(search.toLowerCase()));
+        const rows = staff.filter(e => e.active === (filter === 'Active') && (!firmFilter || (firmFilter === 'none' ? !employerOf(e.employer) && !window.WoflSif.isCash(e.employee_code) : e.employer === firmFilter)) && `${e.employee_name} ${e.employee_code}`.toLowerCase().includes(search.toLowerCase()));
         holder.replaceChildren(rows.length ? grid([['Employee', e => person(e.employee_name, e.designation || e.employee_code)], ['Employee ID', e => e.employee_code],
-          ...(employers.length ? [['Employer', e => employerOf(e.employer)?.name || h('span', { className: 'pr-badge due' }, 'Not set')]] : []),
+          ...(employers.length ? [['Employer', e => window.WoflSif.isCash(e.employee_code) ? 'Cash' : employerOf(e.employer)?.name || h('span', { className: 'pr-badge due' }, 'Not set')]] : []),
           ['Joining date', e => e.join_date ? nice(e.join_date) : h('span', { className: 'pr-badge due' }, 'Missing')], ['Monthly salary', e => money(salaryOf(e)), 1], ['Status', e => badge(e.active ? 'Active' : 'Inactive')]],
           rows, e => go(() => { who = e.employee_code; })) : empty('No employees match.'));
       };
@@ -373,7 +390,7 @@
       firms.ariaLabel = 'Employer';
       [['', 'All employers'], ...employers.map(c => [c.id, c.name]), ['none', 'No employer set']].forEach(([v, t]) => firms.add(new Option(t, v)));
       firms.value = firmFilter; firms.onchange = () => { firmFilter = firms.value; show(); };
-      const unset = employers.length ? staff.filter(e => e.active && !employerOf(e.employer)).length : 0;
+      const unset = employers.length ? staff.filter(e => e.active && !window.WoflSif.isCash(e.employee_code) && !employerOf(e.employer)).length : 0;
       const limit = new Date(Date.parse(today()) + 60 * 864e5).toISOString().slice(0, 10);
       const expiring = staff.filter(e => e.active).flatMap(e => DOCS.filter(([, k]) => e[k] && e[k] <= limit).map(([, k, label]) => ({ e, label, on: e[k] }))).sort((a, b) => a.on.localeCompare(b.on));
       return [expiring.length ? section('Documents expired or expiring within 60 days', grid([['Employee', x => person(x.e.employee_name, x.e.employee_code)], ['Document', x => x.label], ['Expiry', x => nice(x.on)],

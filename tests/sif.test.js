@@ -61,3 +61,12 @@ test('a card number is filled to 23 digits and a routing code for another bank i
   assert.match(run({ staff: [person({ iban: '1234567890123456' })] }).text, /,00000001234567890123456,/);
   assert.match(run({ staff: [person({ routing_code: '600310101' })] }).skipped[0].why, /different bank/);
 });
+
+test('cash staff are listed apart and never go into a bank file', () => {
+  const employers = [{ id: 'a', name: 'A', ...company }];
+  const slips = [slip(), slip({ employee_code: 'CASH-ZAN', employee_name: 'Zan', net: 2800 })];
+  const out = sif.split({ employers, month: '2026-11', slips, staff: [person({ employer: 'a' }), person({ employee_code: 'CASH-ZAN', employer: 'a' })] });
+  assert.deepEqual(out.files[0].included.map(x => x.code), ['E1']);
+  assert.deepEqual(out.cash, [{ code: 'CASH-ZAN', name: 'Zan', net: 2800 }]);
+  assert.equal(out.unassigned.length, 0);
+});
