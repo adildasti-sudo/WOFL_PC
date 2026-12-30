@@ -65,3 +65,4 @@
 .org li>ul.stack{flex-direction:column;align-items:center;gap:8px}
 .org-card{display:inline-block;width:150px;box-sizing:border-box;padding:8px;background:var(--card);border:1px solid var(--line);border-top:4px solid var(--brand);border-radius:10px;overflow-wrap:anywhere}
 .org-alone{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:20px;max-width:700px;margin-inline:auto}.org-alone>b{width:100%}
+.eos-short{color:#c92a3c}.pr-section td input{width:100%;max-width:200px}.pr-section td select{min-width:110px}.pr-month{align-items:center}.pr-month b{min-width:140px;text-align:center}

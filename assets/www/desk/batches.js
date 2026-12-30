@@ -25,12 +25,15 @@
   const sifSlips = (batch, slips, lines) => batch.filter(l => l.method === 'WPS').map(l => ({ ...slips.find(s => s.id === l.payslip_id), paid_at: l.paid_at,
     part: +l.amount, before: lines.filter(x => x.payslip_id === l.payslip_id && x.batch < l.batch).reduce((t, x) => t + cents(x.amount), 0) / 100 }));
 
-  function view({ h, ok, pc, field, money, today, button, confirmButton, section, grid, drawer, run, list, lines, slips, isCash, employerOf, staff, sifPanel, month, runType }) {
+  function view({ h, ok, pc, field, money, today, button, confirmButton, section, grid, drawer, run, list, lines, slips, isCash, employerOf, staff, sifPanel, month, runType, desk }) {
     const period = month + '-01', mine = lines.filter(l => l.period === period && l.run === runType);
     const slip = id => slips.find(s => s.id === id) || {}, sum = rows => rows.reduce((t, l) => t + cents(l.amount), 0) / 100;
     const open = list.map(s => ({ id: s.id, name: s.employee_name, code: s.employee_code, free: state(s, lines).free })).filter(r => r.free > 0);
 
-    const create = () => {
+    const create = async () => {
+      // the plan is a convenience: a batch can still be made by hand if it cannot be read
+      const got = desk && runType === 'Salary' ? await desk.sb.from('cd_setup').select('*').eq('key', 'salary_plan') : null;
+      const plan = got?.data?.[0] ? window.WoflPlan.forMonth(got.data[0].value, month).batch : {};
       const [al, available] = field('Cash available today (AED)', 'number'); available.step = '0.01';
       const total = h('p', { role: 'status' });
       const rows = open.map(r => {
@@ -45,8 +48,12 @@
         total.textContent = `In this batch: AED ${money(used / 100)}` + (available.value ? `. Left from available: AED ${money((cents(available.value) - used) / 100)}` : '');
       };
       const auto = () => { const f = fill(available.value, rows); for (const r of rows) r.amount.value = f[r.id] ?? ''; show(); };
+      const planned = [...new Set(rows.map(r => plan[r.code]).filter(Boolean))].sort().map(n => button(`Planned batch ${n}`, () => {
+        for (const r of rows) r.amount.value = plan[r.code] === n ? r.free : '';
+        show();
+      }));
       show();
-      drawer('New payment batch', [al, button('Fill from available', auto), h('p', { className: 'pr-note' }, 'Fills the smallest balances first. Change any amount or method; leave blank to leave someone out.'), total,
+      drawer('New payment batch', [al, button('Fill from available', auto), h('div', { className: 'pr-toolbar' }, planned), h('p', { className: 'pr-note' }, 'Fills the smallest balances first. Change any amount or method; leave blank to leave someone out.'), total,
         ...rows.map(r => h('fieldset', {}, h('legend', {}, `${r.name}, AED ${money(r.free)} to pay`), r.amount, r.method))],
         button('Create batch', () => run(async () => {
           const picked = rows.filter(r => cents(r.amount.value) > 0).map(r => ({ payslip_id: r.id, method: r.method.value, amount: +r.amount.value }));

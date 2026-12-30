@@ -14,6 +14,7 @@ const SHELL_FILES = [
   './desk/provision.js',
   './desk/loans.js',
   './desk/batches.js',
+  './desk/plan.js',
   './desk/payroll.js',
   './desk/payroll.css',
   './desk/orgchart.js',
