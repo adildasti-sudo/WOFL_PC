@@ -1,7 +1,7 @@
 // WOFL Petty Cash Tracking — service worker
 // Cache-first strategy: once installed, the app never needs the network again.
 // Bump CACHE_NAME whenever any shell file changes so clients pick up the update.
-const CACHE_NAME = 'wofl-petty-cash-v137';
+const CACHE_NAME = 'wofl-petty-cash-v139';
 
 const SHELL_FILES = [
   './admin-cashdesk.js',
@@ -56,9 +56,8 @@ const SHELL_FILES = [
   './admin.html',
   './admin.js',
   './manifest.json',
-  './lib/xlsx.full.min.js',
-  './lib/html2canvas.min.js',
   './lib/wofl-logo-data.js',
+  './lib-loader.js',
   './lib/supabase.min.js',
   './config.js?v=2',
   './lib/pdf.classic.min.js',

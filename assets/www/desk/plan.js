@@ -114,6 +114,7 @@
         s.value = plan.batch[r.code] || 0; return s;
       };
       const file = h('input', { type: 'file', accept: '.xlsx', hidden: true, ariaLabel: 'Import batches from the salary workbook', onchange: () => file.files[0] && run(async () => {
+        await window.woflLoadXlsx();
         const found = fromWorkbook(XLSX.read(await file.files[0].arrayBuffer()), label, staff);
         Object.assign(plan.batch, found.batch); await save();
         return `${Object.keys(found.batch).length} employees set from sheet “${found.sheet}”.`;

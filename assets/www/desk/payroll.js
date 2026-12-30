@@ -30,70 +30,76 @@
         out.push(...rows); if (rows.length < 1000) return out;
       }
     };
-    const load = async () => {
-      [staff, slips, leave, users] = await Promise.all([read('pay_employees', 'employee_name'), read('payslips', 'period'), read('pay_leave', 'year_no'),
-        pc.from('profiles').select('user_id,email').eq('approved', true).then(ok)]);
-      // empty until phase22.sql has been run; the rest of Payroll still works
-      const firms = await pc.from('pay_employers').select('*').order('name');
+    const load = async ({ backgroundSync = false } = {}) => {
+      const [people, firms, paymentSetup, paying] = await Promise.all([
+        Promise.all([read('pay_employees', 'employee_name'), read('payslips', 'period'), read('pay_leave', 'year_no'),
+          pc.from('profiles').select('user_id,email').eq('approved', true).then(ok)]),
+        pc.from('pay_employers').select('*').order('name'),
+        Promise.all(['pay_schedules', 'pay_receipts', 'pay_skips'].map(t => pc.from(t).select('*'))),
+        read('pay_lines', 'created_at').catch(() => null)
+      ]);
+      [staff, slips, leave, users] = people;
       employersReady = !firms.error; employers = firms.data || [];
-      // empty until phase21.sql has been run; the rest of Payroll still works
-      const [a, b, c] = await Promise.all(['pay_schedules', 'pay_receipts', 'pay_skips'].map(t => pc.from(t).select('*')));
-      ready = !a.error && !b.error && !c.error;
-      [schedules, receipts, skips] = [a, b, c].map(r => r.data || []);
-      // false until phase25.sql has been run; the run is then paid in one go, as before
-      const paying = await read('pay_lines', 'created_at').catch(() => null);
+      ready = paymentSetup.every(r => !r.error);
+      [schedules, receipts, skips] = paymentSetup.map(r => r.data || []);
       batched = !!paying; lines = paying || [];
-      await syncProvisions();
-      await syncLoans();
-      await syncCash();
       render();
+      if (backgroundSync) void syncAccounts().then(render);
+      else { await syncAccounts(); render(); }
     };
     // Cash Desk settings are read fresh before writing, so another screen's change is not overwritten
     const deskSetup = async () => Object.fromEntries(ok(await desk.sb.from('cd_setup').select('*')).map(r => [r.key, r.value]));
     const paidOut = pv => window.WoflProvision.paid(slips, pv.opening.day);
-    async function syncProvisions() {
+    // Reconcile accounts after Payroll has rendered. One setup read and one Cash Desk refresh
+    // replace three serial setup reads and as many as three full reloads.
+    async function syncAccounts() {
       if (!desk) return;
+      let changed = false;
       try {
-        provisions = (await deskSetup()).provisions || null;
-        if (!provisions?.opening) return;
-        const paid = paidOut(provisions);
-        const key = list => JSON.stringify(list.map(r => [r.id, r.day, r.leave, r.ticket]));
-        if (key(paid) === key(provisions.paid || [])) return;
-        provisions = { ...provisions, paid };
-        await desk.saveSetup('provisions', provisions); await desk.reload();
-      } catch (e) { note = `Accounts were not updated: ${e.message}`; }
-    }
-    async function syncLoans() {
-      if (!desk || !ready) return;
-      try {
-        const setup = await deskSetup(), list = window.WoflLoans.recovered(schedules, slips, receipts);
-        const key = l => JSON.stringify(l.map(r => [r.key, r.day, r.amount]));
-        if (key(list) === key(setup.loan_recoveries || [])) return;
-        await desk.saveSetup('loan_recoveries', list); await desk.reload();
-      } catch (e) { note = `Accounts were not updated: ${e.message}`; }
-    }
-    // Cash salaries go into the cash account when marked paid, from the day this was introduced
-    async function syncCash() {
-      // never without the payment lines: an empty list would read as "everything was undone"
-      if (!desk || !batched) return;
-      try {
-        const setup = await deskSetup(), saved = setup.salary_plan || {}, accounts = (setup.accounts || []).map(a => a.name);
-        const account = saved.cashAccount || accounts.find(a => /cash/i.test(a));
-        const type = (setup.types || []).map(t => t.name).find(n => /payroll|salar/i.test(n)) || 'Payroll / WPS';
-        const bankOf = () => desk.sb.from('cd_bank'), planOf = () => desk.sb.from('cd_plan');
-        const todo = window.WoflPlan.cashEntries({ lines, slips, account, type, since: '2026-12-30',
-          batchOf: (m, code) => window.WoflPlan.forMonth(saved, m).batch[code],
-          existing: ok(await bankOf().select('*').like('notes', '%Payroll line %')) });
-        if (todo.insert.length && !account) throw new Error('choose the cash account on the Batch plan screen.');
-        if (!todo.insert.length && !todo.remove.length && !todo.link.length) return;
-        for (const x of todo.link) ok(await bankOf().update({ ref: x.ref }).eq('id', x.id));
-        if (todo.remove.length) ok(await bankOf().delete().in('id', todo.remove));
-        if (todo.insert.length) {
-          const planned = ok(await planOf().select('*').like('ref', 'PAY-%'));
-          ok(await bankOf().insert(todo.insert.map(e => ({ ...e, plan_id: planned.find(p => p.ref === e.ref)?.id || null }))));
+        const setup = await deskSetup();
+        provisions = setup.provisions || null;
+        if (provisions?.opening) {
+          const paid = paidOut(provisions);
+          const key = list => JSON.stringify(list.map(r => [r.id, r.day, r.leave, r.ticket]));
+          if (key(paid) !== key(provisions.paid || [])) {
+            provisions = { ...provisions, paid };
+            await desk.saveSetup('provisions', provisions);
+            changed = true;
+          }
         }
-        await desk.reload();
-      } catch (e) { note = `Cash salaries were not entered: ${e.message}`; }
+        if (ready) {
+          const recovered = window.WoflLoans.recovered(schedules, slips, receipts);
+          const key = list => JSON.stringify(list.map(r => [r.key, r.day, r.amount]));
+          if (key(recovered) !== key(setup.loan_recoveries || [])) {
+            await desk.saveSetup('loan_recoveries', recovered);
+            changed = true;
+          }
+        }
+        // Never without payment lines: an empty list would read as "everything was undone".
+        if (batched) {
+          const saved = setup.salary_plan || {}, accounts = (setup.accounts || []).map(a => a.name);
+          const account = saved.cashAccount || accounts.find(a => /cash/i.test(a));
+          const type = (setup.types || []).map(t => t.name).find(n => /payroll|salar/i.test(n)) || 'Payroll / WPS';
+          const bankOf = () => desk.sb.from('cd_bank'), planOf = () => desk.sb.from('cd_plan');
+          const todo = window.WoflPlan.cashEntries({ lines, slips, account, type, since: '2026-12-30',
+            batchOf: (m, code) => window.WoflPlan.forMonth(saved, m).batch[code],
+            existing: ok(await bankOf().select('id,notes,ref,money_out,day').like('notes', '%Payroll line %')) });
+          if (todo.insert.length && !account) throw new Error('choose the cash account on the Batch plan screen.');
+          if (todo.link.length || todo.remove.length || todo.insert.length) {
+            for (const x of todo.link) ok(await bankOf().update({ ref: x.ref }).eq('id', x.id));
+            if (todo.remove.length) ok(await bankOf().delete().in('id', todo.remove));
+            if (todo.insert.length) {
+              const planned = ok(await planOf().select('*').like('ref', 'PAY-%'));
+              ok(await bankOf().insert(todo.insert.map(e => ({ ...e, plan_id: planned.find(p => p.ref === e.ref)?.id || null }))));
+            }
+            changed = true;
+          }
+        }
+      } catch (e) { note = `Accounts were not updated: ${e.message}`; }
+      if (changed) {
+        try { await desk.reload(); }
+        catch (e) { note = `Accounts were not updated: ${e.message}`; }
+      }
     }
     async function ensureLoanAccount() {
       if (!desk) return;
@@ -449,7 +455,8 @@
         if (ready) ok(await pc.rpc('pay_apply'));
         return `${rows.length} draft payslip(s) created.`;
       };
-      const exportList = () => {
+      const exportList = async () => {
+        await window.woflLoadXlsx();
         const rows = list.map(s => { const e = staff.find(x => x.employee_code === s.employee_code) || {};
           return [s.employee_code, s.employee_name, employerOf(s.employer || e.employer)?.name || '', employerOf(s.employer || e.employer)?.employer_id || '', e.bank || '', e.iban || '', +s.gross, +s.total_deductions, +s.net, s.paid_at || '']; });
         const book = XLSX.utils.book_new();
@@ -530,6 +537,7 @@
         t.loop.length ? h('p', { className: 'pr-note' }, `Reporting in a circle: ${t.loop.map(e => e.employee_name).join(', ')}`) : '');
       const download = async () => {
         try {
+          await window.woflLoadHtml2Canvas();
           const canvas = await window.html2canvas(chart, { scale: 2, backgroundColor: getComputedStyle(chart).backgroundColor });
           const data = Uint8Array.from(atob(canvas.toDataURL('image/jpeg', 0.92).split(',')[1]), c => c.charCodeAt(0));
           Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([data], { type: 'image/jpeg' })), download: 'WOFL-organisation-chart.jpg' }).click();
@@ -619,7 +627,7 @@
       const tabs = box.querySelector('.pr-tabs'), on = tabs?.querySelector('.sel');
       if (on && tabs.scrollWidth > tabs.clientWidth) tabs.scrollLeft = on.offsetLeft - tabs.offsetLeft - 16;
     }
-    load().catch(e => box.replaceChildren(h('p', { className: 'msg' }, `Payroll could not open: ${e.message}. Sign in on the Admin page, and check the payroll SQL has been run.`)));
+    load({ backgroundSync: true }).catch(e => box.replaceChildren(h('p', { className: 'msg' }, `Payroll could not open: ${e.message}. Sign in on the Admin page, and check the payroll SQL has been run.`)));
     return [box];
   };
 })();

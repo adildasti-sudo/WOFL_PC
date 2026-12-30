@@ -66,7 +66,8 @@
     const box = n => {
       const batch = mine.filter(l => l.batch === n), unpaid = batch.filter(l => !l.paid_at);
       const [dl, date] = field('Payment date', 'date'); date.value = today();
-      const excel = () => {
+      const excel = async () => {
+        await window.woflLoadXlsx();
         const book = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['ID', 'Name', 'Method', 'Bank', 'IBAN', 'Amount', 'Net salary', 'Paid on'],
           ...batch.map(l => { const s = slip(l.payslip_id), e = staff.find(x => x.employee_code === s.employee_code) || {};

@@ -2940,6 +2940,7 @@ function downloadBlob(bytes, filename, type) {
 }
 
 async function doExportExcel() {
+  await window.woflLoadXlsx();
   const range = getReportRange();
   const list = filterByRange(state.transactions, range)
     .slice()

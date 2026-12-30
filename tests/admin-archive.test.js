@@ -61,6 +61,8 @@ async function openArchive({ gone = [], fail = {}, store = new Map() } = {}) {
     Blob, Uint8Array, Uint32Array, DataView, TextEncoder, setTimeout: (fn, ms) => setTimeout(fn, ms).unref(), clearTimeout,
     URL: { createObjectURL: () => 'blob:x', revokeObjectURL() {} }, console, navigator: { onLine: true }, location: { hash: '' }
   };
+  // The browser loads XLSX lazily; provide the same loader contract in this VM.
+  context.window.woflLoadXlsx = async () => context.XLSX;
   vm.runInNewContext(source, context);
   await tick();
   return { calls, $, store,

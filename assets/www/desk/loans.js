@@ -121,7 +121,8 @@
       amount.step = '0.01'; day.value = today();
       const [ml, resume] = field('Resume from month (blank: until you resume)', 'month'); resume.value = s.resume_month?.slice(0, 7) || '';
       const coming = projection(s, c.slips, c.receipts, c.skips, month, 36);
-      const exportStatement = () => {
+      const exportStatement = async () => {
+        await window.woflLoadXlsx();
         const book = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Employee', nameOf(s.employee_code)], ['For', s.title], ['Total', s.total === null ? '' : +s.total], [],
           ['Date', 'Month', 'Entry', 'Amount', 'Balance'], ...x.rows.map(r => [r.day, r.month, r.what, r.amount, r.balance ?? ''])]), 'Statement');
