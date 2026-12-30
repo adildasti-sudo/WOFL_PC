@@ -176,7 +176,8 @@
     // one company registration (MOL ID) with MOHRE: its details and who is employed under it
     function editEmployer(c = {}) {
       const made = inputs([['name', 'Name (as you call this company)', 'text', c.name], ['employer_id', 'MOL ID (MOHRE establishment number)', 'text', c.employer_id],
-        ['routing_code', 'Bank routing code of this company (9 digits)', 'text', c.routing_code]]);
+        ['routing_code', 'Bank routing code of this company (9 digits)', 'text', c.routing_code],
+        ['iban', 'Company IBAN that salaries are paid from', 'text', c.iban]]);
       const mine = staff.filter(e => e.active || (c.id && e.employer === c.id)).map(e => {
         const tick = h('input', { type: 'checkbox', checked: !!c.id && e.employer === c.id });
         const other = e.employer !== c.id && employerOf(e.employer);
@@ -194,7 +195,9 @@
           if (!v.name) throw new Error('Type a name for this employer.');
           if (!/^\d{1,13}$/.test(number) || !+number) throw new Error('The MOL ID is a number of up to 13 digits.');
           if (routing && !/^\d{9}$/.test(routing)) throw new Error('The bank routing code is 9 digits.');
-          const row = { name: v.name, employer_id: number.padStart(13, '0'), routing_code: routing || null };
+          const iban = v.iban.replace(/[\s-]/g, '').toUpperCase();
+          if (iban && !window.WoflSif.ibanOk(iban)) throw new Error('The company IBAN is wrong. It is AE followed by 21 digits.');
+          const row = { name: v.name, employer_id: number.padStart(13, '0'), routing_code: routing || null, iban: iban || null };
           if (employers.some(x => x.id !== c.id && x.employer_id === row.employer_id)) throw new Error('That MOL ID is already set up.');
           const id = c.id ? (ok(await pc.from('pay_employers').update(row).eq('id', c.id)), c.id) : ok(await pc.from('pay_employers').insert(row).select('id').single()).id;
           const add = mine.filter(x => x.tick.checked && x.e.employer !== id).map(x => x.e.id);

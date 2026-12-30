@@ -9,9 +9,14 @@
   const ibanOk = v => /^AE\d{21}$/.test(v) && [...v.slice(4) + v.slice(0, 4)]
     .reduce((r, ch) => { const n = parseInt(ch, 36); return (r * (n > 9 ? 100 : 10) + n) % 97; }, 0) === 1;
 
+  // the bank inside a UAE IBAN and the routing code must be the same bank
+  const BANKS = { '003': '600310101', '026': '202620103', '033': '203320101', '034': '703420114', '035': '803510106', '053': '105310101' };
+  const wrongBank = (account, agent) => account.startsWith('AE') && /^\d{9}$/.test(agent) && BANKS[account.slice(4, 7)] && BANKS[account.slice(4, 7)] !== agent;
+
   const employerProblems = c => [
     /^\d{1,13}$/.test(clean(c.employer_id)) && +clean(c.employer_id) ? '' : 'Employer ID (MOHRE establishment number, up to 13 digits)',
-    /^\d{9}$/.test(clean(c.routing_code)) ? '' : 'Employer bank routing code (9 digits)'].filter(Boolean);
+    /^\d{9}$/.test(clean(c.routing_code)) ? '' : 'Employer bank routing code (9 digits)',
+    ibanOk(clean(c.iban)) ? '' : 'Employer bank IBAN (the account the salaries are debited from)'].filter(Boolean);
 
   // the creation date and time must be the same in the file name and the SCR line; UAE time
   const stamp = now => {
@@ -19,7 +24,7 @@
     return { date: t.slice(0, 10), time: t.slice(11, 19).replace(/:/g, '') };
   };
 
-  /* month: 'YYYY-MM'. company: { employer_id, routing_code }. slips: payslips of that month. staff: pay_employees rows. */
+  /* month: 'YYYY-MM'. company: { employer_id, routing_code, iban }. slips: payslips of that month. staff: pay_employees rows. */
   function build({ company, month, slips, staff, now = new Date() }) {
     const days = new Date(Date.UTC(+month.slice(0, 4), +month.slice(5), 0)).getUTCDate();
     const lines = [], included = [], skipped = [];
@@ -31,6 +36,7 @@
         /^\d{14}$/.test(id) ? '' : 'MOHRE person ID must be 14 digits',
         /^\d{9}$/.test(agent) ? '' : 'bank routing code must be 9 digits',
         !account ? 'IBAN or card number is missing' : account.startsWith('AE') ? (ibanOk(account) ? '' : 'IBAN is wrong') : /^\d{6,23}$/.test(account) ? '' : 'account or card number is wrong',
+        wrongBank(account, agent) ? 'routing code is for a different bank than the IBAN' : '',
         net > 0 ? '' : 'net pay is zero'].filter(Boolean);
       if (why.length) { skipped.push({ code: s.employee_code, name: s.employee_name, why: why.join(', ') }); continue; }
 
@@ -39,7 +45,7 @@
       const leave = Math.min(days - joined + 1, Math.ceil(Math.max(0, (+s.lop_days || 0) - (joined - 1))));
       const extra = s.earnings.filter(l => !FIXED.includes(l.label)).reduce((t, l) => t + cents(l.amount), 0);
       const variable = Math.max(0, Math.min(extra, net)), fixed = net - variable;
-      lines.push(['EDR', id, agent, account, `${month}-${String(joined).padStart(2, '0')}`, `${month}-${days}`, days - joined + 1, aed(fixed), aed(variable), leave]);
+      lines.push(['EDR', id, agent, account.padStart(23, '0'), `${month}-${String(joined).padStart(2, '0')}`, `${month}-${days}`, days - joined + 1, aed(fixed), aed(variable), leave]);
       // housing, conveyance, medical, passage, overtime, other allowances, leave encashment
       const sum = label => s.earnings.filter(l => l.label === label).reduce((t, l) => t + cents(l.amount), 0);
       const passage = Math.min(sum('Air ticket'), variable), encashed = Math.min(sum('Leave salary'), variable - passage);
@@ -48,7 +54,7 @@
       included.push({ code: s.employee_code, name: s.employee_name, net: net / 100 });
     }
     const employer = clean(company.employer_id).padStart(13, '0'), { date, time } = stamp(now);
-    lines.push(['SCR', employer, clean(company.routing_code), date, time.slice(0, 4), month.slice(5) + month.slice(0, 4), included.length, aed(total), 'AED', '']);
+    lines.push(['SCR', employer, clean(company.routing_code), date, time.slice(0, 4), month.slice(5) + month.slice(0, 4), included.length, aed(total), 'AED', clean(company.iban)]);
     return { name: `${employer}${date.slice(2).replace(/-/g, '')}${time}.SIF`, text: lines.map(l => l.join(',')).join('\r\n'), total: total / 100, included, skipped };
   }
 
