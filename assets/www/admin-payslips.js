@@ -50,8 +50,9 @@
   // The most recent payslip of each employee: the source for suggestions and copying.
   const latest = (list) => [...new Map(list.filter((s) => s.run !== 'Separate').sort((a, b) => a.period.localeCompare(b.period)).map((s) => [s.employee_code, s])).values()];
 
-  function line(kind, label = '', amount = '') {
+  function line(kind, label = '', amount = '', schedule = '') {
     const row = el('div', null, q(`[data-lines="${kind}"]`), 'ps-line');
+    if (schedule) row.dataset.schedule = schedule;
     const name = Object.assign(el('input', null, row), { value: label, placeholder: 'Description' });
     name.setAttribute('list', kind === 'earnings' ? 'psEarn' : 'psCut'); name.setAttribute('aria-label', 'Description');
     const sum = Object.assign(el('input', null, row), { type: 'number', inputMode: 'decimal', min: '0', step: '0.01', value: amount, placeholder: '0.00' });
@@ -60,7 +61,8 @@
     x.setAttribute('aria-label', 'Remove line'); x.onclick = () => { row.remove(); preview(); };
     return name;
   }
-  const read = (kind) => [...q(`[data-lines="${kind}"]`).children].map((r) => ({ label: r.children[0].value.trim(), amount: +r.children[1].value || 0 })).filter((l) => l.amount);
+  // a loan or deduction line keeps its link, so the balance stays right after editing here
+  const read = (kind) => [...q(`[data-lines="${kind}"]`).children].map((r) => ({ label: r.children[0].value.trim(), amount: +r.children[1].value || 0, ...(r.dataset.schedule ? { schedule_id: r.dataset.schedule } : {}) })).filter((l) => l.amount);
   const values = () => ({
     employee_name: F('employee_name').value.trim(), employee_code: F('employee_code').value.trim().toUpperCase(), designation: F('designation').value.trim(),
     period: current.period || period(), pay_date: F('pay_date').value, lop_days: +F('lop_days').value || 0,
@@ -76,7 +78,7 @@
     ['employee_name', 'employee_code', 'designation', 'pay_date', 'note'].forEach((n) => { F(n).value = s[n] || ''; });
     F('lop_days').value = +s.lop_days || '';
     F('recipient').value = s.recipient || '';
-    ['earnings', 'deductions'].forEach((k) => { q(`[data-lines="${k}"]`).textContent = ''; (s[k] || []).forEach((l) => line(k, l.label, l.amount)); });
+    ['earnings', 'deductions'].forEach((k) => { q(`[data-lines="${k}"]`).textContent = ''; (s[k] || []).forEach((l) => line(k, l.label, l.amount, l.schedule_id)); });
     if (!(s.earnings || []).length) line('earnings', 'Basic salary');
   }
   function open(s) {
@@ -126,7 +128,7 @@
     if (!last || current.id) return;
     const done = inMonth().find((s) => s.employee_code === last.employee_code && s.run !== 'Separate');
     if (done) return open(done);
-    fill({ ...last, pay_date: F('pay_date').value, lop_days: 0, note: '' }); preview();
+    fill({ ...last, deductions: last.deductions.filter((l) => !l.schedule_id), pay_date: F('pay_date').value, lop_days: 0, note: '' }); preview();
   });
   form.addEventListener('input', preview);
   q('[data-month]').addEventListener('change', () => { close(); draw(); say(''); });
@@ -145,6 +147,7 @@
     e.submitter.disabled = false;
     if (error) return fail(error.code === '23505' ? 'This employee ID already has a payslip for this month.' : error.message);
     const wasNew = !current.id;
+    if (wasNew && !send) await sb.rpc('pay_apply');
     close(); await load(); say(`${send ? 'Sent' : 'Saved'}: ${s.employee_name}`);
     if (wasNew) open(); // ready for the next person
   });
@@ -171,7 +174,7 @@
       const have = new Set(inMonth().filter((s) => s.run !== 'Separate').map((s) => s.employee_code));
       const rows = latest(all.filter((s) => s.period < period())).filter((s) => !have.has(s.employee_code)).map((s) => ({
         employee_name: s.employee_name, employee_code: s.employee_code, designation: s.designation, recipient: s.recipient,
-        earnings: s.earnings, deductions: s.deductions, lop_days: 0, period: period(), pay_date: `${period().slice(0, 8)}27` }));
+        earnings: s.earnings.filter((l) => !['Leave salary', 'Air ticket'].includes(l.label)), deductions: s.deductions.filter((l) => !l.schedule_id), lop_days: 0, period: period(), pay_date: `${period().slice(0, 8)}27` }));
       if (!rows.length) return say('There is nobody left to copy from earlier months.');
       if (!await window.confirmAdminAction(`Create ${rows.length} drafts from each person's last payslip? Check one-off amounts such as bonus or advance before sending.`)) return;
       result = await sb.from('payslips').insert(rows);
@@ -182,6 +185,8 @@
       close();
       result = await sb.from('payslips').update({ published_at: new Date().toISOString() }).in('id', ids);
     }
+    // loans and deductions are added to new drafts by the database
+    if (act === 'copy' && !result.error) await sb.rpc('pay_apply');
     await load();
     say(result.error ? result.error.message : 'Done.');
   });

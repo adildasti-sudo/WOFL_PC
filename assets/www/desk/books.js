@@ -399,6 +399,11 @@ function books({ setup, sales, bank, bills, cheques, statements }, to, log) {
       cost('Payroll & Staff', '', -item.amount, item); owe(item, -item.amount);
     }
   }
+  // salary is paid net of loan repayments: put the cost back and clear it from what employees owe
+  for (const r of setup.loan_recoveries || []) if (r.day <= to) {
+    const item = { day: r.day, notes: `Loan recovered, ${r.name}`, amount: n(r.amount) };
+    cost('Payroll & Staff', '', n(r.amount), item); cost('Employee loans', '', -n(r.amount), item);
+  }
   const openingCash = setup.accounts.reduce((a, x) => a + n(x.opening), 0);
   t.costTotal = Object.values(t.costs).reduce((a, v) => a + v, 0);
   t.incomeTotal = Object.values(t.income).reduce((a, v) => a + v, 0);

@@ -6,14 +6,15 @@
   const PAY = [['basic', 'Basic salary'], ['housing', 'Housing allowance'], ['transport', 'Transport allowance'], ['other', 'Other allowance']];
   // [number column, expiry column, name]
   const DOCS = [['labour_card_no', 'labour_card_expiry', 'Labour card'], ['passport_no', 'passport_expiry', 'Passport'], ['eid_no', 'eid_expiry', 'Emirates ID'], [null, 'visa_expiry', 'Visa']];
-  const EXTRA = 'Bonus / adjustment', CUT = 'Other deduction', ADVANCE = 'Advance recovery';
+  const EXTRA = 'Bonus / adjustment', CUT = 'Other deduction';
   const HELD = ['Leave salary', 'Air ticket'];
   const cents = n => Math.round((+n || 0) * 100);
   const amount = (list, label) => (list.find(l => l.label === label) || {}).amount || '';
 
   window.WoflPayroll = ({ h, ok, field, money, today, pc, desk }) => {
     month = month || today().slice(0, 7);
-    let staff = [], slips = [], users = [], leave = [], company = {}, provisions = null, note = '';
+    let staff = [], slips = [], users = [], leave = [], company = {}, provisions = null, note = '',
+      schedules = [], receipts = [], skips = [], ready = false;
     const box = h('div', { className: 'payroll' }, h('p', {}, 'Loading…'));
     const msg = h('p', { className: 'pr-note', role: 'status' });
     const read = async (name, order) => {
@@ -28,7 +29,12 @@
         pc.from('profiles').select('user_id,email').eq('approved', true).then(ok)]);
       // empty until phase19.sql has been run; the rest of Payroll still works
       company = (await pc.from('pay_company').select('*').maybeSingle()).data || {};
+      // empty until phase21.sql has been run; the rest of Payroll still works
+      const [a, b, c] = await Promise.all(['pay_schedules', 'pay_receipts', 'pay_skips'].map(t => pc.from(t).select('*')));
+      ready = !a.error && !b.error && !c.error;
+      [schedules, receipts, skips] = [a, b, c].map(r => r.data || []);
       await syncProvisions();
+      await syncLoans();
       render();
     };
     // Cash Desk settings are read fresh before writing, so another screen's change is not overwritten
@@ -46,6 +52,23 @@
         await desk.saveSetup('provisions', provisions); await desk.reload();
       } catch (e) { note = `Accounts were not updated: ${e.message}`; }
     }
+    async function syncLoans() {
+      if (!desk || !ready) return;
+      try {
+        const setup = await deskSetup(), list = window.WoflLoans.recovered(schedules, slips, receipts);
+        const key = l => JSON.stringify(l.map(r => [r.key, r.day, r.amount]));
+        if (key(list) === key(setup.loan_recoveries || [])) return;
+        await desk.saveSetup('loan_recoveries', list); await desk.reload();
+      } catch (e) { note = `Accounts were not updated: ${e.message}`; }
+    }
+    async function ensureLoanAccount() {
+      if (!desk) return;
+      const setup = await deskSetup();
+      if ((setup.categories || []).includes('Employee loans')) return;
+      await desk.saveSetup('account_info', { ...setup.account_info, 'Employee loans': { ...setup.account_info?.['Employee loans'], type: 'Other Current Asset' } });
+      await desk.saveSetup('categories', [...(setup.categories || []), 'Employee loans']);
+      await desk.reload();
+    }
     const run = async job => {
       msg.textContent = 'Working…';
       try { note = await job() || 'Saved.'; await load(); }
@@ -58,8 +81,8 @@
     }, kind);
     const sumOf = (rows, key) => rows.reduce((t, r) => t + cents(r[key]), 0) / 100;
     const salaryOf = e => PAY.reduce((t, [k]) => t + cents(e[k]), 0) / 100;
-    const due = e => Math.max(0, cents(e.advance_total) - slips.filter(s => s.employee_code === e.employee_code)
-      .flatMap(s => s.deductions).filter(l => l.label === ADVANCE).reduce((t, l) => t + cents(l.amount), 0)) / 100;
+    const due = e => sumOf(schedules.filter(s => s.employee_code === e.employee_code && window.WoflLoans.isLoan(s))
+      .map(s => ({ n: Math.max(0, window.WoflLoans.state(s, slips, receipts, today().slice(0, 7)).balance) })), 'n');
     const monthName = m => new Date(m + '-01T00:00').toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
 
     // building blocks
@@ -97,14 +120,28 @@
         ...s.earnings.map(l => [l.label, money(l.amount)]), ...s.deductions.map(l => [l.label, '- ' + money(l.amount)]), ['Net pay', 'AED ' + money(s.net)]]),
         confirmButton('Undo payment', async () => { ok(await pc.from('payslips').update({ paid_at: null }).eq('id', s.id)); }));
       const made = inputs([['lop', 'Unpaid days (LOP)', 'number', +s.lop_days || ''], ['extra', EXTRA, 'number', amount(s.earnings, EXTRA)],
-        ['cut', CUT, 'number', amount(s.deductions, CUT)], ['adv', ADVANCE, 'number', amount(s.deductions, ADVANCE)]]);
+        ['cut', CUT, 'number', amount(s.deductions, CUT)]]);
       made[0][2].step = '0.5';
       const put = (lines, label, v) => [...lines.filter(l => l.label !== label), ...(+v ? [{ label, amount: +v }] : [])];
-      drawer(`${s.employee_name}, ${monthName(month)}`, group('Adjustments', made.map(x => x[1])), [
+      // scheduled lines: every schedule due this month, including one skipped here
+      const mine = !ready || s.run === 'Separate' ? [] : schedules.filter(x => x.employee_code === s.employee_code && (s.deductions.some(l => l.schedule_id === x.id) || skips.some(k => k.schedule_id === x.id && k.period === s.period)));
+      const taken = x => (s.deductions.find(l => l.schedule_id === x.id) || {}).amount || 0;
+      const planned = inputs(mine.map(x => [x.id, `${x.title} this month`, 'number', taken(x)]));
+      drawer(`${s.employee_name}, ${monthName(month)}`, [group('Adjustments', made.map(x => x[1])),
+        mine.length ? group('Loans and deductions (0 skips this month)', planned.map(x => x[1])) : '',
+        section('This payslip', facts([...s.earnings.map(l => [l.label, money(l.amount)]), ...s.deductions.map(l => [l.label, '- ' + money(l.amount)]),
+          ...(+s.lop_amount ? [['Unpaid days', '- ' + money(s.lop_amount)]] : []), ['Net pay', 'AED ' + money(s.net)]]))], [
         button('Save changes', () => run(async () => {
           const v = Object.fromEntries(made.map(([k, , i]) => [k, i.value]));
           ok(await pc.from('payslips').update({ lop_days: +v.lop || 0, earnings: put(s.earnings, EXTRA, v.extra),
-            deductions: put(put(s.deductions, CUT, v.cut), ADVANCE, v.adv) }).eq('id', s.id));
+            // scheduled lines come off first and are worked out again below, so a month with little or no pay still saves
+            deductions: put(s.deductions.filter(l => !ready || !l.schedule_id), CUT, v.cut) }).eq('id', s.id));
+          // only a changed figure is kept as this month's own amount
+          for (const [id, , i] of planned) {
+            if (+i.value === +taken({ id })) continue;
+            ok(await pc.from('pay_skips').upsert({ schedule_id: id, period: s.period, amount: Math.max(0, +i.value || 0) }, { onConflict: 'schedule_id,period' }));
+          }
+          if (ready && s.run !== 'Separate') ok(await pc.rpc('pay_apply', { p_slip: s.id }));
         }), 'main'),
         s.earnings.some(l => HELD.includes(l.label)) && s.run !== 'Separate' ? confirmButton('Remove leave and ticket', async () => {
           ok(await pc.from('payslips').update({ earnings: s.earnings.filter(l => !HELD.includes(l.label)) }).eq('id', s.id)); }) : '',
@@ -114,7 +151,7 @@
     function editPerson(e) {
       const of = list => inputs(list.map(([k, l, t = 'text']) => [k, l, t, e[k]]));
       const job = of([['employee_code', 'Employee ID'], ['employee_name', 'Full name'], ['designation', 'Designation'], ['join_date', 'Joining date', 'date']]);
-      const pay = of([...PAY.map(([k, l]) => [k, l, 'number']), ['advance_total', 'Advances given (total to date)', 'number'], ['advance_monthly', 'Recover per month', 'number']]);
+      const pay = of(PAY.map(([k, l]) => [k, l, 'number']));
       const contact = of([['bank', 'Bank'], ['iban', 'IBAN or salary card number'], ['routing_code', 'Bank routing code (9 digits)'], ['mol_id', 'MOHRE person ID (14 digits)'], ['phone', 'Phone', 'tel'], ['email', 'Email', 'email']]);
       const [ul, user] = field('App user (receives payslip)', '', []), [sl, state] = field('Status', '', ['Active', 'Inactive']);
       user.add(new Option('—', '')); users.forEach(u => user.add(new Option(u.email, u.user_id)));
@@ -231,15 +268,15 @@
       const createRun = async () => {
         const have = new Set(list.map(s => s.employee_code));
         const rows = staff.filter(e => e.active && !have.has(e.employee_code) && (!e.join_date || e.join_date <= `${month}-${days}`)).map(e => {
-          const recover = Math.min(+e.advance_monthly, due(e));
           return { employee_code: e.employee_code, employee_name: e.employee_name, designation: e.designation, period,
             pay_date: `${month}-${Math.min(27, days)}`, recipient: e.recipient,
             lop_days: e.join_date && e.join_date.startsWith(month) ? +e.join_date.slice(8) - 1 : 0,
             earnings: PAY.filter(([k]) => +e[k]).map(([k, label]) => ({ label, amount: +e[k] })),
-            deductions: recover ? [{ label: ADVANCE, amount: recover }] : [] };
+            deductions: [] };
         });
         if (!rows.length) return 'Every active employee already has a payslip for this month.';
         ok(await pc.from('payslips').insert(rows));
+        if (ready) ok(await pc.rpc('pay_apply'));
         return `${rows.length} draft payslip(s) created.`;
       };
       const exportList = () => {
@@ -258,10 +295,13 @@
       const held = label => sumOf(list.flatMap(s => s.earnings).filter(l => l.label === label), 'amount');
       const booking = held('Leave salary') || held('Air ticket') ? h('p', {}, `In this run: salaries AED ${money(salaries)}, leave salary AED ${money(held('Leave salary'))}, air tickets AED ${money(held('Air ticket'))}. `,
         provisions?.opening ? 'Enter the bank payment under Payroll & Staff as usual. Once paid, the app moves leave and tickets to their provisions.' : 'Post a provision first if leave and tickets are to come out of it.') : '';
+      // Art. 25: all deductions together are at most half the wage
+      const heavy = list.filter(s => cents(s.total_deductions) - cents(s.lop_amount) > (cents(s.gross) - cents(s.lop_amount)) / 2);
+      const warning = heavy.length ? h('p', { className: 'eos-warn', role: 'alert' }, `Deductions are more than half the wage for ${heavy.map(s => s.employee_name).join(', ')}. UAE law caps them at 50%.`) : '';
       return [
         h('div', { className: 'pr-toolbar' }, h('div', { className: 'pr-seg' }, ['Salary', 'Separate'].map(t => button(`${t} run`, () => go(() => { runType = t; }), t === runType ? 'sel' : ''))), h('div', { className: 'pr-month' }, button('‹', () => shift(-1)), pick, button('›', () => shift(1))), badge(state),
           h('span', { className: 'pr-space' }), list.length ? button('WPS SIF file', () => sifPanel(list)) : '', list.length ? button('Bank list (Excel)', exportList) : '', runType === 'Salary' ? button(list.length ? 'Add missing employees' : 'Create pay run', () => run(createRun), list.length ? '' : 'main') : button('Choose leave or ticket', () => go(() => { view = 'Leave and tickets'; }))),
-        booking,
+        booking, warning,
         h('div', { className: 'pr-stats' }, stat('Net payroll', 'AED ' + money(sumOf(list, 'net')), `${list.length} employees`), stat('Gross pay', money(sumOf(list, 'gross')), 'Before deductions'),
           stat('Deductions', money(sumOf(list, 'total_deductions')), 'Including unpaid days'), stat('Still to pay', money(sumOf(unpaid, 'net')), `${unpaid.length} payslips`)),
         unpaid.length ? h('div', { className: 'pr-action' }, h('div', {}, h('b', {}, `${monthName(month)} is waiting for payment`), h('small', {}, 'Review each row, then record the payment.')),
@@ -312,12 +352,17 @@
         h('div', { className: 'pr-hero' }, person(emp.employee_name, [emp.designation, emp.employee_code].filter(Boolean).join(', ')), badge(emp.active ? 'Active' : 'Inactive'),
           h('span', { className: 'pr-space' }), button('End of service', () => go(() => { view = 'End of service'; eosWho = emp.employee_code; who = ''; })), button('Edit profile', () => editPerson(emp), 'main')),
         h('div', { className: 'pr-stats' }, stat('Monthly salary', 'AED ' + money(salaryOf(emp)), 'Current'), stat('Joined', d ? nice(d) : 'Missing', d ? `${served} completed years` : 'Add it in Edit profile'),
-          stat('Advance due', money(due(emp)), 'Still to recover'), stat('Paid to date', money(sumOf(mine.filter(s => s.paid_at), 'net')), `${mine.length} payslips`)),
+          stat('Loans outstanding', money(due(emp)), 'Still to recover'), stat('Paid to date', money(sumOf(mine.filter(s => s.paid_at), 'net')), `${mine.length} payslips`)),
         h('div', { className: 'pr-two' }, section('Pay', facts([...PAY.map(([k, label]) => [label, +emp[k] ? money(emp[k]) : '']), ['Bank', emp.bank], ['IBAN or card', emp.iban], ['Routing code', emp.routing_code], ['MOHRE person ID', emp.mol_id]])),
           section('Contact', facts([['Phone', emp.phone], ['Email', emp.email], ['App user', (users.find(u => u.user_id === emp.recipient) || {}).email]]))),
         section(book ? `Leave salary and tickets: balance ${book.balance.toFixed(2)} days` : 'Leave salary and tickets', h('div', { className: 'pr-toolbar' }, button('+ Add record', () => editLeave({ employee_code: emp.employee_code, year_no: served + 1, due_date: d ? yearsOn(d, served + 1) : null }))),
           records.length ? leaveTable(records) : empty('No records yet.')),
         section('Documents', facts(DOCS.map(([no, expiry, label]) => [label, [no && emp[no], emp[expiry] && `expires ${nice(emp[expiry])}`].filter(Boolean).join(', ')]))),
+        section('Loans and deductions', (() => {
+          const rows = schedules.filter(x => x.employee_code === emp.employee_code).map(x => ({ x, ...window.WoflLoans.state(x, slips, receipts, today().slice(0, 7)) }));
+          return rows.length ? grid([['For', r => r.x.title], ['Type', r => r.x.kind], ['Monthly', r => money(r.x.instalment), 1], ['Still owed', r => r.balance === null ? '—' : money(r.balance), 1], ['Status', r => badge(r.label)]],
+            rows, r => go(() => { view = window.WoflLoans.isLoan(r.x) ? 'Loans' : 'Deductions'; who = ''; })) : empty('None.');
+        })()),
         section('Payslips', mine.length ? grid([['Month', s => monthName(s.period.slice(0, 7)) + (s.run === 'Separate' ? ' (separate)' : '')], ['Gross', s => money(s.gross), 1], ['Deductions', s => money(s.total_deductions), 1], ['Net pay', s => h('b', {}, money(s.net)), 1],
           ['Status', s => badge(s.paid_at ? 'Paid' : 'Draft')]], mine) : empty('No payslips yet.'))];
     }
@@ -369,8 +414,12 @@
       const emp = view === 'Employees' && staff.find(e => e.employee_code === who);
       msg.textContent = note;
       box.replaceChildren(h('header', { className: 'pr-head' }, h('h2', {}, 'Payroll'),
-        h('div', { className: 'pr-tabs' }, ['Pay run', 'Employees', 'Leave and tickets', 'Provisions', 'End of service'].map(v => button(v, () => go(() => { view = v; who = ''; }), v === view ? 'sel' : '')))),
-        msg, ...(emp ? profile(emp) : view === 'Employees' ? directory() : view === 'Pay run' ? payRun() : view === 'End of service' ? [eos()] : view === 'Provisions' ? provisionView() : leaveList()));
+        h('div', { className: 'pr-tabs' }, ['Pay run', 'Employees', 'Leave and tickets', 'Loans', 'Deductions', 'Provisions', 'End of service'].map(v => button(v, () => go(() => { view = v; who = ''; }), v === view ? 'sel' : '')))),
+        msg, ...(emp ? profile(emp) : view === 'Employees' ? directory() : view === 'Pay run' ? payRun() : view === 'End of service' ? [eos()] : view === 'Provisions' ? provisionView()
+        : view === 'Loans' || view === 'Deductions' ? window.WoflLoans.view({ h, ok, field, money, today, pc, nice, monthName, staff, slips, schedules, receipts, skips, ready, run, go, grid, stat, section, drawer, group, button, confirmButton, facts, badge, person, empty, ensureLoanAccount }, view) : leaveList()));
+      // on a narrow screen the chosen tab is kept in view
+      const tabs = box.querySelector('.pr-tabs'), on = tabs?.querySelector('.sel');
+      if (on && tabs.scrollWidth > tabs.clientWidth) tabs.scrollLeft = on.offsetLeft - tabs.offsetLeft - 16;
     }
     load().catch(e => box.replaceChildren(h('p', { className: 'msg' }, `Payroll could not open: ${e.message}. Sign in on the Admin page, and check the payroll SQL has been run.`)));
     return [box];

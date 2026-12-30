@@ -5,7 +5,11 @@
 .pr-tabs{display:flex}.pr-tabs button{border:0;border-bottom:3px solid transparent;border-radius:0;background:none}.pr-tabs button.sel{border-bottom-color:var(--brand);font-weight:700}
 .pr-toolbar,.pr-hero,.pr-action{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}.pr-space{flex:1}
 .pr-month,.pr-seg{display:flex;gap:4px}.pr-seg{background:var(--shade);padding:4px;border-radius:12px}.pr-seg button{border:0;background:none;min-height:34px}.pr-seg button.sel{background:var(--card);font-weight:700}
-.pr-note{color:var(--brand);margin:0 0 10px}.pr-note:empty{display:none}
+.pr-toolbar input[type=search]{flex:0 1 280px;width:auto;min-width:0}.pr-note{color:var(--brand);margin:0 0 10px}.pr-tabs button{flex:none}.pr-plan{font-size:13px;color:var(--soft)}.pr-plan:empty{display:none}
+.payroll progress{width:100%;height:6px;accent-color:var(--brand)}.pr-progress{display:grid;gap:4px;min-width:90px}.pr-drawer .pr-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.pr-drawer .pr-stat{padding:10px 12px}
+.payroll fieldset label[hidden]{display:none}.payroll fieldset{min-width:0}.payroll fieldset input,.payroll fieldset select{width:100%;min-width:0}.payroll label.pick[hidden]{display:none}.payroll .pick input{width:20px}
+.pr-badge.completed{background:#e2f3e7;color:#1d6b38}.pr-badge.paused,.pr-badge.upcoming{background:#fdf0cf;color:#805800}
+.pr-drawer{min-width:0}.pr-body{overflow-x:hidden}.pr-note:empty{display:none}
 .pr-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));background:var(--card);border:1px solid var(--line);border-radius:14px;margin-bottom:14px}
 .pr-stat{padding:14px 18px}.pr-stat span{font-size:13px;color:var(--soft)}.pr-stat b{display:block;font-size:22px;margin:4px 0;font-variant-numeric:tabular-nums}
 .pr-action{background:var(--shade);border-radius:14px;padding:12px 16px}.pr-action>div{flex:1 1 220px}
