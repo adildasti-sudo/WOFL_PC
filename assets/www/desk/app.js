@@ -20,10 +20,14 @@ const linked = s => (petty || []).find(v => s.petty_id ? v.id === s.petty_id : s
 async function loadPetty() {
   try {
     const { session } = ok(await pc.auth.getSession());
-    pettyAll = session ? ok(await pc.from('vendors').select('*').order('name')) : [];
-    petty = session ? pettyAll.filter(v => !v.merged_into) : null;
-    [pItems, uoms] = session ? await Promise.all([pc.from('items').select('*').order('name').then(ok), pc.from('uoms').select('*').order('name').then(ok)]) : [[], []];
-  } catch (_) { petty = null; }
+    if (!session) { petty = null; pettyAll = []; pItems = []; uoms = []; return; }
+    [pettyAll, pItems, uoms] = await Promise.all([
+      pc.from('vendors').select('*').order('name').then(ok),
+      pc.from('items').select('*').order('name').then(ok),
+      pc.from('uoms').select('*').order('name').then(ok)
+    ]);
+    petty = pettyAll.filter(v => !v.merged_into);
+  } catch (_) { petty = null; pettyAll = []; pItems = []; uoms = []; }
 }
 // Petty Cash holds the vendor details; Cash Desk adds category, terms and credit limit
 const details = v => ({ trn: v.vendor_trn || null, not_vat: !!v.not_vat, contact_name: v.contact_name || null, phone: v.phone || null, address: v.address || null, active: v.active, pay_type: v.credit ? 'Credit' : 'Cash' });
@@ -61,25 +65,33 @@ async function all(table) {
   }
 }
 async function reload() {
-  setup = Object.fromEntries(ok(await sb.from('cd_setup').select('*')).map(r => [r.key, r.value]));
+  const [setupRows] = await Promise.all([
+    sb.from('cd_setup').select('*').then(ok), loadPetty(), loadChanges()
+  ]);
+  setup = Object.fromEntries(setupRows.map(r => [r.key, r.value]));
   if (!setup.channels) throw new Error('No data yet. Run the import file in Supabase.');
-  await loadPetty();
-  await loadChanges();
-  [sales, bank] = await Promise.all([all('cd_sales'), all('cd_bank')]);
-  // stage 2 tables; the other screens keep working if app2.sql has not been run yet
-  try { [suppliers, bills, cheques] = await Promise.all([all('cd_suppliers'), all('cd_bills'), all('cd_cheques')]); }
-  catch (e) { if (!/cd_(suppliers|bills|cheques)/.test(e.message)) throw e; suppliers = bills = cheques = null; }
-  try { pos = await all('cd_pos'); } catch (e) { if (!/cd_pos/.test(e.message)) throw e; pos = []; }
+  const optional = async (missing, read, fallback) => {
+    try { return await read(); }
+    catch (e) { if (missing.test(e.message)) return fallback; throw e; }
+  };
+  const [salesBank, vendorTables, posRows, budgetRows, planning, statementRows] = await Promise.all([
+    Promise.all([all('cd_sales'), all('cd_bank')]),
+    optional(/cd_(suppliers|bills|cheques)/, () => Promise.all([all('cd_suppliers'), all('cd_bills'), all('cd_cheques')]), [null, null, null]),
+    optional(/cd_pos/, () => all('cd_pos'), []),
+    optional(/cd_budget/, () => all('cd_budget'), null),
+    optional(/cd_(plan|owed)/, () => Promise.all([all('cd_plan'), all('cd_owed')]), [null, null]),
+    optional(/cd_statements/, () => all('cd_statements'), null)
+  ]);
+  [sales, bank] = salesBank;
+  [suppliers, bills, cheques] = vendorTables;
+  pos = posRows;
+  budget = budgetRows;
+  [plan, owed] = planning;
+  statements = statementRows;
   // bills carry their amount net of credit notes, so balances, payments and accounts all agree
   credits = (bills || []).filter(b => b.credit_of);
   bills &&= bills.filter(b => !b.credit_of).map(b => ({ ...b, gross: +b.amount, amount: Math.round((+b.amount + sum(credits.filter(c => c.credit_of === b.invoice_no).map(c => c.amount))) * 100) / 100 }));
   await readVendors();
-  try { budget = await all('cd_budget'); }
-  catch (e) { if (!/cd_budget/.test(e.message)) throw e; budget = null; }
-  try { [plan, owed] = await Promise.all([all('cd_plan'), all('cd_owed')]); }
-  catch (e) { if (!/cd_(plan|owed)/.test(e.message)) throw e; plan = null; }
-  try { statements = await all('cd_statements'); }
-  catch (e) { if (!/cd_statements/.test(e.message)) throw e; statements = null; }
 }
 // payments are never typed twice: they are read from the bank ledger by invoice or cheque number
 const outs = () => bank.filter(b => +b.money_out && b.type !== 'Inter-account transfer');
@@ -361,6 +373,7 @@ function pasteBank() {
 let imp = null; // { reports, picks: { branches, channels }, done }
 const cents2 = n => Math.round(n * 100) / 100;
 async function readReports(files) {
+  await window.woflLoadXlsx();
   imp = { reports: [], picks: { branches: {}, channels: {} } };
   for (const file of files) {
     try {
@@ -449,6 +462,7 @@ function salesImport() {
 // Talabat order report dropped on Aggregators: matched to POS sales; day statements saved on request
 let tal = null; // { orders, txns, picks, channel, done, error }
 async function readTalabat(files) {
+  await window.woflLoadXlsx();
   let file = files[0];
   try {
     let source = '';
@@ -617,6 +631,7 @@ function salesLines(row) {
 // bank statement dropped on Bank: compared with the portal, reviewed and edited here, saved only on Import
 let stm = null; // { file, account, data, rows, done, error }
 async function readStatement(file) {
+  await window.woflLoadXlsx();
   try {
     const book = XLSX.read(await file.arrayBuffer(), { type: 'array', raw: true });
     const data = books.bankStatement(XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]], { header: 1, raw: false, defval: '' }));
@@ -2502,6 +2517,7 @@ async function open() {
   const { session } = ok(await sb.auth.getSession());
   if (!session) return signIn('');
   if (!ok(await sb.from('cashdesk_admins').select('user_id')).length) { await sb.auth.signOut(); return signIn('This account has no Cash Desk access.'); }
+  main.replaceChildren(h('p', { className: 'msg', role: 'status' }, 'Loading Cash Desk…'));
   await reload(); draw();
 }
 function fail(e) {

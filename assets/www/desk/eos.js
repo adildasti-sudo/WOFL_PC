@@ -143,7 +143,8 @@
       inputs.unlawful.parentElement.hidden = f.reason !== 'terminate';
       let r; try { r = calculate(f); } catch (e) { out.replaceChildren(h('div', { className: 'pr-empty' }, e.message)); return; }
       const name = staff.find(e => e.employee_code === code)?.employee_name || 'Employee';
-      const excel = () => {
+      const excel = async () => {
+        await window.woflLoadXlsx();
         const rows = [['End of service settlement', name, code || ''], ['Joined', f.join, 'Last day', f.end], ['Reason', REASONS[f.reason][0], r.reasonLaw], [],
           ['Item', 'Calculation', 'Law applied', 'Explanation', 'AED'],
           ...r.earn.map(l => [l.label, l.how, l.law, l.why, l.amount]), ...r.cut.map(l => [l.label, l.how, l.law, l.why, -l.amount]), ['NET SETTLEMENT', '', '', '', r.net], ['Pay by', r.due, r.dueLaw]];

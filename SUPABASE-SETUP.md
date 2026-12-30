@@ -427,3 +427,13 @@ Run `supabase/phase23.sql` in the petty cash project, after `phase22.sql`, befor
 ## Organisation chart
 
 Run `supabase/phase24.sql` in the petty cash project, after `phase23.sql`. Then set job titles and managers under **Payroll > Employees > Titles and managers**; the chart is on **Payroll > Org chart**.
+
+## Startup performance and database security follow-up
+
+For the existing Petty Cash project, apply `supabase/phase26.sql` after `phase25.sql`, then apply `supabase/phase27.sql`. Phase 26 adds indexes for Payroll's ordered reads, removes browser RPC execution from trigger-only functions, fixes the flagged function search paths, and applies Supabase's init-plan pattern to policies that call auth helpers. Phase 27 combines overlapping RLS rules while preserving their read and write conditions. Neither migration alters ledger rows.
+
+For the separate Cash Desk project, apply `cashdesk-db/app21.sql` after `cashdesk-db/app20.sql`, then apply `cashdesk-db/app22.sql`. These migrations add read-path and foreign-key indexes, restrict the audit trigger function to trigger use, and make the admin check obey the caller's row policy. They do not alter Cash Desk records.
+
+The web app also loads spreadsheet and image-export libraries only when an export first needs them. The service worker caches each library after that first request, so it remains available offline afterward.
+
+In each project's **Authentication → Attack Protection → Sign In / Providers → Email** settings, enable **Prevent use of leaked passwords**. Supabase makes this setting available on Pro and above; on the current Free plan, it stays unavailable until the project is upgraded. This is an Auth dashboard setting and is not changed by the SQL migrations.

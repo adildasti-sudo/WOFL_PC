@@ -300,6 +300,7 @@
       await Promise.all([worker(), worker(), worker(), worker()]);
       if (failed) { log('admArchiveLog', `${failed} receipt(s) could not be downloaded, so nothing was changed. Check your connection and try again.`); return; }
 
+      await window.woflLoadXlsx();
       const book = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(index), 'Receipts');
       entries.push({ name: `${month}/index.xlsx`, data: new Uint8Array(XLSX.write(book, { bookType: 'xlsx', type: 'array' })) });
