@@ -39,6 +39,7 @@
       batched = !!paying; lines = paying || [];
       await syncProvisions();
       await syncLoans();
+      await syncCash();
       render();
     };
     // Cash Desk settings are read fresh before writing, so another screen's change is not overwritten
@@ -64,6 +65,29 @@
         if (key(list) === key(setup.loan_recoveries || [])) return;
         await desk.saveSetup('loan_recoveries', list); await desk.reload();
       } catch (e) { note = `Accounts were not updated: ${e.message}`; }
+    }
+    // Cash salaries go into the cash account when marked paid, from the day this was introduced
+    async function syncCash() {
+      // never without the payment lines: an empty list would read as "everything was undone"
+      if (!desk || !batched) return;
+      try {
+        const setup = await deskSetup(), saved = setup.salary_plan || {}, accounts = (setup.accounts || []).map(a => a.name);
+        const account = saved.cashAccount || accounts.find(a => /cash/i.test(a));
+        const type = (setup.types || []).map(t => t.name).find(n => /payroll|salar/i.test(n)) || 'Payroll / WPS';
+        const bankOf = () => desk.sb.from('cd_bank'), planOf = () => desk.sb.from('cd_plan');
+        const todo = window.WoflPlan.cashEntries({ lines, slips, account, type, since: '2026-12-30',
+          batchOf: (m, code) => window.WoflPlan.forMonth(saved, m).batch[code],
+          existing: ok(await bankOf().select('*').like('notes', '%Payroll line %')) });
+        if (todo.insert.length && !account) throw new Error('choose the cash account on the Batch plan screen.');
+        if (!todo.insert.length && !todo.remove.length && !todo.link.length) return;
+        for (const x of todo.link) ok(await bankOf().update({ ref: x.ref }).eq('id', x.id));
+        if (todo.remove.length) ok(await bankOf().delete().in('id', todo.remove));
+        if (todo.insert.length) {
+          const planned = ok(await planOf().select('*').like('ref', 'PAY-%'));
+          ok(await bankOf().insert(todo.insert.map(e => ({ ...e, plan_id: planned.find(p => p.ref === e.ref)?.id || null }))));
+        }
+        await desk.reload();
+      } catch (e) { note = `Cash salaries were not entered: ${e.message}`; }
     }
     async function ensureLoanAccount() {
       if (!desk) return;
@@ -360,7 +384,7 @@
       const shift = n => go(() => { const d = new Date(Date.UTC(+month.slice(0, 4), +month.slice(5) - 1 + n, 1)); month = d.toISOString().slice(0, 7); });
       if (!desk) return [empty('The batch plan needs Cash Desk.')];
       return [h('div', { className: 'pr-toolbar' }, h('div', { className: 'pr-month' }, button('‹', () => shift(-1)), h('b', {}, monthName(month)), button('›', () => shift(1)))),
-        window.WoflPlan.view({ h, money, button, section, grid, stat, run, desk, month, label: monthName(month), staff, slips })];
+        window.WoflPlan.view({ h, money, button, section, grid, stat, run, desk, month, label: monthName(month), staff, slips, field, today: today() })];
     }
 
     function payRun() {
