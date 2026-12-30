@@ -66,3 +66,4 @@
 .org-card{display:inline-block;width:150px;box-sizing:border-box;padding:8px;background:var(--card);border:1px solid var(--line);border-top:4px solid var(--brand);border-radius:10px;overflow-wrap:anywhere}
 .org-alone{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:20px;max-width:700px;margin-inline:auto}.org-alone>b{width:100%}
 .eos-short{color:#c92a3c}.pr-section td input{width:100%;max-width:200px}.pr-section td select{min-width:110px}.pr-month{align-items:center}.pr-month b{min-width:140px;text-align:center}
+.pr-title-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px}.pr-title-row input{flex:1 1 180px;min-width:0}.pr-title-row small{min-width:96px}

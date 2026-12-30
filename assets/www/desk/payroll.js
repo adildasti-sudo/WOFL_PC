@@ -225,9 +225,51 @@
         confirmButton('Delete payslip', async () => { ok(await pc.from('payslips').delete().eq('id', s.id)); })]);
     }
 
-    // job titles already in use come first, then common ones; any other title can be typed
-    const titles = () => h('datalist', { id: 'pr-titles' }, [...new Set([...staff.map(e => e.designation).filter(Boolean),
-      'Manager', 'Supervisor', 'Finance Manager', 'Chef', 'Baker', 'Kitchen Helper', 'Barista', 'Cashier', 'Waiter', 'Waitress', 'Cleaner', 'Driver'])].map(value => h('option', { value })));
+    // the saved list (common titles until one is saved), plus anything an employee already holds
+    const COMMON = ['Manager', 'Supervisor', 'Finance Manager', 'Chef', 'Baker', 'Kitchen Helper', 'Barista', 'Cashier', 'Waiter', 'Waitress', 'Cleaner', 'Driver'];
+    let savedTitles = null;
+    const titleList = () => [...new Set([...(savedTitles || COMMON), ...staff.map(e => e.designation).filter(Boolean)])].sort((a, b) => a.localeCompare(b));
+    const titles = () => h('datalist', { id: 'pr-titles' }, titleList().map(value => h('option', { value })));
+    const readTitles = async () => { savedTitles = (await deskSetup()).designations || null; };
+
+    function designations() {
+      const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+      const clean = input => input.value.trim().replace(/\s+/g, ' ');
+      // from '' adds; to '' deletes; renaming to an existing title merges the two
+      const change = async (from, to) => {
+        await run(async () => {
+          await readTitles();
+          const next = [...new Set([...titleList().filter(t => t !== from), ...(to ? [to] : [])])];
+          if (from) for (const e of staff.filter(x => x.designation === from)) {
+            ok(await pc.from('pay_employees').update({ designation: to || null }).eq('id', e.id));
+            // unpaid payslips follow; paid ones stay as they were issued
+            ok(await pc.from('payslips').update({ designation: to || null }).eq('employee_code', e.employee_code).is('paid_at', null));
+          }
+          await desk.saveSetup('designations', next);
+          savedTitles = next;
+          return !from ? `${to} added.` : to ? `${from} changed to ${to}.` : `${from} deleted.`;
+        });
+        designations();
+      };
+      const fresh = h('input', { type: 'text', placeholder: 'New designation', ariaLabel: 'New designation' });
+      const add = () => {
+        const name = clean(fresh);
+        if (name && !titleList().some(t => same(t, name))) change('', name);
+        else fresh.setCustomValidity(name ? 'Already in the list.' : 'Type a name.'), fresh.reportValidity();
+      };
+      fresh.oninput = () => fresh.setCustomValidity('');
+      fresh.onkeydown = e => { if (e.key === 'Enter') add(); };
+      drawer('Designations', [h('div', { className: 'pr-title-row' }, fresh, button('Add', add, 'main')),
+        ...titleList().map(title => {
+          const held = staff.filter(e => e.designation === title).length;
+          const input = h('input', { type: 'text', value: title, ariaLabel: `Designation ${title}` });
+          return h('div', { className: 'pr-title-row' }, input, h('small', {}, held ? `${held} employee(s)` : 'Not used'),
+            button('Save', () => { const to = clean(input); if (to && to !== title) change(title, titleList().find(t => t !== title && same(t, to)) || to); }),
+            button('Delete', e => {
+              if (e.target.textContent === 'Confirm') change(title, ''); else e.target.textContent = 'Confirm';
+            }));
+        })], '');
+    }
 
     // false until phase24.sql has been run
     const hasManagers = () => staff.some(e => 'reports_to' in e);
@@ -511,11 +553,12 @@
       firms.value = firmFilter; firms.onchange = () => { firmFilter = firms.value; show(); };
       const unset = employers.length ? staff.filter(e => e.active && !window.WoflSif.isCash(e.employee_code) && !employerOf(e.employer)).length : 0;
       const limit = new Date(Date.parse(today()) + 60 * 864e5).toISOString().slice(0, 10);
+      if (desk && !savedTitles) readTitles().catch(() => {});
       const expiring = staff.filter(e => e.active).flatMap(e => DOCS.filter(([, k]) => e[k] && e[k] <= limit).map(([, k, label]) => ({ e, label, on: e[k] }))).sort((a, b) => a.on.localeCompare(b.on));
       return [expiring.length ? section('Documents expired or expiring within 60 days', grid([['Employee', x => person(x.e.employee_name, x.e.employee_code)], ['Document', x => x.label], ['Expiry', x => nice(x.on)],
           ['Status', x => badge(x.on < today() ? 'Due' : 'Upcoming')]], expiring, x => go(() => { who = x.e.employee_code; }))) : '',
         h('div', { className: 'pr-toolbar' }, h('div', { className: 'pr-seg' }, ['Active', 'Inactive'].map(f => button(`${f} (${count(f === 'Active')})`, () => go(() => { filter = f; }), f === filter ? 'sel' : ''))),
-        find, employers.length ? firms : '', h('span', { className: 'pr-space' }), button('Employers (MOL IDs)', employerList), button('Titles and managers', editDesignations), button('Add from past payslips', () => run(async () => {
+        find, employers.length ? firms : '', h('span', { className: 'pr-space' }), button('Employers (MOL IDs)', employerList), desk ? button('Designations', () => readTitles().then(designations)) : '', button('Titles and managers', editDesignations), button('Add from past payslips', () => run(async () => {
           const have = new Set(staff.map(e => e.employee_code));
           const last = [...new Map(slips.filter(s => s.run !== 'Separate').map(s => [s.employee_code, s])).values()].filter(s => !have.has(s.employee_code));
           if (!last.length) return 'No new employees in past payslips.';
