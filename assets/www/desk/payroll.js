@@ -150,6 +150,38 @@
         confirmButton('Delete payslip', async () => { ok(await pc.from('payslips').delete().eq('id', s.id)); })]);
     }
 
+    // job titles already in use come first, then common ones; any other title can be typed
+    const titles = () => h('datalist', { id: 'pr-titles' }, [...new Set([...staff.map(e => e.designation).filter(Boolean),
+      'Manager', 'Supervisor', 'Finance Manager', 'Chef', 'Baker', 'Kitchen Helper', 'Barista', 'Cashier', 'Waiter', 'Waitress', 'Cleaner', 'Driver'])].map(value => h('option', { value })));
+
+    // false until phase24.sql has been run
+    const hasManagers = () => staff.some(e => 'reports_to' in e);
+
+    function editDesignations() {
+      const rows = staff.filter(e => e.active).map(e => {
+        const [el, input] = field('Job title', 'text');
+        input.value = e.designation || ''; input.setAttribute('list', 'pr-titles');
+        if (!hasManagers()) return { e, input, nodes: [el] };
+        const [ml, boss] = field('Reports to', '', []);
+        boss.add(new Option('Nobody (top of the chart)', ''));
+        staff.filter(x => x.active && x.employee_code !== e.employee_code).forEach(x => boss.add(new Option(x.employee_name, x.employee_code)));
+        boss.value = e.reports_to || '';
+        return { e, input, boss, nodes: [el, ml] };
+      });
+      drawer('Titles and managers', [titles(), ...rows.map(r => group(r.e.employee_name, r.nodes))], button('Save', () => run(async () => {
+        const bossOf = r => r.boss ? r.boss.value : '';
+        if (window.WoflOrg.tree(rows.map(r => ({ ...r.e, reports_to: bossOf(r) }))).loop.length) throw new Error('Some people report to each other in a circle. Check the Reports to choices.');
+        const changed = rows.filter(r => r.input.value.trim() !== (r.e.designation || '') || (r.boss && r.boss.value !== (r.e.reports_to || '')));
+        for (const { e, input, boss } of changed) {
+          const designation = input.value.trim() || null;
+          ok(await pc.from('pay_employees').update({ designation, ...(boss ? { reports_to: boss.value || null } : {}) }).eq('id', e.id));
+          // unpaid payslips follow; paid ones stay as they were issued
+          ok(await pc.from('payslips').update({ designation }).eq('employee_code', e.employee_code).is('paid_at', null));
+        }
+        return `${changed.length} employee(s) saved.`;
+      }), 'main'));
+    }
+
     function editPerson(e) {
       const of = list => inputs(list.map(([k, l, t = 'text']) => [k, l, t, e[k]]));
       const job = of([['employee_code', 'Employee ID'], ['employee_name', 'Full name'], ['designation', 'Designation'], ['join_date', 'Joining date', 'date']]);
@@ -162,8 +194,9 @@
       firm.add(new Option('Not set', '')); employers.forEach(c => firm.add(new Option(`${c.name} (${c.employer_id})`, c.id)));
       firm.value = e.employer || '';
       if (e.id) job[0][2].readOnly = true;
+      job[2][2].setAttribute('list', 'pr-titles');
       const docs = of([...DOCS.flatMap(([no, expiry, label]) => [...(no ? [[no, `${label} number`]] : []), [expiry, `${label} expiry`, 'date']]), ['ticket_amount', 'Air ticket a year (estimate, AED)', 'number']]);
-      drawer(e.id ? 'Edit profile' : 'New employee', [group('Employment', [job.map(x => x[1]), employersReady ? fl : '', sl]), group('Documents and ticket', docs.map(x => x[1])), group('Monthly pay (AED)', pay.map(x => x[1])), group('Bank and contact', [contact.map(x => x[1]), ul])],
+      drawer(e.id ? 'Edit profile' : 'New employee', [titles(), group('Employment', [job.map(x => x[1]), employersReady ? fl : '', sl]), group('Documents and ticket', docs.map(x => x[1])), group('Monthly pay (AED)', pay.map(x => x[1])), group('Bank and contact', [contact.map(x => x[1]), ul])],
         button('Save employee', () => run(async () => {
           const row = Object.fromEntries([...job, ...pay, ...contact, ...docs].map(([k, , i, t]) => [k, t === 'number' ? +i.value || 0 : i.value.trim() || null]));
           row.employee_code = (row.employee_code || '').toUpperCase(); row.recipient = user.value || null; row.active = state.value === 'Active';
@@ -378,13 +411,13 @@
     function directory() {
       const count = on => staff.filter(e => e.active === on).length, holder = h('div', {});
       const show = () => {
-        const rows = staff.filter(e => e.active === (filter === 'Active') && (!firmFilter || (firmFilter === 'none' ? !employerOf(e.employer) && !window.WoflSif.isCash(e.employee_code) : e.employer === firmFilter)) && `${e.employee_name} ${e.employee_code}`.toLowerCase().includes(search.toLowerCase()));
+        const rows = staff.filter(e => e.active === (filter === 'Active') && (!firmFilter || (firmFilter === 'none' ? !employerOf(e.employer) && !window.WoflSif.isCash(e.employee_code) : e.employer === firmFilter)) && `${e.employee_name} ${e.employee_code} ${e.designation || ''}`.toLowerCase().includes(search.toLowerCase()));
         holder.replaceChildren(rows.length ? grid([['Employee', e => person(e.employee_name, e.designation || e.employee_code)], ['Employee ID', e => e.employee_code],
           ...(employers.length ? [['Employer', e => window.WoflSif.isCash(e.employee_code) ? 'Cash' : employerOf(e.employer)?.name || h('span', { className: 'pr-badge due' }, 'Not set')]] : []),
           ['Joining date', e => e.join_date ? nice(e.join_date) : h('span', { className: 'pr-badge due' }, 'Missing')], ['Monthly salary', e => money(salaryOf(e)), 1], ['Status', e => badge(e.active ? 'Active' : 'Inactive')]],
           rows, e => go(() => { who = e.employee_code; })) : empty('No employees match.'));
       };
-      const find = h('input', { type: 'search', placeholder: 'Search name or ID', value: search, oninput: () => { search = find.value; show(); } });
+      const find = h('input', { type: 'search', placeholder: 'Search name, ID or designation', value: search, oninput: () => { search = find.value; show(); } });
       show();
       const [, firms] = field('', '', []);
       firms.ariaLabel = 'Employer';
@@ -396,7 +429,7 @@
       return [expiring.length ? section('Documents expired or expiring within 60 days', grid([['Employee', x => person(x.e.employee_name, x.e.employee_code)], ['Document', x => x.label], ['Expiry', x => nice(x.on)],
           ['Status', x => badge(x.on < today() ? 'Due' : 'Upcoming')]], expiring, x => go(() => { who = x.e.employee_code; }))) : '',
         h('div', { className: 'pr-toolbar' }, h('div', { className: 'pr-seg' }, ['Active', 'Inactive'].map(f => button(`${f} (${count(f === 'Active')})`, () => go(() => { filter = f; }), f === filter ? 'sel' : ''))),
-        find, employers.length ? firms : '', h('span', { className: 'pr-space' }), button('Employers (MOL IDs)', employerList), button('Add from past payslips', () => run(async () => {
+        find, employers.length ? firms : '', h('span', { className: 'pr-space' }), button('Employers (MOL IDs)', employerList), button('Titles and managers', editDesignations), button('Add from past payslips', () => run(async () => {
           const have = new Set(staff.map(e => e.employee_code));
           const last = [...new Map(slips.filter(s => s.run !== 'Separate').map(s => [s.employee_code, s])).values()].filter(s => !have.has(s.employee_code));
           if (!last.length) return 'No new employees in past payslips.';
@@ -405,6 +438,26 @@
           return `${last.length} employee(s) added.`;
         })), button('+ Add employee', () => editPerson({}), 'main')),
         unset ? h('p', { className: 'pr-note' }, `${unset} active employee(s) have no employer MOL ID, so they are left out of the salary files.`) : '', holder];
+    }
+
+    function orgChart() {
+      if (!hasManagers()) return [empty('Run supabase/phase24.sql first.')];
+      const t = window.WoflOrg.tree(staff);
+      const card = e => h('div', { className: 'org-card' }, h('b', {}, e.employee_name), h('small', {}, e.designation || 'No title'));
+      // a team with nobody under it is stacked, which keeps the chart narrow
+      const branch = n => h('li', {}, card(n.e), n.team.length ? h('ul', { className: n.team.every(x => !x.team.length) ? 'stack' : '' }, n.team.map(branch)) : '');
+      const chart = h('div', { className: 'org' }, h('h3', {}, 'WOFL organisation chart'), h('ul', {}, t.roots.map(branch)),
+        t.roots.length && t.alone.length ? h('div', { className: 'org-alone' }, h('b', {}, 'Not placed yet'), t.alone.map(card)) : '',
+        t.loop.length ? h('p', { className: 'pr-note' }, `Reporting in a circle: ${t.loop.map(e => e.employee_name).join(', ')}`) : '');
+      const download = async () => {
+        try {
+          const canvas = await window.html2canvas(chart, { scale: 2, backgroundColor: getComputedStyle(chart).backgroundColor });
+          const data = Uint8Array.from(atob(canvas.toDataURL('image/jpeg', 0.92).split(',')[1]), c => c.charCodeAt(0));
+          Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([data], { type: 'image/jpeg' })), download: 'WOFL-organisation-chart.jpg' }).click();
+        } catch (e) { msg.textContent = `The picture could not be made: ${e.message}`; }
+      };
+      const bar = h('div', { className: 'pr-toolbar' }, h('span', { className: 'pr-space' }), button('Titles and managers', editDesignations), t.roots.length ? button('Download JPEG', download, 'main') : '');
+      return [bar, t.roots.length ? h('div', { className: 'org-scroll' }, chart) : empty('Choose who each person reports to, and the chart appears here.')];
     }
 
     function profile(emp) {
@@ -480,8 +533,8 @@
       const emp = view === 'Employees' && staff.find(e => e.employee_code === who);
       msg.textContent = note;
       box.replaceChildren(h('header', { className: 'pr-head' }, h('h2', {}, 'Payroll'),
-        h('div', { className: 'pr-tabs' }, ['Pay run', 'Employees', 'Leave and tickets', 'Loans', 'Deductions', 'Provisions', 'End of service'].map(v => button(v, () => go(() => { view = v; who = ''; }), v === view ? 'sel' : '')))),
-        msg, ...(emp ? profile(emp) : view === 'Employees' ? directory() : view === 'Pay run' ? payRun() : view === 'End of service' ? [eos()] : view === 'Provisions' ? provisionView()
+        h('div', { className: 'pr-tabs' }, ['Pay run', 'Employees', 'Leave and tickets', 'Loans', 'Deductions', 'Provisions', 'End of service', 'Org chart'].map(v => button(v, () => go(() => { view = v; who = ''; }), v === view ? 'sel' : '')))),
+        msg, ...(emp ? profile(emp) : view === 'Employees' ? directory() : view === 'Pay run' ? payRun() : view === 'End of service' ? [eos()] : view === 'Provisions' ? provisionView() : view === 'Org chart' ? orgChart()
         : view === 'Loans' || view === 'Deductions' ? window.WoflLoans.view({ h, ok, field, money, today, pc, nice, monthName, staff, slips, schedules, receipts, skips, ready, run, go, grid, stat, section, drawer, group, button, confirmButton, facts, badge, person, empty, ensureLoanAccount }, view) : leaveList()));
       // on a narrow screen the chosen tab is kept in view
       const tabs = box.querySelector('.pr-tabs'), on = tabs?.querySelector('.sel');

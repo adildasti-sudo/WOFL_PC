@@ -54,3 +54,14 @@
 .eos-warn{background:#fdf0cf;color:#805800;border-radius:12px;padding:10px 14px;font-size:13px;font-weight:700}
 .payroll .pr-ticks{grid-column:1/-1;margin:0}.payroll fieldset label.pick{display:flex;gap:8px;align-items:center;grid-column:1/-1}.payroll fieldset label.pick[hidden]{display:none}.payroll label.pick input{width:20px;flex:none}
 .pr-body .pr-section ul{margin:0 0 10px;padding-left:18px}.pr-body .pr-section{margin-bottom:18px}
+.org-scroll{overflow:auto;border:1px solid var(--line);border-radius:14px;margin-bottom:14px}
+.org{width:max-content;min-width:100%;box-sizing:border-box;padding:20px;background:var(--bg);color:var(--ink);text-align:center}
+.org ul{display:flex;justify-content:center;margin:0;padding:0;list-style:none}.org li{position:relative;padding:0 6px}
+.org li>ul{position:relative;padding-top:18px}.org li>ul::before{content:'';position:absolute;top:0;left:50%;height:18px;border-left:2px solid var(--soft)}
+.org li>ul:not(.stack)>li{padding-top:18px}
+.org li>ul:not(.stack)>li::before{content:'';position:absolute;top:0;left:0;right:0;border-top:2px solid var(--soft)}
+.org li>ul:not(.stack)>li:first-child::before{left:50%}.org li>ul:not(.stack)>li:last-child::before{right:50%}
+.org li>ul:not(.stack)>li::after{content:'';position:absolute;top:0;left:50%;height:18px;border-left:2px solid var(--soft)}
+.org li>ul.stack{flex-direction:column;align-items:center;gap:8px}
+.org-card{display:inline-block;width:150px;box-sizing:border-box;padding:8px;background:var(--card);border:1px solid var(--line);border-top:4px solid var(--brand);border-radius:10px;overflow-wrap:anywhere}
+.org-alone{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:20px;max-width:700px;margin-inline:auto}.org-alone>b{width:100%}

@@ -423,3 +423,7 @@ Run `supabase/phase22.sql` in the petty cash project, after `phase21.sql`, befor
 ## Company IBAN on the salary file
 
 Run `supabase/phase23.sql` in the petty cash project, after `phase22.sql`, before releasing the matching app. Then open **Payroll > Employees > Employers (MOL IDs)** and type each company's IBAN. No salary file is offered for a company without one.
+
+## Organisation chart
+
+Run `supabase/phase24.sql` in the petty cash project, after `phase23.sql`. Then set job titles and managers under **Payroll > Employees > Titles and managers**; the chart is on **Payroll > Org chart**.
