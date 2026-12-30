@@ -31,7 +31,7 @@
     let total = 0;
     for (const s of slips) {
       const e = staff.find(x => x.employee_code === s.employee_code) || {};
-      const id = clean(e.mol_id), agent = clean(e.routing_code), account = clean(e.iban), net = cents(s.net);
+      const id = clean(e.mol_id), agent = clean(e.routing_code), account = clean(e.iban), net = cents(s.part ?? s.net);
       const why = [
         /^\d{14}$/.test(id) ? '' : 'MOHRE person ID must be 14 digits',
         /^\d{9}$/.test(agent) ? '' : 'bank routing code must be 9 digits',
@@ -44,11 +44,14 @@
       const joined = e.join_date && e.join_date.slice(0, 7) === month ? +e.join_date.slice(8) : 1;
       const leave = Math.min(days - joined + 1, Math.ceil(Math.max(0, (+s.lop_days || 0) - (joined - 1))));
       const extra = s.earnings.filter(l => !FIXED.includes(l.label)).reduce((t, l) => t + cents(l.amount), 0);
-      const variable = Math.max(0, Math.min(extra, net)), fixed = net - variable;
+      // a part payment (s.part, after s.before) takes the fixed pay first, then the variable pay, so nothing is reported twice
+      const all = Math.max(0, Math.min(extra, cents(s.net))), before = cents(s.before);
+      const fixed = Math.max(0, Math.min(net, cents(s.net) - all - before)), variable = net - fixed, used = Math.max(0, before - (cents(s.net) - all));
       lines.push(['EDR', id, agent, account.padStart(23, '0'), `${month}-${String(joined).padStart(2, '0')}`, `${month}-${days}`, days - joined + 1, aed(fixed), aed(variable), leave]);
       // housing, conveyance, medical, passage, overtime, other allowances, leave encashment
       const sum = label => s.earnings.filter(l => l.label === label).reduce((t, l) => t + cents(l.amount), 0);
-      const passage = Math.min(sum('Air ticket'), variable), encashed = Math.min(sum('Leave salary'), variable - passage);
+      const passage = Math.min(Math.max(0, sum('Air ticket') - used), variable);
+      const encashed = Math.min(Math.max(0, sum('Leave salary') - Math.max(0, used - sum('Air ticket'))), variable - passage);
       if (variable) lines.push(['EVP', id, agent, '0.00', '0.00', '0.00', aed(passage), '0.00', aed(variable - passage - encashed), aed(encashed)]);
       total += net;
       included.push({ code: s.employee_code, name: s.employee_name, net: net / 100 });

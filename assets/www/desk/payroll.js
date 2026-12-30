@@ -14,7 +14,7 @@
   window.WoflPayroll = ({ h, ok, field, money, today, pc, desk }) => {
     month = month || today().slice(0, 7);
     let staff = [], slips = [], users = [], leave = [], employers = [], employersReady = false, provisions = null, note = '',
-      schedules = [], receipts = [], skips = [], ready = false;
+      schedules = [], receipts = [], skips = [], ready = false, lines = [], batched = false;
     const box = h('div', { className: 'payroll' }, h('p', {}, 'Loading…'));
     const msg = h('p', { className: 'pr-note', role: 'status' });
     const read = async (name, order) => {
@@ -34,6 +34,9 @@
       const [a, b, c] = await Promise.all(['pay_schedules', 'pay_receipts', 'pay_skips'].map(t => pc.from(t).select('*')));
       ready = !a.error && !b.error && !c.error;
       [schedules, receipts, skips] = [a, b, c].map(r => r.data || []);
+      // false until phase25.sql has been run; the run is then paid in one go, as before
+      const paying = await read('pay_lines', 'created_at').catch(() => null);
+      batched = !!paying; lines = paying || [];
       await syncProvisions();
       await syncLoans();
       render();
@@ -120,7 +123,7 @@
     function editSlip(s) {
       if (s.paid_at) return drawer(s.employee_name, facts([['Status', 'Paid on ' + s.paid_at], ['Gross', money(s.gross)],
         ...s.earnings.map(l => [l.label, money(l.amount)]), ...s.deductions.map(l => [l.label, '- ' + money(l.amount)]), ['Net pay', 'AED ' + money(s.net)]]),
-        confirmButton('Undo payment', async () => { ok(await pc.from('payslips').update({ paid_at: null }).eq('id', s.id)); }));
+        lines.some(l => l.payslip_id === s.id) ? h('p', { className: 'pr-note' }, 'Paid by batch. To undo, use Undo on the batch.') : confirmButton('Undo payment', async () => { ok(await pc.from('payslips').update({ paid_at: null }).eq('id', s.id)); }));
       const made = inputs([['lop', 'Unpaid days (LOP)', 'number', +s.lop_days || ''], ['extra', EXTRA, 'number', amount(s.earnings, EXTRA)],
         ['cut', CUT, 'number', amount(s.deductions, CUT)]]);
       made[0][2].step = '0.5';
@@ -357,6 +360,7 @@
       const period = month + '-01', days = new Date(+month.slice(0, 4), +month.slice(5), 0).getDate();
       const list = slips.filter(s => s.period === period && (s.run || 'Salary') === runType).sort((a, b) => a.employee_name.localeCompare(b.employee_name));
       const unpaid = list.filter(s => !s.paid_at);
+      const bal = s => window.WoflBatches.state(s, lines), partPaid = list.some(s => !s.paid_at && bal(s).paid > 0);
       const createRun = async () => {
         const have = new Set(list.map(s => s.employee_code));
         const rows = staff.filter(e => e.active && !have.has(e.employee_code) && (!e.join_date || e.join_date <= `${month}-${days}`)).map(e => {
@@ -381,7 +385,7 @@
       const shift = n => go(() => { const d = new Date(Date.UTC(+month.slice(0, 4), +month.slice(5) - 1 + n, 1)); month = d.toISOString().slice(0, 7); });
       const pick = h('input', { type: 'month', value: month, ariaLabel: 'Pay month', onchange: () => { if (pick.value) go(() => { month = pick.value; }); } });
       const [pl, paidOn] = field('Payment date', 'date'); paidOn.value = today();
-      const state = !list.length ? 'Not started' : unpaid.length ? 'Draft' : 'Paid';
+      const state = !list.length ? 'Not started' : !unpaid.length ? 'Paid' : partPaid || unpaid.length < list.length ? 'Part paid' : 'Draft';
       const drafts = list.filter(s => !s.paid_at && !s.published_at && s.recipient);
       const salaries = sumOf(list.map(s => ({ n: +s.net - sumOf(s.earnings.filter(l => HELD.includes(l.label)), 'amount') })), 'n');
       const held = label => sumOf(list.flatMap(s => s.earnings).filter(l => l.label === label), 'amount');
@@ -392,19 +396,20 @@
       const warning = heavy.length ? h('p', { className: 'eos-warn', role: 'alert' }, `Deductions are more than half the wage for ${heavy.map(s => s.employee_name).join(', ')}. UAE law caps them at 50%.`) : '';
       return [
         h('div', { className: 'pr-toolbar' }, h('div', { className: 'pr-seg' }, ['Salary', 'Separate'].map(t => button(`${t} run`, () => go(() => { runType = t; }), t === runType ? 'sel' : ''))), h('div', { className: 'pr-month' }, button('‹', () => shift(-1)), pick, button('›', () => shift(1))), badge(state),
-          h('span', { className: 'pr-space' }), list.length ? button('WPS SIF file', () => sifPanel(list)) : '', list.length ? button('Bank list (Excel)', exportList) : '', runType === 'Salary' ? button(list.length ? 'Add missing employees' : 'Create pay run', () => run(createRun), list.length ? '' : 'main') : button('Choose leave or ticket', () => go(() => { view = 'Leave and tickets'; }))),
+          h('span', { className: 'pr-space' }), list.length && !batched ? button('WPS SIF file', () => sifPanel(list)) : '', list.length ? button('Bank list (Excel)', exportList) : '', runType === 'Salary' ? button(list.length ? 'Add missing employees' : 'Create pay run', () => run(createRun), list.length ? '' : 'main') : button('Choose leave or ticket', () => go(() => { view = 'Leave and tickets'; }))),
         booking, warning,
         h('div', { className: 'pr-stats' }, stat('Net payroll', 'AED ' + money(sumOf(list, 'net')), `${list.length} employees`), stat('Gross pay', money(sumOf(list, 'gross')), 'Before deductions'),
-          stat('Deductions', money(sumOf(list, 'total_deductions')), 'Including unpaid days'), stat('Still to pay', money(sumOf(unpaid, 'net')), `${unpaid.length} payslips`)),
-        unpaid.length ? h('div', { className: 'pr-action' }, h('div', {}, h('b', {}, `${monthName(month)} is waiting for payment`), h('small', {}, 'Review each row, then record the payment.')),
-          pl, drafts.length ? confirmButton(`Send ${drafts.length} to staff`, async () => { ok(await pc.from('payslips').update({ published_at: new Date().toISOString() }).in('id', drafts.map(s => s.id))); }) : '',
-          confirmButton('Record payment', async () => {
+          stat('Deductions', money(sumOf(list, 'total_deductions')), 'Including unpaid days'), stat('Still to pay', money(sumOf(list.map(s => ({ n: bal(s).balance })), 'n')), `${unpaid.length} payslips`)),
+        unpaid.length ? h('div', { className: 'pr-action' }, h('div', {}, h('b', {}, `${monthName(month)} is waiting for payment`), h('small', {}, batched ? 'Review each row, then pay in batches below.' : 'Review each row, then record the payment.')),
+          batched ? '' : pl, drafts.length ? confirmButton(`Send ${drafts.length} to staff`, async () => { ok(await pc.from('payslips').update({ published_at: new Date().toISOString() }).in('id', drafts.map(s => s.id))); }) : '',
+          batched ? '' : confirmButton('Record payment', async () => {
             if (!paidOn.value) throw new Error('Choose the payment date.');
             ok(await pc.from('payslips').update({ paid_at: paidOn.value }).in('id', unpaid.map(s => s.id)));
           }, 'main')) : '',
+        ...(batched && list.length ? window.WoflBatches.view({ h, ok, pc, field, money, today, button, confirmButton, section, grid, drawer, run, list, lines, slips, staff, employerOf, sifPanel, month, runType, isCash: window.WoflSif.isCash }) : []),
         list.length ? grid([['Employee', s => person(s.employee_name, s.employee_code)], ['Gross', s => money(s.gross), 1], ['Unpaid days', s => String(+s.lop_days || '—'), 1],
-          ['Deductions', s => money(s.total_deductions), 1], ['Net pay', s => h('b', {}, money(s.net)), 1], ['Status', s => badge(s.paid_at ? 'Paid' : s.published_at ? 'Sent' : 'Draft')]], list, editSlip,
-          ['Total', money(sumOf(list, 'gross')), '', money(sumOf(list, 'total_deductions')), money(sumOf(list, 'net')), ''])
+          ['Deductions', s => money(s.total_deductions), 1], ['Net pay', s => h('b', {}, money(s.net)), 1], ['Balance', s => money(bal(s).balance), 1], ['Status', s => badge(s.paid_at ? 'Paid' : bal(s).paid ? 'Part paid' : s.published_at ? 'Sent' : 'Draft')]], list, editSlip,
+          ['Total', money(sumOf(list, 'gross')), '', money(sumOf(list, 'total_deductions')), money(sumOf(list, 'net')), money(sumOf(list.map(s => ({ n: bal(s).balance })), 'n')), ''])
           : empty(runType === 'Salary' ? `No pay run for ${monthName(month)} yet. Create one from your active employees.` : `Nothing in a separate run for ${monthName(month)}. Open a record under Leave and tickets and choose Pay in a separate run.`)];
     }
 
