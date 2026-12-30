@@ -322,6 +322,21 @@ function matchParts(orders, txns, channel, found, used) {
   }
 }
 
+// Split and combined matches are only suggestions until accepted. A rejected one is taken out, so it is saved as a difference.
+function reviewMatches(found, used, answers = {}) {
+  const groups = new Map();
+  for (const [o, x] of found) if (x.note) {
+    const key = `${x.branch}|${x.txn_no}`, g = groups.get(key) || { key, sale: x, note: x.note, orders: [], answer: answers[key] };
+    g.orders.push(o); groups.set(key, g);
+  }
+  for (const g of groups.values()) if (g.answer === false) {
+    for (const o of g.orders) found.delete(o);
+    const ids = String(g.sale.txn_no).split(' + ');
+    for (const x of used) if (x.branch === g.sale.branch && ids.includes(x.txn_no)) used.delete(x);
+  }
+  return [...groups.values()];
+}
+
 // Aggregators export: totals by date and branch, then the orders behind them. missing = [order, reason] pairs.
 function matchReport(name, orders, found, missing, extra, date) {
   const cents = v => Math.round(v * 100) / 100, add = (list, f) => cents(list.reduce((a, x) => a + (+f(x) || 0), 0));
@@ -834,6 +849,7 @@ books.terminalBranch = terminalBranch;
 books.matchReport = matchReport;
 books.deliverooReport = deliverooReport;
 books.matchOrders = matchOrders;
+books.reviewMatches = reviewMatches;
 books.matchName = matchName;
 books.bankStatement = bankStatement;
 books.matchStatement = matchStatement;

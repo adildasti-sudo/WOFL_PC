@@ -475,7 +475,7 @@ async function readTalabat(files) {
       txns.push(...page);
       if (page.length < 1000) break;
     }
-    tal = { orders, txns, source, picks: {}, channel: '' };
+    tal = { orders, txns, source, picks: {}, answers: {}, channel: '' };
   } catch (e) { tal = { error: `${file.name}: ${e.message}` }; }
   tab = 'Aggregators'; draw();
 }
@@ -497,11 +497,14 @@ function talabatImport() {
   if (tal.channel || !channel) unknown.push(choose(`Sales channel for ${name}`, channel, channels, v => { tal.channel = v; }));
   const ready = channel && orders.every(o => o.branch);
   const { found, used } = books.matchOrders(orders, tal.txns, channel);
+  const reviews = books.reviewMatches(found, used, tal.answers), waiting = reviews.filter(g => g.answer === undefined).length;
+  const rejected = new Set(reviews.filter(g => g.answer === false).flatMap(g => g.orders));
   // a matched order belongs to the day the till recorded it, within the report's own dates
   const firstDay = tal.orders.map(o => o.day).sort()[0];
   for (const [o, x] of found) if (x.day >= firstDay && x.day <= lastDay) o.day = x.day;
   const posDays = new Set(tal.txns.map(x => x.day + '|' + x.branch));
   const why = o => {
+    if (rejected.has(o)) return 'You rejected the suggested match';
     if (!posDays.has(o.day + '|' + o.branch)) return 'POS report not imported for this day';
     const same = tal.txns.filter(x => x.day === o.day && x.branch === o.branch && x.status === 'PAID' && x.channel !== channel && Math.abs(x.total - o.subtotal) < 0.005);
     return same.length ? `Same amount rung as ${same.map(x => `${x.channel} ${x.txn_no}`).join(', ')}` : 'No POS sale with this amount';
@@ -556,7 +559,7 @@ function talabatImport() {
   }
   const save = list.filter(d => !d.pending && !held(d)), had = d => statements.find(x => x.day === d.day && x.branch === d.branch && x.channel === channel);
   const msg = h('span', { className: 'msg', role: 'status' });
-  const go = h('button', { type: 'button', className: 'main', disabled: !ready || !save.length, onclick: async () => {
+  const go = h('button', { type: 'button', className: 'main', disabled: !ready || !save.length || !!waiting, onclick: async () => {
     go.disabled = true; msg.textContent = 'Saving…';
     try {
       ok(await sb.from('cd_statements').upsert(save.map(d => ({ day: d.day, branch: d.branch, channel, gross: cents2(d.gross), commission: cents2(d.commission), other: cents2(d.gross - d.commission - d.net), variances: d.lines,
@@ -566,7 +569,7 @@ function talabatImport() {
       tal = { done: `Saved ${save.length} day statements.` };
       await reload(); draw();
     } catch (e) { msg.textContent = /variances/.test(e.message) ? 'Run cashdesk-db/app20.sql in the Cash Desk project first.' : e.message; go.disabled = false; }
-  } }, `Save ${save.length} days and update sales`);
+  } }, waiting ? `Accept or reject ${waiting} match${waiting === 1 ? '' : 'es'} to save` : `Save ${save.length} days and update sales`);
   const exportMatch = h('button', { type: 'button', onclick: async () => {
     exportMatch.disabled = true;
     try {
@@ -587,7 +590,10 @@ function talabatImport() {
       block(`${name} orders not found in POS`, missing, [...orderCols, ['Why', why]]),
       block(`POS ${name} sales not in this report`, extra, [['Date', x => nice(x.day)], ['Time', x => x.time], ['Branch', x => x.branch], ['Transaction', x => x.txn_no], ['Amount', x => money(x.total), 1]]),
       block('Matched, but under another channel in POS', otherChannel, [...orderCols, ['Transaction', o => found.get(o).txn_no], ['POS channel', o => found.get(o).channel]]),
-      block('Split or combined card payments, please check', orders.filter(o => found.get(o)?.note), [...orderCols, ['How it matched', o => found.get(o).note]]),
+      reviews.length ? h('details', { open: true }, h('summary', {}, `Split or combined card payments (${reviews.length}, ${waiting} to decide)`),
+        table([['Date', g => nice(g.orders[0].day)], ['Branch', g => g.orders[0].branch], ['Order ID', g => g.orders.map(o => o.id).join(', ')], ['Amount', g => money(sum(g.orders.map(o => o.subtotal))), 1], ['How it matched', g => g.note],
+          ['Your decision', g => h('div', { className: 'bar' }, ...[true, false].map(yes => h('button', { type: 'button', className: g.answer === yes ? 'main' : '', ariaPressed: String(g.answer === yes),
+            onclick: () => { tal.answers[g.key] = yes; draw(); } }, yes ? 'Accept' : 'Reject')))]], reviews)) : [],
       block('All matched orders', orders.filter(o => found.has(o)), [...orderCols, ['Transaction', o => found.get(o).txn_no], ['POS time', o => found.get(o).time]]),
     ] : h('p', { className: 'msg' }, 'Choose the branch and channel to see the matching.'),
     name === 'Careem' ? h('label', { className: 'pick' }, h('input', { type: 'checkbox', checked: !!tal.lastComplete, onchange: e => { tal.lastComplete = e.target.checked; draw(); } }), `${nice(lastDay)} is complete: the report was downloaded after that day ended`) : [],

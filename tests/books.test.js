@@ -280,3 +280,15 @@ test('card: swapping equal amounts leaves no sale uncounted', () => {
   assert.equal(found.get(orders[0]).txn_no, 'near');
   assert.equal(used.size, 3);
 });
+
+test('split and combined matches wait for a decision, and a rejected one is taken out', () => {
+  const x = { txn_no: 'T1', branch: 'B' }, a = { txn_no: 'T2', branch: 'B' }, b = { txn_no: 'T3', branch: 'B' };
+  const o1 = { id: 1 }, o2 = { id: 2 }, o3 = { id: 3 };
+  const make = () => ({ found: new Map([[o1, { ...x, note: 'split' }], [o2, { ...x, note: 'split' }], [o3, { txn_no: 'T2 + T3', branch: 'B', note: 'combined' }]]), used: new Set([x, a, b]) });
+  const open = make(), first = books.reviewMatches(open.found, open.used);
+  assert.deepEqual(first.map(g => [g.orders.length, g.answer]), [[2, undefined], [1, undefined]]);
+  const no = make();
+  books.reviewMatches(no.found, no.used, { 'B|T1': true, 'B|T2 + T3': false });
+  assert.deepEqual([...no.found.keys()], [o1, o2]);
+  assert.deepEqual([...no.used], [x]);
+});
