@@ -245,8 +245,8 @@ test('matching export: totals for matched, not found and POS only', () => {
   const a = order('a', 10), b = order('b', 20.5);
   const r = books.matchReport('Card', [a, b], new Map([[a, { txn_no: 'T1', time: '10:00', channel: 'CARD', total: '10', day: '2026-12-25' }]]),
     [[b, 'No POS sale with this amount']], [{ day: '2026-12-25', branch: 'Expo', time: '11:00', txn_no: 'T2', total: '5' }], d => d);
-  assert.deepStrictEqual(r.rows, [['2026-12-25', 'Expo', 1, 10, 1, 20.5, 1, 5]]);
-  assert.deepStrictEqual(r.total, ['Total', '', 1, 10, 1, 20.5, 1, 5]);
+  assert.deepStrictEqual(r.rows, [['2026-12-25', 'Expo', 1, 10, 1, 20.5, 1, 5, 15.5, 'Check']]);
+  assert.deepStrictEqual(r.total, ['Total', '', 1, 10, 1, 20.5, 1, 5, 15.5, '']);
   assert.deepStrictEqual(r.sheets.map(s => s.total[0] === 'Total' && s.rows.length), [1, 1, 1]);
   assert.deepStrictEqual(r.sheets[0].total, ['Total', '', '', '', 10, '', '', '', 10, 0]);
 });
@@ -291,4 +291,15 @@ test('split and combined matches wait for a decision, and a rejected one is take
   books.reviewMatches(no.found, no.used, { 'B|T1': true, 'B|T2 + T3': false });
   assert.deepEqual([...no.found.keys()], [o1, o2]);
   assert.deepEqual([...no.used], [x]);
+});
+
+test('card matching: split swipes and near amounts', () => {
+  const s = (id, subtotal, branch = 'Mudon') => ({ id, subtotal, day: '2026-12-10', time: '', branch });
+  const x = (txn_no, total) => ({ txn_no, total, day: '2026-12-10', branch: 'Mudon' });
+  const swipes = [s('100', 31.45), s('101', 31.45), s('102', 31.45), s('200', 101.8), s('300', 31.45, 'Expo')];
+  const [g, ...more] = books.splitSwipes(swipes, [x('T1', '94.35'), x('T2', '101.7')]);
+  assert.deepStrictEqual([g.x.txn_no, g.orders.map(o => o.id), more.length], ['T1', ['100', '101', '102'], 0]);
+  assert.strictEqual(books.nearAmounts([swipes[3]], [x('T2', '101.7')]).get(swipes[3]).txn_no, 'T2');
+  const r = books.matchReport('Card', swipes.slice(0, 3), new Map(), [], [], d => d, [g]);
+  assert.deepStrictEqual(r.rows, [['2026-12-10', 'Mudon', 3, 94.35, 0, 0, 0, 0, 0, 'All matched']]);
 });

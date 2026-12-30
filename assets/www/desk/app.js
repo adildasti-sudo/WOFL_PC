@@ -517,21 +517,29 @@ function talabatImport() {
   const firstDay = tal.orders.map(o => o.day).sort()[0];
   for (const [o, x] of found) if (x.day >= firstDay && x.day <= lastDay) o.day = x.day;
   const posDays = new Set(tal.txns.map(x => x.day + '|' + x.branch));
+  // card only: several swipes can pay one till sale
+  const onDay = x => x.channel === channel && x.status === 'PAID' && orders.some(o => o.day === x.day && o.branch === x.branch);
+  const split = name === 'Card' ? books.splitSwipes(orders.filter(o => !o.cancelled && !found.has(o)), tal.txns.filter(x => onDay(x) && !used.has(x))) : [];
+  const splitOf = new Map(split.flatMap(g => g.orders.map(o => [o, g.x])));
+  for (const g of split) used.add(g.x);
+  const matchedOrder = o => found.has(o) || splitOf.has(o);
   const why = o => {
     if (rejected.has(o)) return 'You rejected the suggested match';
     if (!posDays.has(o.day + '|' + o.branch)) return 'POS report not imported for this day';
     const same = tal.txns.filter(x => x.day === o.day && x.branch === o.branch && x.status === 'PAID' && x.channel !== channel && Math.abs(x.total - o.subtotal) < 0.005);
+    if (near.has(o)) return `Check amount: POS ${near.get(o).txn_no} is ${money(near.get(o).total)}`;
     return same.length ? `Same amount rung as ${same.map(x => `${x.channel} ${x.txn_no}`).join(', ')}` : 'No POS sale with this amount';
   };
-  const missing = orders.filter(o => !o.cancelled && !found.has(o));
+  const missing = orders.filter(o => !o.cancelled && !matchedOrder(o));
   const otherChannel = orders.filter(o => found.has(o) && found.get(o).channel !== channel);
   // this aggregator's sales in the POS that the report does not have
   const extra = tal.txns.filter(x => x.channel === channel && x.status === 'PAID' && !used.has(x) && orders.some(o => o.day === x.day && o.branch === x.branch));
+  const near = books.nearAmounts(missing, extra);
   const days = new Map();
   for (const o of orders) {
     const k = o.day + '|' + o.branch, d = days.get(k) || { day: o.day, branch: o.branch, count: 0, matched: 0, gross: 0, commission: 0, net: 0, pending: 0, missing: 0 };
     d.pending += o.pending ? 1 : 0;
-    if (!o.cancelled) { d.count++; d.gross += o.subtotal; if (found.has(o)) d.matched++; else d.missing++; }
+    if (!o.cancelled) { d.count++; d.gross += o.subtotal; if (matchedOrder(o)) d.matched++; else d.missing++; }
     d.commission += o.commission; d.net += o.net;
     days.set(k, d);
   }
@@ -588,7 +596,7 @@ function talabatImport() {
     exportMatch.disabled = true;
     try {
       const days = list.map(d => d.day).sort(), [from, to] = [days[0], days[days.length - 1]];
-      const report = books.matchReport(name, orders.filter(o => !o.cancelled), found, missing.map(o => [o, why(o)]), extra, nice);
+      const report = books.matchReport(name, orders.filter(o => !o.cancelled), found, missing.map(o => [o, why(o)]), extra, nice, split);
       await window.woflExcel({ ...report, title: `${name} matching · ${nice(from)} to ${nice(to)}`, file: `${name}_matching_${from}_to_${to}` });
     } catch (e) { msg.textContent = `Could not create the file: ${e.message}`; }
     exportMatch.disabled = false;
@@ -596,12 +604,20 @@ function talabatImport() {
   const orderCols = [['Date', o => nice(o.day)], ['Time', o => o.time], ['Branch', o => o.branch || o.restaurant], ['Order ID', o => o.id], ['Amount', o => money(o.subtotal), 1]];
   const block = (title, rows, cols) => rows.length ? h('details', {}, h('summary', {}, `${title} (${rows.length})`), table(cols, rows)) : [];
   const count = orders.filter(o => !o.cancelled).length;
-  return [zone, h('div', { className: 'card' }, h('b', {}, `${found.size} of ${count} orders matched to POS sales`),
+  // what is left unmatched on each side of a branch day; within AED 1 the day's money agrees
+  const balance = d => {
+    const mine = x => x.day === d.day && x.branch === d.branch, a = missing.filter(mine), b = extra.filter(mine);
+    if (!a.length && !b.length) return 'All matched';
+    const gap = cents2(sum(a.map(o => o.subtotal)) - sum(b.map(x => +x.total)));
+    return Math.abs(gap) <= 1 ? 'Totals balance' : `Check: ${money(gap)}`;
+  };
+  return [zone, h('div', { className: 'card' }, h('b', {}, `${found.size + splitOf.size} of ${count} orders matched to POS sales`),
     unknown.length ? h('div', { className: 'grid' }, unknown) : [],
     ready ? [
-      table([['Date', d => nice(d.day)], ['Branch', d => d.branch], ['Orders', d => d.count, 1], ['Matched', d => d.matched, 1], ['Not matched', d => d.missing || '', 1], ['Gross', d => money(d.gross), 1], ['Commission', d => money(d.commission), 1], ['Net', d => money(d.net), 1], ['Sales change', d => d.change ? money(d.change) : '', 1],
+      table([['Date', d => nice(d.day)], ['Branch', d => d.branch], ['Orders', d => d.count, 1], ['Matched', d => d.matched, 1], ['Not matched', d => d.missing || '', 1], ['Unmatched totals', balance], ['Gross', d => money(d.gross), 1], ['Commission', d => money(d.commission), 1], ['Net', d => money(d.net), 1], ['Sales change', d => d.change ? money(d.change) : '', 1],
         ['Status', d => held(d) ? 'Not saved: last day in the file' : d.pending ? `Not saved: ${d.pending} orders not yet worked out by Talabat` : had(d) ? 'Replaces the saved statement' : 'New']], list),
       block(`${name} orders not found in POS`, missing, [...orderCols, ['Why', why]]),
+      block('Split payments to review', split, [['Date', g => nice(g.x.day)], ['Branch', g => g.x.branch], ['Transaction', g => g.x.txn_no], ['Order IDs', g => g.orders.map(o => o.id).join(', ')], ['Swipes', g => g.orders.map(o => money(o.subtotal)).join(' + ')], ['POS amount', g => money(g.x.total), 1]]),
       block(`POS ${name} sales not in this report`, extra, [['Date', x => nice(x.day)], ['Time', x => x.time], ['Branch', x => x.branch], ['Transaction', x => x.txn_no], ['Amount', x => money(x.total), 1]]),
       block('Matched, but under another channel in POS', otherChannel, [...orderCols, ['Transaction', o => found.get(o).txn_no], ['POS channel', o => found.get(o).channel]]),
       reviews.length ? h('details', { open: true }, h('summary', {}, `Split or combined card payments (${reviews.length}, ${waiting} to decide)`),

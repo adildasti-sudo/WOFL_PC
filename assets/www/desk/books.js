@@ -337,29 +337,63 @@ function reviewMatches(found, used, answers = {}) {
   return [...groups.values()];
 }
 
+// one card sale paid with 2 to 4 swipes: same branch and day, adding up to the sale (1 fils for rounding).
+// When several sets add up, the fewest swipes win, then the order IDs closest together.
+function splitSwipes(loose, spare) {
+  const cents = v => Math.round(v * 100), taken = new Set(), groups = [], open = new Set(spare.filter(x => +x.total > 0));
+  const spread = set => { const ids = set.map(o => +o.id); return Math.max(...ids) - Math.min(...ids) || 0; };
+  for (let size = 2; size <= 4; size++) for (const x of open) {
+    const pool = loose.filter(o => !taken.has(o) && o.subtotal > 0 && o.day === x.day && o.branch === x.branch);
+    let best = null;
+    const pick = (from, set, total) => {
+      if (set.length === size) { if (Math.abs(total - cents(x.total)) <= 1 && (!best || spread(set) < spread(best))) best = set; return; }
+      for (let i = from; i < pool.length; i++) if (total + cents(pool[i].subtotal) <= cents(x.total) + 1) pick(i + 1, [...set, pool[i]], total + cents(pool[i].subtotal));
+    };
+    pick(0, [], 0);
+    if (best) { best.forEach(o => taken.add(o)); open.delete(x); groups.push({ x, orders: best }); }
+  }
+  return groups;
+}
+
+// unmatched pairs of the same branch and day that are at most AED 1 apart, closest first
+function nearAmounts(loose, spare) {
+  const pairs = [], near = new Map(), used = new Set();
+  for (const o of loose) for (const x of spare) {
+    const gap = Math.abs(Math.round(o.subtotal * 100) - Math.round(x.total * 100));
+    if (+x.total > 0 && o.day === x.day && o.branch === x.branch && gap <= 100) pairs.push({ o, x, gap });
+  }
+  for (const p of pairs.sort((a, b) => a.gap - b.gap)) if (!near.has(p.o) && !used.has(p.x)) { near.set(p.o, p.x); used.add(p.x); }
+  return near;
+}
+
 // Aggregators export: totals by date and branch, then the orders behind them. missing = [order, reason] pairs.
-function matchReport(name, orders, found, missing, extra, date) {
+function matchReport(name, orders, found, missing, extra, date, split = []) {
   const cents = v => Math.round(v * 100) / 100, add = (list, f) => cents(list.reduce((a, x) => a + (+f(x) || 0), 0));
   const total = (head, rows, from, to = head.length) => ['Total', ...head.slice(1).map((_, i) => i + 1 >= from && i + 1 < to ? add(rows, r => r[i + 1]) : '')];
   const byDay = (a, b) => a.day.localeCompare(b.day) || String(a.branch).localeCompare(String(b.branch)) || String(a.time).localeCompare(String(b.time));
   const sheet = (title, head, rows, from, to, counts) => ({ name: title, head, rows, total: total(head, rows, from, to), counts });
   const matched = orders.filter(o => found.has(o)).sort(byDay);
   const loose = [...missing].sort((a, b) => byDay(a[0], b[0])), spare = [...extra].sort(byDay);
-  const keys = new Map([...matched, ...loose.map(m => m[0]), ...spare].map(x => [x.day + '|' + x.branch, x]));
+  const parts = [...split].sort((a, b) => byDay(a.x, b.x)), swipes = parts.flatMap(g => g.orders);
+  const keys = new Map([...matched, ...swipes, ...loose.map(m => m[0]), ...spare].map(x => [x.day + '|' + x.branch, x]));
   const summary = [...keys.values()].sort((a, b) => a.day.localeCompare(b.day) || String(a.branch).localeCompare(String(b.branch))).map(k => {
     const mine = x => x.day === k.day && x.branch === k.branch;
-    const m = matched.filter(mine), l = loose.map(x => x[0]).filter(mine), s = spare.filter(mine);
-    return [date(k.day), k.branch, m.length, add(m, o => o.subtotal), l.length, add(l, o => o.subtotal), s.length, add(s, x => x.total)];
+    const m = [...matched, ...swipes].filter(mine), l = loose.map(x => x[0]).filter(mine), s = spare.filter(mine);
+    const missed = add(l, o => o.subtotal), over = add(s, x => x.total), gap = cents(missed - over);
+    const status = !l.length && !s.length ? 'All matched' : Math.abs(gap) <= 1 ? 'Totals balance' : 'Check';
+    return [date(k.day), k.branch, m.length, add(m, o => o.subtotal), l.length, missed, s.length, over, gap, status];
   });
   const sheets = [
     sheet('Matched', ['Date', 'Time', 'Branch', 'Order ID', `${name} amount`, 'POS transaction', 'POS time', 'POS channel', 'POS amount', 'Difference'],
       matched.map(o => { const x = found.get(o); return [date(o.day), o.time, o.branch, o.id, o.subtotal, x.txn_no, x.time, x.channel, +x.total, cents(x.total - o.subtotal)]; }), 4),
     sheet('Not found in POS', ['Date', 'Time', 'Branch', 'Order ID', 'Amount', 'Why'], loose.map(([o, why]) => [date(o.day), o.time, o.branch, o.id, o.subtotal, why]), 4, 5),
     sheet('POS not in report', ['Date', 'Time', 'Branch', 'Transaction', 'Amount'], spare.map(x => [date(x.day), x.time, x.branch, x.txn_no, +x.total]), 4)];
+  if (parts.length) sheets.splice(1, 0, sheet('Split payments', ['Date', 'Branch', 'POS transaction', 'Order IDs', 'Swipes', 'Swipe total', 'POS amount'],
+    parts.map(g => [date(g.x.day), g.x.branch, g.x.txn_no, g.orders.map(o => o.id).join(', '), g.orders.length, add(g.orders, o => o.subtotal), +g.x.total]), 4));
   // the text columns between the amounts are not added up
   sheets[0].total = sheets[0].total.map((v, i) => [5, 6, 7].includes(i) ? '' : v);
-  const head = ['Date', 'Branch', 'Matched', 'Matched amount', 'Not found in POS', 'Not found amount', 'POS not in report', 'POS only amount'];
-  return { ...sheet('Summary', head, summary, 2, head.length, [2, 4, 6]), sheets };
+  const head = ['Date', 'Branch', 'Matched', 'Matched amount', 'Not found in POS', 'Not found amount', 'POS not in report', 'POS only amount', 'Difference', 'Status'];
+  return { ...sheet('Summary', head, summary, 2, head.length - 1, [2, 4, 6]), sheets };
 }
 
 function books({ setup, sales, bank, bills, cheques, statements }, to, log) {
@@ -849,6 +883,8 @@ books.terminalBranch = terminalBranch;
 books.matchReport = matchReport;
 books.deliverooReport = deliverooReport;
 books.matchOrders = matchOrders;
+books.splitSwipes = splitSwipes;
+books.nearAmounts = nearAmounts;
 books.reviewMatches = reviewMatches;
 books.matchName = matchName;
 books.bankStatement = bankStatement;

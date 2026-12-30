@@ -25,7 +25,7 @@
   const sifSlips = (batch, slips, lines) => batch.filter(l => l.method === 'WPS').map(l => ({ ...slips.find(s => s.id === l.payslip_id), paid_at: l.paid_at,
     part: +l.amount, before: lines.filter(x => x.payslip_id === l.payslip_id && x.batch < l.batch).reduce((t, x) => t + cents(x.amount), 0) / 100 }));
 
-  function view({ h, ok, pc, field, money, today, button, confirmButton, section, grid, drawer, run, list, lines, slips, isCash, employerOf, staff, sifPanel, month, runType, desk }) {
+  function view({ h, ok, pc, field, money, today, button, confirmButton, section, grid, drawer, run, list, lines, slips, isCash, employerOf, staff, sifPanel, month, runType, desk, editSlip, pay }) {
     const period = month + '-01', mine = lines.filter(l => l.period === period && l.run === runType);
     const slip = id => slips.find(s => s.id === id) || {}, sum = rows => rows.reduce((t, l) => t + cents(l.amount), 0) / 100;
     const open = list.map(s => ({ id: s.id, name: s.employee_name, code: s.employee_code, free: state(s, lines).free })).filter(r => r.free > 0);
@@ -76,11 +76,14 @@
       };
       const totals = METHODS.map(m => [m, sum(batch.filter(l => l.method === m))]).filter(x => x[1]).map(([m, v]) => `${m} ${money(v)}`).join(', ');
       return section(`Batch ${n}: AED ${money(sum(batch))} (${unpaid.length ? unpaid.length === batch.length ? 'not paid' : 'partly paid' : 'paid'})`, h('p', {}, totals),
-        grid([['Employee', l => slip(l.payslip_id).employee_name], ['Method', l => l.method], ['Amount', l => money(l.amount), 1], ['Paid on', l => l.paid_at || '—'],
+        grid([['Employee', l => slip(l.payslip_id).employee_name], ['Method', l => l.method],
+          ...pay.map(([, label]) => [label, l => money((slip(l.payslip_id).earnings.find(x => x.label === label) || {}).amount || 0), 1]),
+          ['Net pay', l => money(slip(l.payslip_id).net), 1], ['Amount', l => money(l.amount), 1], ['Paid on', l => l.paid_at || '—'],
+          ['Salary', l => button(l.paid_at ? 'View' : 'Edit', () => editSlip(slip(l.payslip_id)))],
           ['', l => l.paid_at ? confirmButton('Undo', async () => { ok(await pc.from('pay_lines').update({ paid_at: null }).eq('id', l.id)); })
             : confirmButton('Remove', async () => { ok(await pc.from('pay_lines').delete().eq('id', l.id)); })]], batch),
         h('div', { className: 'pr-toolbar' }, batch.some(l => l.method === 'WPS') ? button('WPS SIF file', () => sifPanel(sifSlips(batch, slips, lines))) : '', button('Batch list (Excel)', excel),
-          unpaid.length ? [dl, confirmButton(`Mark batch ${n} paid`, async () => {
+          unpaid.length ? [dl, confirmButton(`Process batch ${n}`, async () => {
             if (!date.value) throw new Error('Choose the payment date.');
             ok(await pc.from('pay_lines').update({ paid_at: date.value }).in('id', unpaid.map(l => l.id)));
           }, 'main')] : ''));

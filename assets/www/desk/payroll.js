@@ -11,6 +11,12 @@
   const cents = n => Math.round((+n || 0) * 100);
   const amount = (list, label) => (list.find(l => l.label === label) || {}).amount || '';
 
+  // the fixed monthly lines of a payslip, with the changed ones replaced; bonus, leave and the rest are kept
+  const withPay = (earnings, changes) => {
+    const fixed = PAY.map(([k, label]) => ({ label, amount: k in changes ? changes[k] : +amount(earnings, label) || 0 })).filter(l => l.amount);
+    return [...fixed, ...earnings.filter(l => !PAY.some(p => p[1] === l.label))];
+  };
+
   window.WoflPayroll = ({ h, ok, field, money, today, pc, desk }) => {
     month = month || today().slice(0, 7);
     let staff = [], slips = [], users = [], leave = [], employers = [], employersReady = false, provisions = null, note = '',
@@ -150,6 +156,32 @@
     const inputs = specs => specs.map(([k, label, type, value]) => { const [el, i] = field(label, type); if (type === 'number') i.step = '0.01'; i.value = value ?? ''; return [k, el, i, type]; });
     const group = (title, items) => h('fieldset', {}, h('legend', {}, title), items.flat());
 
+    // a batch line that covered everything left on a payslip follows the new net pay
+    async function keepBatch(s, save) {
+      const open = lines.filter(l => l.payslip_id === s.id && !l.paid_at);
+      if (open.length !== 1 || window.WoflBatches.state(s, lines).free > 0) return save();
+      const [line] = open;
+      ok(await pc.from('pay_lines').delete().eq('id', line.id));
+      try { await save(); }
+      finally {
+        const net = ok(await pc.from('payslips').select('net').eq('id', s.id).single()).net;
+        const paid = lines.filter(l => l.payslip_id === s.id && l.paid_at).reduce((t, l) => t + cents(l.amount), 0);
+        const left = (cents(net) - paid) / 100;
+        if (left > 0) ok(await pc.from('pay_lines').insert({ payslip_id: s.id, batch: line.batch, method: line.method, amount: left }));
+      }
+    }
+    // unpaid salary payslips of one person, from a month onwards, take the changed components
+    async function followPay(code, changes, from, except) {
+      if (!Object.keys(changes).length) return;
+      for (const x of slips.filter(x => x.employee_code === code && x.id !== except && !x.paid_at && (x.run || 'Salary') === 'Salary' && x.period >= from)) {
+        await keepBatch(x, async () => {
+          ok(await pc.from('payslips').update({ earnings: withPay(x.earnings, changes) }).eq('id', x.id));
+          if (ready) ok(await pc.rpc('pay_apply', { p_slip: x.id }));
+        });
+      }
+    }
+    const thisMonth = () => today().slice(0, 7) + '-01';
+
     function editSlip(s) {
       if (s.paid_at) return drawer(s.employee_name, facts([['Status', 'Paid on ' + s.paid_at], ['Gross', money(s.gross)],
         ...s.earnings.map(l => [l.label, money(l.amount)]), ...s.deductions.map(l => [l.label, '- ' + money(l.amount)]), ['Net pay', 'AED ' + money(s.net)]]),
@@ -158,17 +190,22 @@
         ['cut', CUT, 'number', amount(s.deductions, CUT)]]);
       made[0][2].step = '0.5';
       const put = (lines, label, v) => [...lines.filter(l => l.label !== label), ...(+v ? [{ label, amount: +v }] : [])];
+      const person = (s.run || 'Salary') === 'Salary' && staff.find(e => e.employee_code === s.employee_code);
+      const fixed = person ? inputs(PAY.map(([k, label]) => [k, label, 'number', amount(s.earnings, label)])) : [];
       // scheduled lines: every schedule due this month, including one skipped here
       const mine = !ready || s.run === 'Separate' ? [] : schedules.filter(x => x.employee_code === s.employee_code && (s.deductions.some(l => l.schedule_id === x.id) || skips.some(k => k.schedule_id === x.id && k.period === s.period)));
       const taken = x => (s.deductions.find(l => l.schedule_id === x.id) || {}).amount || 0;
       const planned = inputs(mine.map(x => [x.id, `${x.title} this month`, 'number', taken(x)]));
-      drawer(`${s.employee_name}, ${monthName(month)}`, [group('Adjustments', made.map(x => x[1])),
+      drawer(`${s.employee_name}, ${monthName(month)}`, [fixed.length ? group(s.period >= thisMonth() ? 'Monthly pay (also updates the employee profile)' : 'Monthly pay (this past month only)', fixed.map(x => x[1])) : '',
+        group('Adjustments', made.map(x => x[1])),
         mine.length ? group('Loans and deductions (0 skips this month)', planned.map(x => x[1])) : '',
         section('This payslip', facts([...s.earnings.map(l => [l.label, money(l.amount)]), ...s.deductions.map(l => [l.label, '- ' + money(l.amount)]),
           ...(+s.lop_amount ? [['Unpaid days', '- ' + money(s.lop_amount)]] : []), ['Net pay', 'AED ' + money(s.net)]]))], [
         button('Save changes', () => run(async () => {
           const v = Object.fromEntries(made.map(([k, , i]) => [k, i.value]));
-          ok(await pc.from('payslips').update({ lop_days: +v.lop || 0, earnings: put(s.earnings, EXTRA, v.extra),
+          const changes = Object.fromEntries(fixed.filter(([k, , i]) => cents(i.value) !== cents(amount(s.earnings, PAY.find(p => p[0] === k)[1]))).map(([k, , i]) => [k, +i.value || 0]));
+          await keepBatch(s, async () => {
+          ok(await pc.from('payslips').update({ lop_days: +v.lop || 0, earnings: put(Object.keys(changes).length ? withPay(s.earnings, changes) : s.earnings, EXTRA, v.extra),
             // scheduled lines come off first and are worked out again below, so a month with little or no pay still saves
             deductions: put(s.deductions.filter(l => !ready || !l.schedule_id), CUT, v.cut) }).eq('id', s.id));
           // only a changed figure is kept as this month's own amount
@@ -177,6 +214,11 @@
             ok(await pc.from('pay_skips').upsert({ schedule_id: id, period: s.period, amount: Math.max(0, +i.value || 0) }, { onConflict: 'schedule_id,period' }));
           }
           if (ready && s.run !== 'Separate') ok(await pc.rpc('pay_apply', { p_slip: s.id }));
+          });
+          if (s.period >= thisMonth() && Object.keys(changes).length) {
+            ok(await pc.from('pay_employees').update(changes).eq('id', person.id));
+            await followPay(s.employee_code, changes, s.period, s.id);
+          }
         }), 'main'),
         s.earnings.some(l => HELD.includes(l.label)) && s.run !== 'Separate' ? confirmButton('Remove leave and ticket', async () => {
           ok(await pc.from('payslips').update({ earnings: s.earnings.filter(l => !HELD.includes(l.label)) }).eq('id', s.id)); }) : '',
@@ -236,6 +278,7 @@
           if (employersReady) row.employer = firm.value || null;
           if (!row.employee_code || !row.employee_name) throw new Error('Type the employee ID and name.');
           ok(await (e.id ? pc.from('pay_employees').update(row).eq('id', e.id) : pc.from('pay_employees').insert(row)));
+          if (e.id) await followPay(e.employee_code, Object.fromEntries(PAY.filter(([k]) => cents(row[k]) !== cents(e[k])).map(([k]) => [k, row[k]])), thisMonth());
         }), 'main'));
     }
 
@@ -444,10 +487,10 @@
             if (!paidOn.value) throw new Error('Choose the payment date.');
             ok(await pc.from('payslips').update({ paid_at: paidOn.value }).in('id', unpaid.map(s => s.id)));
           }, 'main')) : '',
-        ...(batched && list.length ? window.WoflBatches.view({ h, ok, pc, field, money, today, button, confirmButton, section, grid, drawer, run, list, lines, slips, staff, employerOf, sifPanel, month, runType, isCash: window.WoflSif.isCash, desk }) : []),
-        list.length ? grid([['Employee', s => person(s.employee_name, s.employee_code)], ['Gross', s => money(s.gross), 1], ['Unpaid days', s => String(+s.lop_days || '—'), 1],
+        ...(batched && list.length ? window.WoflBatches.view({ h, ok, pc, field, money, today, button, confirmButton, section, grid, drawer, run, list, lines, slips, staff, employerOf, sifPanel, month, runType, editSlip, pay: PAY, isCash: window.WoflSif.isCash, desk }) : []),
+        list.length ? grid([['Employee', s => person(s.employee_name, s.employee_code)], ...PAY.map(([, label]) => [label, s => money(amount(s.earnings, label) || 0), 1]), ['Gross', s => money(s.gross), 1], ['Unpaid days', s => String(+s.lop_days || '—'), 1],
           ['Deductions', s => money(s.total_deductions), 1], ['Net pay', s => h('b', {}, money(s.net)), 1], ['Balance', s => money(bal(s).balance), 1], ['Status', s => badge(s.paid_at ? 'Paid' : bal(s).paid ? 'Part paid' : s.published_at ? 'Sent' : 'Draft')]], list, editSlip,
-          ['Total', money(sumOf(list, 'gross')), '', money(sumOf(list, 'total_deductions')), money(sumOf(list, 'net')), money(sumOf(list.map(s => ({ n: bal(s).balance })), 'n')), ''])
+          ['Total', ...PAY.map(([, label]) => money(sumOf(list.map(s => ({ n: amount(s.earnings, label) || 0 })), 'n'))), money(sumOf(list, 'gross')), '', money(sumOf(list, 'total_deductions')), money(sumOf(list, 'net')), money(sumOf(list.map(s => ({ n: bal(s).balance })), 'n')), ''])
           : empty(runType === 'Salary' ? `No pay run for ${monthName(month)} yet. Create one from your active employees.` : `Nothing in a separate run for ${monthName(month)}. Open a record under Leave and tickets and choose Pay in a separate run.`)];
     }
 
