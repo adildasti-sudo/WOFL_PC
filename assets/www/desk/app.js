@@ -587,6 +587,7 @@ function talabatImport() {
       block(`${name} orders not found in POS`, missing, [...orderCols, ['Why', why]]),
       block(`POS ${name} sales not in this report`, extra, [['Date', x => nice(x.day)], ['Time', x => x.time], ['Branch', x => x.branch], ['Transaction', x => x.txn_no], ['Amount', x => money(x.total), 1]]),
       block('Matched, but under another channel in POS', otherChannel, [...orderCols, ['Transaction', o => found.get(o).txn_no], ['POS channel', o => found.get(o).channel]]),
+      block('Split or combined card payments, please check', orders.filter(o => found.get(o)?.note), [...orderCols, ['How it matched', o => found.get(o).note]]),
       block('All matched orders', orders.filter(o => found.has(o)), [...orderCols, ['Transaction', o => found.get(o).txn_no], ['POS time', o => found.get(o).time]]),
     ] : h('p', { className: 'msg' }, 'Choose the branch and channel to see the matching.'),
     name === 'Careem' ? h('label', { className: 'pick' }, h('input', { type: 'checkbox', checked: !!tal.lastComplete, onchange: e => { tal.lastComplete = e.target.checked; draw(); } }), `${nice(lastDay)} is complete: the report was downloaded after that day ended`) : [],

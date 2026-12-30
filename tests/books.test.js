@@ -250,3 +250,33 @@ test('matching export: totals for matched, not found and POS only', () => {
   assert.deepStrictEqual(r.sheets.map(s => s.total[0] === 'Total' && s.rows.length), [1, 1, 1]);
   assert.deepStrictEqual(r.sheets[0].total, ['Total', '', '', '', 10, '', '', '', 10, 0]);
 });
+
+test('card: a split bill and one charge for several sales are matched', () => {
+  const charge = (id, subtotal) => ({ id, branch: 'A', day: '2026-12-28', time: '', subtotal, less: 0, cancelled: false });
+  const sale = (txn_no, total, time) => ({ txn_no, branch: 'A', day: '2026-12-28', time, total, channel: 'CARD', status: 'PAID' });
+  const orders = [charge('1', 89.25), charge('2', 89.25), charge('3', 197), charge('4', 20)];
+  const sales = [sale('s1', 178.5, '14:30'), sale('s2', 170, '18:15'), sale('s3', 27, '20:04'), sale('s4', 5, '18:10'), sale('s5', 9, '18:10'), sale('s6', 6, '22:49')];
+  const { found, used } = books.matchOrders(orders, sales, 'CARD');
+  assert.equal(found.size, 4);
+  assert.equal(used.size, 6);
+  assert.equal(found.get(orders[0]).total, 89.25);
+  assert.equal(found.get(orders[2]).txn_no, 's2 + s3');
+  assert.equal(found.get(orders[3]).txn_no, 's4 + s5 + s6');
+});
+
+test('card: amounts that do not add up stay unmatched, and other channels are not combined', () => {
+  const order = { id: '1', branch: 'A', day: '2026-12-28', time: '', subtotal: 30, less: 0, cancelled: false };
+  const sale = (total, channel) => ({ txn_no: String(total), branch: 'A', day: '2026-12-28', time: '10:00', total, channel, status: 'PAID' });
+  assert.equal(books.matchOrders([order], [sale(10, 'CARD'), sale(19, 'CARD')], 'CARD').found.size, 0);
+  assert.equal(books.matchOrders([order], [sale(10, 'CAREEM'), sale(20, 'CAREEM')], 'CAREEM').found.size, 0);
+});
+
+test('card: swapping equal amounts leaves no sale uncounted', () => {
+  const charge = (id, subtotal) => ({ id, branch: 'A', day: '2026-12-28', time: '', subtotal, less: 0, cancelled: false });
+  const sale = (txn_no, total, time) => ({ txn_no, branch: 'A', day: '2026-12-28', time, total, channel: 'CARD', status: 'PAID' });
+  const orders = [charge('1', 9), charge('2', 15)], sales = [sale('far', 9, '18:10'), sale('near', 9, '13:00'), sale('six', 6, '18:11')];
+  const { found, used } = books.matchOrders(orders, sales, 'CARD');
+  assert.equal(found.get(orders[1]).txn_no, 'far + six');
+  assert.equal(found.get(orders[0]).txn_no, 'near');
+  assert.equal(used.size, 3);
+});

@@ -273,7 +273,53 @@ function matchOrders(orders, txns, channel) {
   }
   const found = new Map(), used = new Set();
   for (const p of pairs.sort((a, b) => a.rank - b.rank)) if (!found.has(p.o) && !used.has(p.x)) { found.set(p.o, p.x); used.add(p.x); }
+  if (/card/i.test(channel)) matchParts(orders, txns, channel, found, used);
   return { found, used };
+}
+
+// Card only, after the one-to-one pass: a bill split over two or three charges, or two or three sales paid in one charge.
+// Same branch and day, exact to the fils; the fewest parts first, then the sales closest in time.
+function matchParts(orders, txns, channel, found, used) {
+  const cents = v => Math.round(v * 100), mins = x => +String(x.time || '00:00').slice(0, 2) * 60 + +String(x.time || '00:00').slice(3, 5);
+  const freeOrders = o => orders.filter(a => !a.cancelled && !found.has(a) && a.branch === o.branch && a.day === o.day);
+  const freeSales = k => txns.filter(x => !used.has(x) && x.status === 'PAID' && x.channel === channel && x.branch === k.branch && x.day === k.day);
+  // every set of n items whose amounts add to the target; the one with the lowest score wins
+  const pick = (items, n, target, value, score) => {
+    let best = null, low = Infinity;
+    const walk = (from, chosen, left) => {
+      if (chosen.length === n) { if (!left && score(chosen) < low) { low = score(chosen); best = chosen; } return; }
+      for (let i = from; i < items.length; i++) if (cents(value(items[i])) <= left) walk(i + 1, [...chosen, items[i]], left - cents(value(items[i])));
+    };
+    walk(0, [], target);
+    return best;
+  };
+  const spread = list => Math.max(...list.map(mins)) - Math.min(...list.map(mins));
+  for (const n of [2, 3]) {
+    // one POS sale, several charges
+    for (const x of txns) {
+      if (used.has(x) || x.status !== 'PAID' || x.channel !== channel || !(x.total > 0)) continue;
+      const parts = pick(freeOrders(x), n, cents(x.total), o => o.subtotal, () => 0);
+      if (!parts) continue;
+      for (const o of parts) found.set(o, { ...x, total: o.subtotal, note: `${x.txn_no} (${(+x.total).toFixed(2)}) paid in ${n} card charges` });
+      used.add(x);
+    }
+    // one charge, several POS sales
+    for (const o of orders) {
+      if (o.cancelled || found.has(o)) continue;
+      const sales = pick(freeSales(o), n, cents(o.subtotal), x => +x.total, spread);
+      if (!sales) continue;
+      // equal amounts are interchangeable: take the one nearest the other parts
+      for (let i = 0; i < sales.length; i++) for (const [p, x] of found) {
+        const swapped = sales.map((s, j) => j === i ? x : s);
+        if (x.note || p.branch !== o.branch || x.day !== o.day || sales.includes(x) || !used.has(x) || cents(+x.total) !== cents(+sales[i].total) || spread(swapped) >= spread(sales)) continue;
+        found.set(p, sales[i]); used.add(sales[i]); sales[i] = x;
+      }
+      sales.sort((a, b) => mins(a) - mins(b));
+      found.set(o, { ...sales[0], txn_no: sales.map(x => x.txn_no).join(' + '), total: cents(o.subtotal) / 100,
+        note: `One card charge for ${n} sales: ${sales.map(x => `${x.time} ${(+x.total).toFixed(2)}`).join(', ')}` });
+      for (const x of sales) used.add(x);
+    }
+  }
 }
 
 // Aggregators export: totals by date and branch, then the orders behind them. missing = [order, reason] pairs.
