@@ -1306,6 +1306,7 @@ function vendorBills(vendor, row, po) {
 }
 
 const screens = {
+  'Sign documents': () => window.WoflSign({ h }),
   Payroll: () => window.WoflPayroll({ h, ok, field, table, money, today, pc, desk: { sb, saveSetup, reload, setup: () => setup,
     // the monthly cashflow's daily balances, with the payroll screen's unsaved lines applied
     cash: (m, draft) => plan && books.monthly({ setup: { ...setup, suppliers }, bank, bills, cheques: cheques || [] }, draft(plan), budget || [], m, today()).days } }),
