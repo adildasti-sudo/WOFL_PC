@@ -1,4 +1,4 @@
-/* Sign documents. Everything happens on this device; signed files go to a folder the user picks (e.g. OneDrive), never the database. */
+/* Sign documents. Everything happens on this device; signed files go straight to Google Drive, never the database. */
 window.WoflSign = (() => {
   let root; // kept between redraws, so a half-signed document is not lost
   const KEY = 'wofl-sign-', load = src => window[src[1]] ? Promise.resolve() : new Promise((ok, no) => document.head.append(Object.assign(document.createElement('script'), { src: src[0], onload: ok, onerror: () => no(new Error('Could not load ' + src[0])) })));
@@ -26,14 +26,6 @@ window.WoflSign = (() => {
     return doc.save();
   }
 
-  // the chosen folder is remembered on this computer
-  const store = (mode, job) => new Promise((ok, no) => {
-    const open = indexedDB.open('wofl-sign', 1);
-    open.onupgradeneeded = () => open.result.createObjectStore('kv');
-    open.onerror = () => no(open.error);
-    open.onsuccess = () => { const r = job(open.result.transaction('kv', mode).objectStore('kv')); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); };
-  });
-  const allow = async dir => await dir.queryPermission({ mode: 'readwrite' }) === 'granted' || await dir.requestPermission({ mode: 'readwrite' }) === 'granted';
   // writing as a picture keeps any language readable in the PDF
   function words(text, font = '400 64px Museo, sans-serif') {
     const c = document.createElement('canvas'), g = c.getContext('2d');
@@ -52,14 +44,13 @@ window.WoflSign = (() => {
 @media(max-width:700px){.sg-work{grid-template-columns:minmax(0,1fr)}.sg-side{position:static;max-height:none}}`;
   const TOOLS = { Signature: 0.24, Initials: 0.1, Stamp: 0.22, 'Date signed': 0.16, Name: 0.22, Text: 0.22, Tick: 0.035 };
 
-  function build({ h }) {
-    let bytes = null, pdf = null, items = [], chosen = null, armed = null, zoom = 100, folder = null, ticket = 0;
-    const canFolder = !!window.showDirectoryPicker && !window.Android;
+  function build({ h, sb }) {
+    let bytes = null, pdf = null, items = [], chosen = null, armed = null, zoom = 100, ticket = 0;
     const ink = Object.fromEntries(['Signature', 'Initials', 'Stamp'].map(k => [k, remembered(k)]));
     const msg = h('p', { className: 'msg', role: 'status' }), say = t => { msg.textContent = t; };
     const safe = job => async e => { try { await job(e); } catch (err) { if (err.name !== 'AbortError') say(err.message); } };
     const button = (text, onclick, className = '') => h('button', { type: 'button', textContent: text, onclick: safe(onclick), className });
-    const view = h('div', { className: 'sg-view' }), tools = h('div', {}), pad = h('div', {}), selected = h('div', {}), saved = h('div', {}), place_ = h('span', {});
+    const view = h('div', { className: 'sg-view' }), tools = h('div', {}), pad = h('div', {}), selected = h('div', {}), saved = h('div', {});
     const fileName = h('input', { type: 'text', ariaLabel: 'File name', placeholder: 'File name' });
     const person = h('input', { type: 'text', ariaLabel: 'Your name', placeholder: 'Your name', value: remembered('name') || '', onchange: () => remember('name', person.value) });
 
@@ -177,56 +168,43 @@ window.WoflSign = (() => {
     async function finish() {
       if (!pdf || !items.length) return say(pdf ? 'Add at least one field first.' : 'Open a document first.');
       const base = (fileName.value.trim() || 'Signed document').replace(/[\\/:*?"<>|]/g, '-').replace(/\.pdf$/i, '');
-      if (canFolder && !folder) await chooseFolder();
-      if (folder && !await allow(folder)) return say('Allow access to the folder to save.');
       say('Saving…');
-      const blob = await signed();
-      if (folder) {
-        const month = new Date().toLocaleDateString('en-CA').slice(0, 7), dir = await folder.getDirectoryHandle(month, { create: true });
-        let name = base + '.pdf';
-        for (let n = 2; await dir.getFileHandle(name).then(() => true, () => false); n++) name = `${base} (${n}).pdf`;
-        const w = await (await dir.getFileHandle(name, { create: true })).createWritable(); await w.write(blob); await w.close();
-        say(`Saved to ${folder.name} › ${month} › ${name}`); await list();
-        return;
+      const blob = await signed(), month = new Date().toLocaleDateString('en-CA').slice(0, 7);
+      try {
+        const done = await cloud('save=' + encodeURIComponent(`${month}/${base}.pdf`), blob);
+        say(`Saved to Google Drive › WOFL Signed › ${month} › ${done.name}`); await list();
+      } catch (err) {
+        // never lose the signed work: keep a copy on this device
+        download(blob, base + '.pdf'); say(`Not saved to Google Drive (${err.message}). A copy was saved on this device instead.`);
       }
-      const file = new File([blob], base + '.pdf', { type: blob.type });
-      if (!window.Android && navigator.canShare?.({ files: [file] })) { await navigator.share({ files: [file] }); return say('Shared.'); }
-      const url = URL.createObjectURL(blob), a = h('a', { href: url, download: file.name });
-      document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
-      say(window.Android ? 'Choose OneDrive in the save window.' : 'Downloaded.');
     }
 
-    async function chooseFolder() {
-      folder = await showDirectoryPicker({ id: 'wofl-signed', mode: 'readwrite' });
-      await store('readwrite', s => s.put(folder, 'folder'));
-      showFolder(); await list();
+    async function cloud(query, body) {
+      const { data, error } = await sb.functions.invoke('gdrive?' + query, body ? { body } : { method: 'GET' });
+      if (error) throw new Error((await error.context?.json?.().catch(() => null))?.error || error.message);
+      return data;
     }
-    // signed files, newest first, read straight from the folder
+    function download(blob, name) {
+      const url = URL.createObjectURL(blob), a = h('a', { href: url, download: name });
+      document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
+    }
     async function list() {
-      if (!folder || !await allow(folder)) return;
-      const files = [];
-      const walk = async (dir, depth) => { for await (const x of dir.values()) {
-        if (x.kind === 'file' && /\.pdf$/i.test(x.name)) files.push(await x.getFile());
-        else if (x.kind === 'directory' && depth && /^\d{4}-\d\d$/.test(x.name)) await walk(x, depth - 1);
-      } };
-      await walk(folder, 1);
-      files.sort((a, b) => b.lastModified - a.lastModified);
+      const { files } = await cloud('list=1');
       const rows = h('div', {}), search = h('input', { type: 'text', placeholder: 'Search documents', ariaLabel: 'Search documents', oninput: () => show() });
       const show = () => rows.replaceChildren(...files.filter(f => f.name.toLowerCase().includes(search.value.toLowerCase())).slice(0, 50).map(f =>
-        h('div', { className: 'bar' }, button('Open', () => window.open(URL.createObjectURL(f))), h('span', {}, `${f.name} · ${new Date(f.lastModified).toLocaleDateString('en-GB')}`))));
+        h('div', { className: 'bar' }, button('Download', async () => download(new Blob([await cloud('get=' + encodeURIComponent(f.id))], { type: 'application/pdf' }), f.name)),
+          h('span', {}, `${f.name} · ${new Date(f.day).toLocaleDateString('en-GB')}`))));
       show();
       saved.replaceChildren(h('div', { className: 'card' }, h('h3', {}, `Signed documents (${files.length})`), search, rows));
     }
-    const showFolder = () => place_.replaceChildren(...(canFolder ? [button(folder ? `Folder: ${folder.name}` : 'Choose OneDrive folder', chooseFolder), folder ? button('Show documents', list) : ''] : []));
 
     const input = h('input', { type: 'file', accept: 'application/pdf,image/png,image/jpeg', hidden: true, onchange: safe(() => open(input.files[0])) });
     const dropZone = h('div', { className: 'card sg-drop', ondragover: e => e.preventDefault(), ondrop: safe(e => { e.preventDefault(); return open(e.dataTransfer.files[0]); }) },
       h('b', {}, 'Drop a PDF or picture here '), button('Choose document', () => input.click(), 'main'), input);
     const zoomBy = step => { zoom = Math.min(160, Math.max(50, zoom + step)); for (const p of view.children) p.style.width = zoom + '%'; };
-    if (canFolder) store('readonly', s => s.get('folder')).then(d => { folder = d || null; showFolder(); }).catch(() => {});
-    showFolder(); drawTools();
+    drawTools(); list().catch(err => say(`Google Drive is not connected: ${err.message}`));
     return h('div', { className: 'sg' }, h('style', { textContent: CSS }), dropZone,
-      h('div', { className: 'card sg-top' }, fileName, button('−', () => zoomBy(-10)), button('+', () => zoomBy(10)), place_, button('Finish and save', finish, 'main')),
+      h('div', { className: 'card sg-top' }, fileName, button('−', () => zoomBy(-10)), button('+', () => zoomBy(10)), button('Refresh documents', list), button('Finish and save', finish, 'main')),
       msg, h('div', { className: 'sg-work' }, h('div', { className: 'card sg-side' }, h('h3', {}, 'Fields'), person, h('p', {}), tools, selected, pad), view), saved);
   }
 
