@@ -1439,7 +1439,24 @@ function vendorBills(vendor, row, po) {
     if (row && owing(row) > 0) f.lastChild.append(h('button', { type: 'button', onclick: () => { tab = 'Bank'; draw({ day: today(), account: setup.accounts[0].name, type: 'Supplier payment',
       category: suppliers.find(s => s.name === row.supplier)?.category, site: row.branch, payee: row.supplier, ref: row.invoice_no, money_out: owing(row) }); } }, 'Pay ' + money(owing(row))));
     const list = bills.filter(x => x.supplier === vendor.name).sort((a, b) => (owing(a) <= 0) - (owing(b) <= 0) || dueDate(a).localeCompare(dueDate(b)));
-    return [h('h3', {}, row ? 'Edit bill' : 'Bills'), ...(row || mode ? [f] : []), table([['Invoice', r => r.invoice_no], ['Due', r => nice(dueDate(r))], ['Amount', r => money(r.amount), 1], ['Owing', r => money(owing(r)), 1], ['Status', billStatus]], list, draw)];
+     return [h('h3', {}, row ? 'Edit bill' : 'Bills'), ...(row || mode ? [f] : []), table([['Invoice', r => r.invoice_no], ['Due', r => nice(dueDate(r))], ['Amount', r => money(r.amount), 1], ['Owing', r => money(owing(r)), 1], ['Status', billStatus]], list, draw)];
+}
+function vendorErpHistory(vendor) {
+  if (!vendor?.id) return [h('p', { className: 'msg' }, 'Save this vendor first to connect ERP purchase orders, bills and payment history.')];
+  const id = String(vendor.id), orders = (erpProcurement.orders || []).filter(x => String(x.vendor_id) === id), bills_ = (erpProcurement.bills || []).filter(x => String(x.vendor_id) === id), statuses = new Map((erpProcurement.paymentStatus || []).map(x => [x.vendor_bill_id, x])), matches = new Map((erpProcurement.billMatches || []).map(x => [x.vendor_bill_id, x]));
+  const goProcurement = label => h('button', { type: 'button', onclick: () => { tab = 'Procurement'; mode = ''; draw(); } }, label);
+  const poRows = orders.map(o => ({ ...o, branch: branchName(o.branch_id), state: h('span', { className: 'status-badge ' + (o.status === 'approved' ? 'good' : o.status === 'rejected' || o.status === 'cancelled' ? 'muted' : 'warn') }, o.status) }));
+  const billRows = bills_.map(b => { const s = statuses.get(b.id), m = matches.get(b.id); return { ...b, branch: branchName(b.branch_id), outstanding: s ? +s.outstanding_amount : +b.total_amount, match: m?.match_state || 'Not matched', state: h('span', { className: 'status-badge ' + (b.status === 'posted' ? 'good' : b.status === 'rejected' || b.status === 'cancelled' || b.status === 'void' ? 'muted' : 'warn') }, b.status), action: b.status === 'approved' ? h('button', { type: 'button', onclick: async () => { if (!confirm(`Post ${b.invoice_no} to Accounts Payable?`)) return; try { ok(await sb.schema('acct').rpc('post_vendor_bill', { p_bill_id: b.id })); await Promise.all([loadProcurement(), loadJournal()]); draw(); } catch (e) { alert(e.message || String(e)); } } }, 'Post') : b.status === 'posted' ? h('span', { className: 'status-badge good' }, 'Posted') : '' }; });
+  const paymentRows = (erpProcurement.payments || []).filter(p => bills_.some(b => b.id === p.vendor_bill_id)).map(p => {
+    const bankRow = (bank || []).find(x => String(x.id) === String(p.bank_id)), chequeRow = (cheques || []).find(x => String(x.id) === String(p.cheque_id));
+    return { ...p, invoice: bills_.find(b => b.id === p.vendor_bill_id)?.invoice_no || p.vendor_bill_id, source: bankRow ? `Bank · ${bankRow.ref || bankRow.account || bankRow.id}` : chequeRow ? `Cheque · ${chequeRow.cheque_no || chequeRow.id}` : 'Payment source', state: h('span', { className: 'status-badge ' + (p.status === 'allocated' ? 'good' : 'muted') }, p.status) };
+  });
+  const creditRows = (credits || []).filter(c => c.supplier === vendor.name);
+  const recordCredit = h('button', { type: 'button', onclick: () => { mode = 'Record Credit Note'; draw(); } }, 'Record credit note');
+  return [h('details', { className: 'card vendor-panel', open: true }, h('summary', {}, `ERP purchase orders · ${poRows.length}`), poRows.length ? table([['PO', r => r.po_no], ['Ordered', r => nice(r.ordered_on)], ['Branch', r => r.branch], ['Total', r => money(r.total_amount), 1], ['Status', r => r.state]], poRows) : h('p', { className: 'msg' }, 'No ERP purchase orders for this vendor yet.'), goProcurement('Open purchase request workflow')),
+    h('details', { className: 'card vendor-panel', open: true }, h('summary', {}, `ERP bills & posting · ${billRows.length}`), billRows.length ? table([['Invoice', r => r.invoice_no], ['Invoice date', r => nice(r.invoice_date)], ['Due', r => r.due_date ? nice(r.due_date) : '—'], ['Branch', r => r.branch], ['Total', r => money(r.total_amount), 1], ['Outstanding', r => money(r.outstanding), 1], ['Match', r => r.match], ['Status', r => r.state], ['', r => r.action]], billRows) : h('p', { className: 'msg' }, 'No ERP vendor bills for this vendor yet.'), goProcurement('Open bill and receipt controls')),
+    h('details', { className: 'card vendor-panel' }, h('summary', {}, `ERP payments · ${paymentRows.length}`), paymentRows.length ? table([['Invoice', r => r.invoice], ['Paid on', r => nice(r.paid_on)], ['Source', r => r.source], ['Amount', r => money(r.amount), 1], ['Status', r => r.state]], paymentRows) : h('p', { className: 'msg' }, 'No ERP payment allocations for this vendor yet.'), goProcurement('Open payment allocation')),
+    h('details', { className: 'card vendor-panel' }, h('summary', {}, `Credit notes · ${creditRows.length}`), creditRows.length ? table([['Credit note', r => r.invoice_no], ['Date', r => nice(r.day)], ['Against bill', r => r.credit_of], ['Amount', r => money(Math.abs(r.amount)), 1], ['Notes', r => r.notes || '—']], creditRows) : h('p', { className: 'msg' }, 'No credit notes recorded for this vendor yet.'), recordCredit)];
 }
 
 const screens = {
@@ -2081,7 +2098,23 @@ const screens = {
     if (row) {
       const back = h('button', { type: 'button', onclick: () => { openVendor = ''; draw(); } }, 'All vendors');
       if (!row.id) return [back, h('h3', {}, `${row.name}: save to add bills`), f, ...note];
-      return [back, h('h3', {}, row.name), ...note, ...actions(), ...(mode ? [] : vendorBills(row, bill)), h('details', { className: 'card' }, h('summary', {}, 'Vendor details'), note2, f), ...statement(row), pettyPurchases(row), mergeBox(row)];
+      const erpBills = (erpProcurement.bills || []).filter(x => String(x.vendor_id) === String(row.id));
+      const erpOrders = (erpProcurement.orders || []).filter(x => String(x.vendor_id) === String(row.id));
+      const erpPayments = (erpProcurement.payments || []).filter(x => erpBills.some(b => b.id === x.vendor_bill_id));
+      const creditCount = (credits || []).filter(x => x.supplier === row.name).length;
+      const legacyOutstanding = sum(bills.filter(x => x.supplier === row.name).map(owing));
+      const summary = h('div', { className: 'vendor-summary' },
+        h('div', { className: 'vendor-stat' }, h('span', {}, 'ERP purchase orders'), h('strong', {}, String(erpOrders.length))),
+        h('div', { className: 'vendor-stat' }, h('span', {}, 'ERP bills'), h('strong', {}, String(erpBills.length))),
+        h('div', { className: 'vendor-stat' }, h('span', {}, 'ERP payments'), h('strong', {}, String(erpPayments.length))),
+        h('div', { className: 'vendor-stat' }, h('span', {}, 'Legacy balance'), h('strong', {}, money(legacyOutstanding))),
+        h('div', { className: 'vendor-stat' }, h('span', {}, 'Credit notes'), h('strong', {}, String(creditCount))));
+      const actionPanel = h('details', { className: 'card vendor-panel', open: !!mode }, h('summary', {}, mode ? `Vendor actions · ${mode}` : 'Vendor actions'), ...actions());
+      const legacyBillsPanel = h('details', { className: 'card vendor-panel' }, h('summary', {}, `Legacy bills · ${bills.filter(x => x.supplier === row.name).length}`), ...vendorBills(row, bill));
+      const detailsPanel = h('details', { className: 'card vendor-panel' }, h('summary', {}, 'Vendor details'), note2, f);
+      const statementPanel = h('details', { className: 'card vendor-panel' }, h('summary', {}, 'Legacy account statement'), ...statement(row));
+      const pettyPanel = h('details', { className: 'card vendor-panel' }, h('summary', {}, 'Petty Cash purchases'), pettyPurchases(row));
+      return [back, h('h3', {}, row.name), summary, ...note, actionPanel, ...(mode ? [] : [...vendorErpHistory(row), legacyBillsPanel, detailsPanel, statementPanel, pettyPanel, mergeBox(row)])];
     }
     const extra = (petty || []).filter(v => !suppliers.some(s => linked(s) === v))
       .map(v => ({ name: v.name, ...details(v), petty_id: v.id, terms_days: 0 }));
