@@ -59,7 +59,7 @@
     return { sheet: sheet.name, batch };
   };
 
-  function view({ h, money, button, section, grid, stat, run, desk, month, label, staff, slips, field, today }) {
+  function view({ h, money, button, section, grid, stat, run, desk, pc, month, label, staff, slips, field, today }) {
     const box = h('div', {}, h('p', {}, 'Loading the plan…'));
     const slipOf = e => slips.find(s => s.employee_code === e.employee_code && s.period === month + '-01' && (s.run || 'Salary') === 'Salary');
     const rows = staff.filter(e => e.active || slipOf(e)).map(e => {
@@ -67,13 +67,25 @@
       return { code: e.employee_code, name: e.employee_name, estimate: !slip,
         amount: slip ? +slip.net : ['basic', 'housing', 'transport', 'other'].reduce((t, k) => t + cents(e[k]), 0) / 100 };
     });
+    const branchEdits = {};
+    const branchOptions = [...new Set((desk.setup().branches || []).filter(Boolean))].sort((a, b) => a.localeCompare(b));
     (async () => {
       const { data, error } = await desk.sb.from('cd_setup').select('*').eq('key', 'salary_plan');
       if (error) throw error;
       const saved = data[0]?.value || {}, plan = forMonth(saved, month), totals = h('div', {});
-      const listed = () => rows.map(r => ({ ...r, batch: plan.batch[r.code] || 0 }));
+      const listed = () => rows.map(r => ({ ...r, branch: branchEdits[r.code] ?? (staff.find(e => e.employee_code === r.code)?.branch || ''), batch: plan.batch[r.code] || 0 }));
       const wanted = () => entries(month, label, plan.date, summary(listed()));
       const save = async () => {
+        const list = listed(), unassigned = list.filter(r => r.batch && !r.branch);
+        if (unassigned.length) throw new Error(`Assign a cost branch for: ${unassigned.map(r => r.name).join(', ')}.`);
+        for (const r of list) {
+          const employee = staff.find(e => e.employee_code === r.code);
+          if (pc && employee && (employee.branch || '') !== r.branch) {
+            const result = await pc.from('pay_employees').update({ branch: r.branch || null }).eq('id', employee.id);
+            if (result.error) throw result.error;
+            employee.branch = r.branch || null;
+          }
+        }
         saved.months = { ...saved.months, [month]: plan };
         await desk.saveSetup('salary_plan', saved);
         const book = () => desk.sb.from('cd_plan'), must = r => { if (r.error) throw r.error; return r.data; };
@@ -101,17 +113,27 @@
         const show = (b, i) => !plan.date[b.n] ? 'Set a date' : plan.date[b.n] < today ? 'Date passed' : after[i] === undefined ? '—'
           : h('b', { className: after[i] < 0 ? 'eos-short' : '' }, (after[i] < 0 ? 'Short ' : '') + money(Math.abs(after[i])));
         const undated = sum.filter(b => !plan.date[b.n]).length;
+        const branchTotals = [...new Map(list.filter(r => r.batch).reduce((out, r) => {
+          const current = out.get(r.branch || 'Unassigned') || { branch: r.branch || 'Unassigned', people: 0, amount: 0 };
+          current.people++; current.amount += +r.amount || 0; out.set(current.branch, current); return out;
+        }, new Map())).values()];
         return h('div', {}, h('div', { className: 'pr-stats' }, stat('Planned salaries', 'AED ' + money(need), `${list.filter(r => r.batch).length} employees`),
           stat('Lowest balance after salaries', low === undefined ? '—' : money(low), 'From the monthly cashflow'), stat('On hold', money(held), `${list.filter(r => !r.batch).length} employees`)),
           grid([['Batch', b => `Batch ${b.n} (${b.people})`], ['Salaries', b => money(b.need), 1],
             ['Planned date', b => input('date', plan.date[b.n], `Date for batch ${b.n}`, v => { plan.date[b.n] = v; })],
             ['Cash balance that day', b => show(b, sum.indexOf(b)), 1], ['Cashflow ref', b => ref(month, b.n)]], sum),
+          branchTotals.length ? section('Payroll cost by branch', grid([['Branch', r => r.branch], ['Employees', r => r.people, 1], ['Planned cost', r => money(r.amount), 1]], branchTotals)) : '',
           h('p', { className: 'pr-plan' }, undated ? `${undated} batch(es) have no date and will not appear in the cashflow.` : 'Saving puts each batch in the monthly cashflow. Match bank payments to it on the Bank tab.'));
       };
       const pick = r => {
         const s = h('select', { ariaLabel: `Batch for ${r.name}`, onchange: () => { plan.batch[r.code] = +s.value; changed(); } },
           [0, ...COUNT].map(n => h('option', { value: n }, n ? `Batch ${n}` : 'Hold')));
         s.value = plan.batch[r.code] || 0; return s;
+      };
+      const branchPick = r => {
+        const s = h('select', { ariaLabel: `Cost branch for ${r.name}`, onchange: () => { branchEdits[r.code] = s.value; changed(); } },
+          [['', 'Choose branch'], ...branchOptions].map(v => Array.isArray(v) ? new Option(v[1], v[0]) : new Option(v, v)));
+        s.value = r.branch || ''; return s;
       };
       const file = h('input', { type: 'file', accept: '.xlsx', hidden: true, ariaLabel: 'Import batches from the salary workbook', onchange: () => file.files[0] && run(async () => {
         await window.woflLoadXlsx();
@@ -126,8 +148,8 @@
       totals.append(table());
       box.replaceChildren(section(`Cash plan for ${label}`, h('div', { className: 'pr-toolbar' }, button('Save plan', () => run(async () => { await save(); return 'Plan saved and sent to the cashflow.'; }), 'main'),
         button('Import from salary workbook', () => file.click()), file, state), h('div', { className: 'pr-toolbar' }, al), totals),
-        section('Who is paid in which batch', grid([['Employee', r => r.name], ['Branch', r => staff.find(e => e.employee_code === r.code)?.branch || 'Unassigned'], ['Salary (AED)', r => money(r.amount) + (r.estimate ? ' est.' : ''), 1], ['Batch', pick]], rows),
-          h('p', { className: 'pr-plan' }, 'Branch is carried from the employee profile into the forecast and payroll export. Assign it before saving the batch plan so branch P&L and payroll costs stay attributable.')));
+        section('Who is paid in which batch', grid([['Employee', r => r.name], ['Cost branch', branchPick], ['Salary (AED)', r => money(r.amount) + (r.estimate ? ' est.' : ''), 1], ['Batch', pick]], listed()),
+          h('p', { className: 'pr-plan' }, 'Assign a cost branch before saving a batched employee. The assignment is written back to the employee profile, carried into the payslip and shown in the branch payroll cost summary.')));
     })().catch(e => box.replaceChildren(h('p', { role: 'alert' }, e.message)));
     return box;
   }

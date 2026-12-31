@@ -500,7 +500,7 @@
       const shift = n => go(() => { const d = new Date(Date.UTC(+month.slice(0, 4), +month.slice(5) - 1 + n, 1)); month = d.toISOString().slice(0, 7); });
       if (!desk) return [empty('The batch plan needs Cash Desk.')];
       return [h('div', { className: 'pr-toolbar' }, h('div', { className: 'pr-month' }, button('‹', () => shift(-1)), h('b', {}, monthName(month)), button('›', () => shift(1)))),
-        window.WoflPlan.view({ h, money, button, section, grid, stat, run, desk, month, label: monthName(month), staff, slips, field, today: today() })];
+        window.WoflPlan.view({ h, money, button, section, grid, stat, run, desk, pc, month, label: monthName(month), staff, slips, field, today: today() })];
     }
 
     function payRun() {

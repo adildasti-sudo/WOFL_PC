@@ -31,6 +31,7 @@ The migration is additive and idempotent. It creates:
 - `procurement.submit_purchase_request` for atomic request creation plus approval submission, and an approval trigger that keeps the request status synchronized with the shared inbox.
 - `acct.set_period_status` for audited open/lock/close/reopen transitions; closing is blocked while draft journals remain.
 - `acct.create_opening_balance` for a branch-aware, balanced opening entry dated to the first day of an open fiscal period, with draft-or-post review control.
+- Payroll batch planning now requires a cost branch for every employee placed in a batch, writes the assignment back to the Petty Cash employee profile, and shows planned payroll cost by branch before saving the forecast.
 
 Existing Finance Desk admins are backfilled as `owner` in `core.user_roles`, and `core.has_permission` also recognises `public.cashdesk_admins` as super-admins, so current access is not cut off. The existing `public.cashdesk_admins` table remains the compatibility gate until role-aware screens are enabled.
 
