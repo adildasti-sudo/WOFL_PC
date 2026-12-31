@@ -12,11 +12,12 @@ let oweOpen = '', owed, plan, dayPick = '', setup, sales, bank, suppliers, bills
 let drill = ''; // the Home figure that is opened
 let moved = null; // last drag on the Monthly tab, kept for Undo
 let erpCore = { loaded: false, error: '', company: null, branches: [], departments: [], roles: [], permissions: [], rolePermissions: [], userRoles: [], userBranches: [], approvalRules: [], approvalRequests: [] };
-let erpLedger = { loaded: false, error: '', accounts: [], periods: [] };
+let erpLedger = { loaded: false, error: '', accounts: [], periods: [], postingRules: [] };
 let finAlloc = { loaded: false, error: '', rows: [] };
 let erpJournal = { loaded: false, error: '', entries: [], lines: [], trial: [] };
 let erpProcurement = { loaded: false, error: '', requests: [], lines: [], prices: [], orders: [], orderLines: [], receipts: [], receiptLines: [], matches: [], bills: [], billLines: [], billMatches: [], payments: [], paymentStatus: [] };
 let coreRuleEdit = null;
+let erpAccountEdit = null, erpPostingRuleEdit = null;
 
 // Petty Cash project: reuses the admin sign-in made on the Admin page
 const pc = window.supabase.createClient(window.WOFL_CLOUD.url, window.WOFL_CLOUD.anonKey, { auth: { storageKey: 'wofl-petty-cash-auth', detectSessionInUrl: false } });
@@ -2268,7 +2269,7 @@ const screens = {
     for (let d = new Date(first + '-15T00:00:00Z'); d.toISOString().slice(0, 7) <= today().slice(0, 7); d.setUTCMonth(d.getUTCMonth() + 1)) months.push(d.toISOString().slice(0, 7));
     const end = m => { const e = new Date(Date.UTC(+m.slice(0, 4), +m.slice(5), 0)).toISOString().slice(0, 10); return e > today() ? today() : e; };
     const at = months.map(m => books(data, end(m))), zero = books(data, '1900-01-01');
-    const [vl, view] = field('Report', '', ['Profit and loss', 'Balance sheet', 'Cash flow', ...(tracking() ? ['By branch'] : []), 'Chart of accounts']);
+    const [vl, view] = field('Report', '', ['Profit and loss', 'Balance sheet', 'Cash flow', ...(tracking() ? ['By branch'] : []), 'Chart of accounts', 'ERP account setup']);
     if (report === 'By branch' && !tracking()) report = 'Profit and loss';
     view.value = report; view.onchange = () => { report = view.value; draw(); };
         // flows: each month is this month-end less the one before (the first month also takes anything earlier)
@@ -2280,6 +2281,7 @@ const screens = {
       : h('div', { className: 'card erp-notice' }, h('b', {}, 'Ledger foundation pending'), h('p', {}, 'Run cashdesk-db/app25.sql to enable mapped accounts, fiscal periods, journal headers and balanced journal lines.'));
     const out = [ledgerCard, h('div', { className: 'card grid' }, vl)];
     if (erpLedger.loaded) out.push(...periodControlPanel());
+    if (report === 'ERP account setup') return [...out, ...erpAccountingSetupPanels()];
     if (report === 'Chart of accounts') return [...out, ...chartOfAccounts(row), ...pettyLinks()];
     out.push(...pettyWarning());
     if (!setup.opening) out.push(h('p', { className: 'msg' }, 'Opening balances are not loaded yet. Run the opening-balances file in Supabase.'));
@@ -2962,11 +2964,12 @@ async function loadCore() {
 async function loadLedger() {
   try {
     const db = sb.schema('acct');
-    const [accounts, periods] = await Promise.all([
+    const [accounts, periods, postingRules] = await Promise.all([
       db.from('accounts').select('*').order('code').then(ok),
-      db.from('fiscal_periods').select('*').order('period_start', { ascending: false }).then(ok)
+      db.from('fiscal_periods').select('*').order('period_start', { ascending: false }).then(ok),
+      db.from('posting_rules').select('*').order('document_type').order('rule_name').then(ok)
     ]);
-    erpLedger = { loaded: true, error: '', accounts, periods };
+    erpLedger = { loaded: true, error: '', accounts, periods, postingRules };
   } catch (e) { erpLedger = { ...erpLedger, loaded: false, error: e.message || String(e) }; }
   return erpLedger;
 }
@@ -3029,7 +3032,7 @@ const coreNotice = () => h('div', { className: 'card erp-notice' },
   h('p', { className: 'msg' }, 'Your existing Cash Desk records and sign-in remain available while this foundation is staged.'));
 const roleName = code => erpCore.roles.find(r => r.code === code)?.name || code;
 const branchName = id => erpCore.branches.find(b => b.id === id)?.name || 'All branches';
-const documentName = type => ({ bill: 'Bill', payment: 'Payment', purchase_request: 'Purchase request', purchase_order: 'Purchase order', journal: 'Journal', payroll: 'Payroll', petty_topup: 'Petty cash top-up', petty_claim: 'Petty cash claim' }[type] || type);
+const documentName = type => ({ bill: 'Bill', payment: 'Payment', purchase_request: 'Purchase request', purchase_order: 'Purchase order', journal: 'Journal', payroll: 'Payroll', petty_topup: 'Petty cash top-up', petty_claim: 'Petty cash claim', vendor_bill: 'Vendor bill', vendor_payment: 'Vendor payment', bank_receipt: 'Bank receipt', bank_payment: 'Bank payment', sale: 'Daily sales', aggregator_payout: 'Aggregator payout', petty_expense: 'Petty cash expense', manual: 'Manual journal' }[type] || type);
 function settlementAllocationPanel() {
   const heading = h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Settlement bridge'), h('h3', {}, 'Match receipts to sales statements'), h('p', {}, 'Allocate each aggregator/card bank receipt to the statement days it covers. The preview shows the remaining unallocated amount before saving.')));
   if (!finAlloc.loaded) return [heading, h('div', { className: 'card erp-notice' }, h('b', {}, 'Settlement allocation is not connected'), h('p', {}, finAlloc.error || 'Run cashdesk-db/app26.sql after app25.sql to enable receipt-to-statement allocation.'))];
@@ -3390,6 +3393,67 @@ function procurementScreen() {
     paymentRows.length ? table([['Invoice', r => r.invoice], ['Paid on', r => nice(r.paid_on)], ['Source', r => r.source], ['Amount', r => money(r.amount), 1], ['Ledger', r => r.journal], ['Status', r => r.state], ['', r => r.action]], paymentRows) : h('p', { className: 'msg' }, 'No payment allocations yet.'),
     priceForm, priceHeading,
     priceRows.length ? table([['Vendor', r => r.vendorName], ['Item / service', r => r.item_label], ['Unit', r => r.unit], ['Unit price', r => money(r.unit_price), 1], ['Valid from', r => nice(r.valid_from)], ['Source', r => r.source_ref || '—']], priceRows) : h('p', { className: 'msg' }, 'No vendor price evidence yet.')];
+}
+
+const ERP_ACCOUNT_TYPES = [['asset', 'Asset'], ['liability', 'Liability'], ['equity', 'Equity'], ['revenue', 'Revenue'], ['expense', 'Expense'], ['control', 'Control account']];
+const ERP_DOCUMENT_TYPES = [['vendor_bill', 'Vendor bill'], ['vendor_payment', 'Vendor payment'], ['bank_receipt', 'Bank receipt'], ['bank_payment', 'Bank payment'], ['sale', 'Daily sales'], ['aggregator_payout', 'Aggregator payout'], ['petty_expense', 'Petty cash expense'], ['payroll', 'Payroll'], ['manual', 'Manual journal']];
+const normalBalanceFor = type => ['asset', 'expense'].includes(type) ? 'debit' : 'credit';
+function ledgerSaveForm(body, save) {
+  const msg = h('span', { className: 'msg', role: 'status' }), button = h('button', { className: 'main' }, 'Save');
+  const f = h('form', { className: 'card' }, body, h('div', { className: 'bar' }, button, msg));
+  f.onsubmit = async e => {
+    e.preventDefault(); button.disabled = true; msg.textContent = 'Saving…';
+    try { await save(); await loadLedger(); draw(); }
+    catch (err) { msg.textContent = err.message || String(err); button.disabled = false; }
+  };
+  return f;
+}
+function erpAccountSetupPanel() {
+  const accounts = erpLedger.accounts || [], edit = erpAccountEdit ? accounts.find(a => a.id === erpAccountEdit) : null;
+  const [cl, code] = field('Account code'), [nl, name] = field('Account name'), [tl, type] = coreSelect('Account type', ERP_ACCOUNT_TYPES);
+  const [pl, parent] = coreSelect('Parent account', [['', 'Top-level account'], ...accounts.filter(a => a.active && a.id !== edit?.id).map(a => [a.id, `${a.code} · ${a.name}`])]);
+  const [sl, state] = coreSelect('Status', [['true', 'Active'], ['false', 'Inactive']]), [bl, normal] = field('Normal balance');
+  normal.readOnly = true;
+  setValues([[code, edit?.code], [name, edit?.name], [type, edit?.account_type || 'expense'], [parent, edit?.parent_id || ''], [state, String(edit?.active !== false)], [normal, edit?.normal_balance || normalBalanceFor(edit?.account_type || 'expense')]]);
+  type.onchange = () => { normal.value = normalBalanceFor(type.value); };
+  const form = ledgerSaveForm([h('h3', {}, edit ? 'Edit ERP account' : 'Add ERP account'), h('p', { className: 'msg' }, 'Accounts with posted journal lines are never deleted. Deactivate an account when it should no longer be selectable.'), h('div', { className: 'grid' }, cl, nl, tl, pl, sl, bl)], async () => {
+    const c = code.value.trim().toUpperCase(), n = name.value.trim();
+    if (!c || !n || !type.value) throw new Error('Enter a code, name and account type.');
+    if (parent.value === edit?.id) throw new Error('An account cannot be its own parent.');
+    const payload = { code: c, name: n, account_type: type.value, normal_balance: normalBalanceFor(type.value), parent_id: parent.value || null, active: state.value === 'true' };
+    if (edit) ok(await sb.schema('acct').from('accounts').update(payload).eq('id', edit.id));
+    else ok(await sb.schema('acct').from('accounts').insert({ ...payload, company_id: 1 }));
+    erpAccountEdit = null;
+  });
+  const byId = new Map(accounts.map(a => [a.id, a]));
+  const path = account => { const names = [], seen = new Set(); let current = account; while (current && !seen.has(current.id)) { seen.add(current.id); names.unshift(`${current.code} · ${current.name}`); current = byId.get(current.parent_id); } return names.join(' / '); };
+  const rows = accounts.map(a => ({ ...a, path: path(a), state: h('span', { className: 'status-badge ' + (a.active ? 'good' : 'muted') }, a.active ? 'Active' : 'Inactive'), action: h('button', { type: 'button', onclick: () => { erpAccountEdit = a.id; draw(); } }, 'Edit') })).sort((a, b) => a.path.localeCompare(b.path));
+  const panel = h('details', { className: 'card admin-panel', open: !!edit }, h('summary', {}, `ERP chart of accounts · ${accounts.length} account(s)`), form,
+    rows.length ? table([['Code', r => r.code], ['Account tree', r => r.path], ['Type', r => r.account_type], ['Normal', r => r.normal_balance], ['Status', r => r.state], ['', r => r.action]], rows) : h('p', { className: 'msg' }, 'No ERP accounts have been configured yet.'));
+  return panel;
+}
+function erpPostingRulesPanel() {
+  const accounts = (erpLedger.accounts || []).filter(a => a.active).sort((a, b) => a.code.localeCompare(b.code));
+  const rules = erpLedger.postingRules || [], edit = erpPostingRuleEdit ? rules.find(r => r.id === erpPostingRuleEdit) : null;
+  const accountOptions = [['', 'Choose account'], ...accounts.map(a => [a.id, `${a.code} · ${a.name}`])];
+  const branchOptions = [['', 'All branches'], ...erpCore.branches.filter(b => b.active).map(b => [b.id, b.name])];
+  const [dl, documentType] = coreSelect('Document type', ERP_DOCUMENT_TYPES), [nl, ruleName] = field('Rule name'), [dal, debit] = coreSelect('Debit account', accountOptions), [cal, credit] = coreSelect('Credit account', accountOptions), [bl, branch] = coreSelect('Branch scope', branchOptions), [sl, state] = coreSelect('Status', [['true', 'Active'], ['false', 'Inactive']]);
+  setValues([[documentType, edit?.document_type || 'vendor_bill'], [ruleName, edit?.rule_name], [debit, edit?.debit_account_id || ''], [credit, edit?.credit_account_id || ''], [branch, edit?.branch_id || ''], [state, String(edit?.active !== false)]]);
+  const accountNameById = id => accounts.find(a => String(a.id) === String(id))?.name || 'Choose account';
+  const form = ledgerSaveForm([h('h3', {}, edit ? 'Edit posting rule' : 'Add posting rule'), h('p', { className: 'msg' }, 'Rules describe the balanced debit and credit accounts a module will use after approval. Branch-specific rules override the company-wide rule.'), h('div', { className: 'grid' }, dl, nl, dal, cal, bl, sl)], async () => {
+    if (!ruleName.value.trim() || !debit.value || !credit.value) throw new Error('Enter a rule name and choose both accounts.');
+    if (debit.value === credit.value) throw new Error('Debit and credit accounts must be different.');
+    const payload = { document_type: documentType.value, rule_name: ruleName.value.trim(), debit_account_id: debit.value, credit_account_id: credit.value, branch_id: branch.value || null, active: state.value === 'true' };
+    if (edit) ok(await sb.schema('acct').from('posting_rules').update(payload).eq('id', edit.id));
+    else ok(await sb.schema('acct').from('posting_rules').insert(payload));
+    erpPostingRuleEdit = null;
+  });
+  const rows = rules.map(r => ({ ...r, debit: accountNameById(r.debit_account_id), credit: accountNameById(r.credit_account_id), branch: branchName(r.branch_id), state: h('span', { className: 'status-badge ' + (r.active ? 'good' : 'muted') }, r.active ? 'Active' : 'Inactive'), action: h('button', { type: 'button', onclick: () => { erpPostingRuleEdit = r.id; draw(); } }, 'Edit') }));
+  return h('details', { className: 'card admin-panel', open: !!edit }, h('summary', {}, `Posting rules · ${rules.length} configured`), form,
+    rows.length ? table([['Document', r => documentName(r.document_type)], ['Rule', r => r.rule_name], ['Debit', r => r.debit], ['Credit', r => r.credit], ['Branch', r => r.branch], ['Status', r => r.state], ['', r => r.action]], rows) : h('p', { className: 'msg' }, 'No posting rules configured yet.'));
+}
+function erpAccountingSetupPanels() {
+  return [h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'ERP accounting control'), h('h3', {}, 'Chart of accounts and posting setup'), h('p', {}, 'Configure the account hierarchy and balanced document rules before enabling automated source posting.'))), erpAccountSetupPanel(), erpPostingRulesPanel()];
 }
 
 function companyScreen() {
