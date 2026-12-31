@@ -60,7 +60,7 @@ async function loadPetty() {
       for (let from = 0; ; from += 1000) { const rows = ok(await pc.from(name).select(cols).order('id').range(from, from + 999)); out.push(...rows); if (rows.length < 1000) return out; }
     };
     const { session } = ok(await pc.auth.getSession());
-    wageData = session && ok(await pc.rpc('is_payroll_admin')) ? { slips: await all('payslips', 'id,period,run,gross,total_deductions,net,paid_at,employee_name,employee_code,branch,erp_branch_id'), lines: await all('pay_lines', 'id,payslip_id,amount,paid_at') } : null;
+    wageData = session && ok(await pc.rpc('is_payroll_admin')) ? { slips: await all('payslips', 'id,period,run,gross,total_deductions,net,paid_at,employee_name,employee_code,branch,erp_branch_id'), lines: await all('pay_lines', 'id,payslip_id,amount,paid_at,payment_kind,transfer_ref,batch,method,period,run') } : null;
   } catch (_) { wageData = null; }
   try {
     pettyCashRows = await loadSpent();
@@ -319,7 +319,7 @@ const impactHint = (category, branch, direction) => {
   const update = () => {
     const account = category.value || 'Uncategorised';
     const site = branch?.value || 'Company-wide';
-    const source = erpLedger.loaded ? 'Cash Desk source; ERP journal posting is controlled separately' : 'Cash Desk source';
+    const source = erpLedger.loaded ? 'Cash Desk source; ERP journal posts automatically to mapped ERP accounts after app48.sql' : 'Cash Desk source';
     note.textContent = `${direction?.value || 'Entry'} → ${account} · branch: ${site}. ${source}. This choice changes the P&L / cashflow classification immediately.`;
   };
   [category, branch, direction].filter(Boolean).forEach(i => i.addEventListener('change', update)); update();
@@ -2146,7 +2146,7 @@ const screens = {
       branch.value = left && last ? left : recent[0] || open[0] || '';
     }
     const impact = h('p', { className: 'erp-impact' });
-    const updateImpact = () => { impact.textContent = `Sales → revenue by channel; branch: ${branch.value || 'Company-wide'}. Captured in Cash Desk source data; ERP journal posting is controlled separately. Commission rates are applied from Company setup.`; };
+    const updateImpact = () => { impact.textContent = `Sales → revenue by channel; branch: ${branch.value || 'Company-wide'}. New rows post automatically to mapped ERP accounts after app48.sql; historical rows remain retained. Commission rates are applied from Company setup.`; };
     branch.addEventListener('change', updateImpact); updateImpact();
     const f = form([h('p', { className: 'erp-transparency' }, 'Posting preview'), impact, h('div', { className: 'grid', oninput: add }, dl, bl, inputs.map(x => x[1]), nl), total], async () => {
       const amounts = Object.fromEntries(inputs.filter(x => +x[2].value).map(x => [x[0], +x[2].value]));

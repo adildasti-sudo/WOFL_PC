@@ -13,7 +13,7 @@ This phase establishes the control layer for Finance Desk without rewriting or d
 
 ## Migration
 
-Run `cashdesk-db/app23.sql`, `cashdesk-db/app24.sql`, `cashdesk-db/app25.sql`, `cashdesk-db/app26.sql`, `cashdesk-db/app27.sql`, `cashdesk-db/app28.sql`, `cashdesk-db/app29.sql`, `cashdesk-db/app30.sql`, `cashdesk-db/app31.sql`, `cashdesk-db/app32.sql`, `cashdesk-db/app33.sql`, `cashdesk-db/app34.sql`, `cashdesk-db/app35.sql`, `cashdesk-db/app36.sql`, `cashdesk-db/app37.sql`, `cashdesk-db/app38.sql`, `cashdesk-db/app39.sql`, `cashdesk-db/app40.sql`, and then `cashdesk-db/app41.sql` in the existing Finance Desk Supabase project after `cashdesk-db/app22.sql`.
+Run `cashdesk-db/app23.sql` through `cashdesk-db/app48.sql` in numeric order in the existing Finance Desk Supabase project after `cashdesk-db/app22.sql`.
 
 The migration is additive and idempotent. It also adds append-only void controls for legacy Bank, Sales, Bills and Cheques records, retaining the original row and requiring a reason. It creates:
 
@@ -78,7 +78,11 @@ On 2026-12-31, `app36.sql` was applied to the same project. The procurement bill
 
 `cashdesk-db/app47.sql` adds the repeat-safe legacy migration control plane. `fin.migrate_legacy_batch` posts legacy bank, sales, bill and cheque evidence to balanced ERP journals, registers source hashes and target journal IDs, and records summary-only aggregator statements as skipped. Administration shows the reconciliation status and exceptions. The Journal and ERP P&L reports now load the complete ledger history, including migrated legacy rows.
 
+`cashdesk-db/app48.sql` closes the write-path gap: new Sales and Banking inserts now post immediately to the mapped ERP accounts used by the migration. Editing a newly created row voids and reposts its journal with the same source ID; voiding the source row voids the journal. Historical `source_schema='legacy'` journals are never rewritten or duplicated.
+
 On 2026-12-31, `app47.sql` was applied to production and run under an existing Finance Desk owner identity. 471 bank rows, 263 sales rows, 10 non-zero bill rows and 23 cheque rows were posted as 767 balanced legacy journals (AED 4,373,446.35 debit and credit totals). 27 zero-value bills, one zero-value sales row and 277 summary-only aggregator statements were explicitly marked skipped; no migration exceptions or pending rows remain. Original `public.cd_*` rows were retained unchanged.
+
+On 2026-12-31, `app48.sql` was applied to `wofl-cashdesk`. The automatic `cd_sales` and `cd_bank` posting triggers and `fin.auto_post_cashdesk_row` were verified in the production schema. `supabase/phase33.sql` was also applied to the Petty Cash project (`lnlfvkoqgtpqlbsdspwr`), adding `payment_kind` and `transfer_ref` to `public.pay_lines`.
 
 1. Export a Finance Desk JSON/data backup and confirm it can be read before applying SQL.
 2. Apply `app23.sql` to a staging project first.
@@ -86,4 +90,4 @@ On 2026-12-31, `app47.sql` was applied to production and run under an existing F
 4. Add users and branch assignments in the future Administration screen.
 5. Only after that test passes should the migration be applied to production.
 
-This phase does not post journals, alter balances, or move Petty Cash records. Purchase requests are approval-controlled evidence; vendor bills and ledger posting remain the next controlled step after opening balances and the migration date are agreed.
+Historical Cash Desk records remain intact. From `app48.sql` onward, new Sales and Banking rows are posted automatically; payroll transfer lines are handled separately by the Petty Cash `supabase/phase33.sql` migration. Purchase requests remain approval-controlled evidence; vendor bills and ledger posting remain controlled workflows.

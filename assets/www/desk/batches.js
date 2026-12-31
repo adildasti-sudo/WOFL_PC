@@ -38,25 +38,43 @@
       const total = h('p', { role: 'status' });
       const rows = open.map(r => {
         const e = staff.find(x => x.employee_code === r.code) || {};
-        const amount = h('input', { type: 'number', step: '0.01', min: '0', max: r.free, ariaLabel: `Amount for ${r.name}`, oninput: () => show() });
+        const s = slip(r.id), bonusDue = Math.min(Math.max(0, +((s.earnings || []).find(x => x.label === 'Bonus / adjustment') || {}).amount || 0), r.free);
+        const amount = h('input', { type: 'number', step: '0.01', min: '0', max: r.free, ariaLabel: `Salary transfer for ${r.name}`, oninput: () => show() });
+        const bonus = bonusDue ? h('input', { type: 'number', step: '0.01', min: '0', max: bonusDue, value: bonusDue, ariaLabel: `Bonus / adjustment transfer for ${r.name}`, oninput: () => show() }) : null;
+        amount.value = bonusDue ? Math.max(0, r.free - bonusDue) : '';
         const method = h('select', { ariaLabel: `Method for ${r.name}` }, (isCash(r.code) ? METHODS.slice(1) : METHODS).map(m => h('option', { value: m }, m)));
         method.value = isCash(r.code) ? 'Cash' : employerOf(e.employer) ? 'WPS' : 'Bank transfer';
-        return { ...r, amount, method };
+        return { ...r, amount, bonus, bonusDue, method };
       });
       const show = () => {
-        const used = rows.reduce((t, r) => t + cents(r.amount.value), 0);
+        const used = rows.reduce((t, r) => t + cents(r.amount.value) + cents(r.bonus?.value), 0);
         total.textContent = `In this batch: AED ${money(used / 100)}` + (available.value ? `. Left from available: AED ${money((cents(available.value) - used) / 100)}` : '');
       };
-      const auto = () => { const f = fill(available.value, rows); for (const r of rows) r.amount.value = f[r.id] ?? ''; show(); };
+      const auto = () => { const f = fill(available.value, rows); for (const r of rows) { const v = f[r.id] || 0; if (r.bonus) r.bonus.value = r.bonusDue ? Math.min(r.bonusDue, v) : ''; r.amount.value = r.bonusDue ? Math.max(0, v - r.bonusDue) : (v || ''); } show(); };
       const planned = [...new Set(rows.map(r => plan[r.code]).filter(Boolean))].sort().map(n => button(`Planned batch ${n}`, () => {
-        for (const r of rows) r.amount.value = plan[r.code] === n ? r.free : '';
+        for (const r of rows) {
+          const v = plan[r.code] === n ? r.free : 0;
+          if (r.bonus) r.bonus.value = v ? Math.min(r.bonusDue, v) : '';
+          r.amount.value = v ? (r.bonusDue ? Math.max(0, v - r.bonusDue) : v) : '';
+        }
         show();
       }));
       show();
       drawer('New payment batch', [al, button('Fill from available', auto), h('div', { className: 'pr-toolbar' }, planned), h('p', { className: 'pr-note' }, 'Fills the smallest balances first. Change any amount or method; leave blank to leave someone out.'), total,
-        ...rows.map(r => h('fieldset', {}, h('legend', {}, `${r.name}, AED ${money(r.free)} to pay`), r.amount, r.method))],
+        ...rows.map(r => h('fieldset', {}, h('legend', {}, `${r.name}, AED ${money(r.free)} to pay`),
+          h('label', {}, 'Salary transfer', r.amount),
+          r.bonus ? h('label', { className: 'pr-note' }, 'Separate Bonus / adjustment', r.bonus) : '',
+          r.bonus ? h('small', { className: 'pr-note' }, 'This amount is always a separate bank transfer and gets its own matching reference.') : '',
+          h('label', {}, 'Payment method', r.method)))],
         button('Create batch', () => run(async () => {
-          const picked = rows.filter(r => cents(r.amount.value) > 0).map(r => ({ payslip_id: r.id, method: r.method.value, amount: +r.amount.value }));
+          const picked = rows.flatMap(r => {
+            const salary = cents(r.amount.value), bonus = cents(r.bonus?.value);
+            if (salary + bonus > cents(r.free)) throw new Error(`${r.name}: payment is more than the amount left to pay.`);
+            const out = [];
+            if (salary) out.push({ payslip_id: r.id, method: r.method.value, amount: salary / 100, payment_kind: 'Salary' });
+            if (bonus) out.push({ payslip_id: r.id, method: 'Bank transfer', amount: bonus / 100, payment_kind: 'Bonus / adjustment' });
+            return out;
+          });
           if (!picked.length) throw new Error('Enter at least one amount.');
           const n = ok(await pc.rpc('pay_batch_create', { p_period: period, p_run: runType, p_lines: picked }));
           return `Batch ${n} created. Send the money, then mark it paid.`;
@@ -76,7 +94,7 @@
       };
       const totals = METHODS.map(m => [m, sum(batch.filter(l => l.method === m))]).filter(x => x[1]).map(([m, v]) => `${m} ${money(v)}`).join(', ');
       return section(`Batch ${n}: AED ${money(sum(batch))} (${unpaid.length ? unpaid.length === batch.length ? 'not paid' : 'partly paid' : 'paid'})`, h('p', {}, totals),
-        grid([['Employee', l => slip(l.payslip_id).employee_name], ['Method', l => l.method],
+        grid([['Employee', l => slip(l.payslip_id).employee_name], ['Transfer', l => l.payment_kind || 'Salary'], ['Reference', l => l.transfer_ref || 'Assigned when created'], ['Method', l => l.method],
           ...pay.map(([, label]) => [label, l => money((slip(l.payslip_id).earnings.find(x => x.label === label) || {}).amount || 0), 1]),
           ['Net pay', l => money(slip(l.payslip_id).net), 1], ['Amount', l => money(l.amount), 1], ['Paid on', l => l.paid_at || '—'],
           ['Salary', l => button(l.paid_at ? 'View' : 'Edit', () => editSlip(slip(l.payslip_id)))],

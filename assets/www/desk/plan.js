@@ -27,10 +27,14 @@
   const cashEntries = ({ lines, slips, batchOf, account, type, since, existing }) => {
     const marker = l => `Payroll line ${l.id}`, paid = lines.filter(l => l.method === 'Cash' && l.paid_at && l.paid_at >= since);
     const slip = l => slips.find(x => x.id === l.payslip_id) || {};
-    const refOf = l => { const month = String(l.period).slice(0, 7), n = l.run === 'Salary' && batchOf(month, slip(l).employee_code); return n ? ref(month, n) : null; };
+    const refOf = l => {
+      if (l.transfer_ref) return l.transfer_ref;
+      const month = String(l.period).slice(0, 7), n = l.run === 'Salary' && batchOf(month, slip(l).employee_code);
+      return n ? ref(month, n) : null;
+    };
     return {
       insert: paid.filter(l => !existing.some(b => String(b.notes || '').includes(marker(l)))).map(l =>
-        ({ day: l.paid_at, account, type, category: 'Payroll & Staff', payee: slip(l).employee_name || 'Salary', money_out: +l.amount, ref: refOf(l), notes: marker(l) })),
+        ({ day: l.paid_at, account, type, category: 'Payroll & Staff', payee: slip(l).employee_name || 'Salary', money_out: +l.amount, ref: refOf(l), notes: `${marker(l)} · ${l.payment_kind || 'Salary'}` })),
       // paid before the batch was planned: give it the reference once there is one
       link: existing.flatMap(b => { const l = paid.find(x => String(b.notes || '').includes(marker(x))); return !b.ref && l && refOf(l) ? [{ id: b.id, ref: refOf(l) }] : []; }),
       remove: existing.filter(b => !paid.some(l => String(b.notes || '').includes(marker(l)) && +b.money_out === +l.amount && b.day === l.paid_at)).map(b => b.id),

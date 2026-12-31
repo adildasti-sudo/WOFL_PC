@@ -2,6 +2,12 @@
 
 The app deployment and the database changes are separate. Merging the pull request publishes the web app, but it does **not** run SQL in your Supabase project.
 
+## Current ERP/payroll additions
+
+Before using the new payroll batch split, run `supabase/phase33.sql` in the Petty Cash Supabase project after `phase32.sql`. It adds component-aware payment lines and deterministic transfer references. A positive **Bonus / adjustment** is then represented as its own transfer line and can be matched to a bank row by reference and amount; existing pay lines remain valid and are treated as Salary.
+
+For automatic Finance Desk posting, run `cashdesk-db/app48.sql` after `app47.sql` in the Finance Desk project. It posts new `cd_sales` and `cd_bank` rows to the mapped ERP accounts, while retaining historical legacy journals unchanged. Test both migrations in a non-production project first and keep a backup.
+
 ## Earlier migrations (skip if already installed)
 
 These steps document the earlier app migrations. You have confirmed that your staging Supabase project already has `schema.sql`, `approvals.sql`, `company.sql`, `security_hardening.sql`, and `audit_followup.sql`, so you can skip this section. Do not rerun those files for vendor workflows. The already-tested vendor directory migration and the new staff proposal migration are documented separately below.
