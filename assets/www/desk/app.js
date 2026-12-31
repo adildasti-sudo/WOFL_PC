@@ -2399,7 +2399,8 @@ const REPORTS = [
   ['Sales', [['sday', 'Sales by day'], ['sbranch', 'Sales by branch'], ['schannel', 'Sales by channel'], ['svat', 'VAT on sales']]],
   ['Vendors and bills', [['ageing', 'Amounts owed (ageing)'], ['bills', 'Bills'], ['vpay', 'Payments to vendors'], ['cheques', 'Cheques']]],
   ['Bank and expenses', [['statement', 'Account statement'], ['spend', 'Spending by category'], ['types', 'Money in and out by type']]],
-  ['ERP ledger', [['erppnl', 'Posted ERP P&L'], ['erpbranch', 'Posted ERP P&L by branch'], ['erpap', 'ERP Accounts Payable ageing']]],
+  ['Procurement', [['erpprocvendor', 'Spend by vendor'], ['erpprocitem', 'Spend by item'], ['erpprocaccount', 'Spend by account'], ['erpprocpo', 'Purchase order register'], ['erpprocpayables', 'Payables register'], ['erpap', 'Accounts payable ageing']]],
+  ['ERP ledger', [['erppnl', 'Posted ERP P&L'], ['erpbranch', 'Posted ERP P&L by branch']]],
 ];
 const cents = v => Math.round((+v || 0) * 100) / 100 || 0;
 const dayBefore = d => new Date(Date.parse(d) - 864e5).toISOString().slice(0, 10);
@@ -2437,8 +2438,7 @@ function erpPostedBranchPnl() {
 }
 function erpApAgeing() {
   if (!erpProcurement.loaded) return { head: ['Invoice', 'Vendor', 'Due', 'Branch', 'Bucket', 'Outstanding'], rows: [], note: erpProcurement.error || 'The ERP procurement register is not connected yet.' };
-  const paid = new Map();
-  for (const p of erpProcurement.payments || []) if (p.status === 'allocated' && p.paid_on <= repTo) paid.set(p.vendor_bill_id, (paid.get(p.vendor_bill_id) || 0) + (+p.amount || 0));
+  const paid = procurementPaidThrough(repTo);
   const bucket = days => days < 0 ? 'Not due' : days <= 30 ? '1–30 days' : days <= 60 ? '31–60 days' : days <= 90 ? '61–90 days' : '90+ days';
   const rows = (erpProcurement.bills || []).filter(b => b.status === 'posted' && b.invoice_date <= repTo && (!repBranch || String(b.branch_id || '') === repBranch)).map(b => {
     const outstanding = cents((+b.total_amount || 0) - (paid.get(b.id) || 0));
@@ -2446,6 +2446,79 @@ function erpApAgeing() {
     return { c: [b.invoice_no, vendor, nice(due), branchName(b.branch_id), bucket(age), outstanding] };
   }).filter(r => r.c[5] > 0).sort((a, b) => b.c[5] - a.c[5]);
   return { head: ['Invoice', 'Vendor', 'Due', 'Branch', 'Bucket', 'Outstanding'], rows, total: ['Total', '', '', '', '', columnTotal(rows, 5)], note: `Posted ERP vendor bills outstanding as at ${nice(repTo)}. Payments are counted through the report date.` };
+}
+
+const procurementBillActive = b => b && !['rejected', 'cancelled', 'void'].includes(String(b.status || '').toLowerCase());
+const procurementBillNet = b => cents(b?.subtotal ?? sum((erpProcurement.billLines || []).filter(l => l.vendor_bill_id === b?.id).map(l => l.net_amount ?? (+l.quantity || 0) * (+l.unit_price || 0))));
+const procurementBillVat = b => cents(b?.vat_amount ?? sum((erpProcurement.billLines || []).filter(l => l.vendor_bill_id === b?.id).map(l => l.vat_amount ?? ((+l.quantity || 0) * (+l.unit_price || 0) * (+l.vat_rate || 0) / 100))));
+const procurementBillGross = b => cents(b?.total_amount ?? procurementBillNet(b) + procurementBillVat(b));
+function procurementPaidThrough(asAt = repTo) {
+  const paid = new Map();
+  for (const p of erpProcurement.payments || []) {
+    if ((p.status || 'allocated') !== 'allocated' || (p.paid_on && p.paid_on > asAt)) continue;
+    paid.set(p.vendor_bill_id, cents((paid.get(p.vendor_bill_id) || 0) + (+p.amount || 0)));
+  }
+  return paid;
+}
+function procurementReportBills({ postedOnly = false, inPeriod = true } = {}) {
+  return (erpProcurement.bills || []).filter(b => procurementBillActive(b) && (!postedOnly || b.status === 'posted') && (!inPeriod || inRange(b.invoice_date)) && (!repBranch || String(b.branch_id || '') === repBranch));
+}
+function procurementBillLinesForReport({ postedOnly = false } = {}) {
+  const bills = procurementReportBills({ postedOnly });
+  const byId = new Map(bills.map(b => [b.id, b]));
+  return (erpProcurement.billLines || []).filter(l => byId.has(l.vendor_bill_id)).map(l => ({ ...l, bill: byId.get(l.vendor_bill_id) }));
+}
+const procurementLineNet = l => cents(l?.net_amount ?? ((+l?.quantity || 0) * (+l?.unit_price || 0)));
+const procurementLineVat = l => cents(l?.vat_amount ?? ((+l?.quantity || 0) * (+l?.unit_price || 0) * (+l?.vat_rate || 0) / 100));
+const procurementLineGross = l => cents(procurementLineNet(l) + procurementLineVat(l));
+const procurementAccountName = id => {
+  const a = (erpLedger.accounts || []).find(x => String(x.id) === String(id));
+  return a ? `${a.code} · ${a.name}` : id ? `Account ${id}` : 'Unmapped / choose account';
+};
+function erpProcurementSpendByVendor() {
+  if (!erpProcurement.loaded) return { head: ['Vendor', 'Bills', 'Net', 'VAT', 'Gross', 'Paid', 'Outstanding'], rows: [], note: erpProcurement.error || 'The ERP procurement register is not connected yet.' };
+  const paid = procurementPaidThrough(repTo), groups = new Map();
+  for (const b of procurementReportBills()) {
+    const key = String(b.vendor_id || 'none'), row = groups.get(key) || { vendor: (suppliers || []).find(v => String(v.id) === key)?.name || `Vendor ${key}`, bills: 0, net: 0, vat: 0, gross: 0, paid: 0 };
+    row.bills++; row.net += procurementBillNet(b); row.vat += procurementBillVat(b); row.gross += procurementBillGross(b); row.paid += paid.get(b.id) || 0; groups.set(key, row);
+  }
+  const rows = [...groups.values()].map(r => { const paidAmount = cents(r.paid); return { c: [r.vendor, r.bills, cents(r.net), cents(r.vat), cents(r.gross), paidAmount, cents(r.gross - paidAmount)] }; }).sort((a, b) => b.c[4] - a.c[4]);
+  return { head: ['Vendor', 'Bills', 'Net', 'VAT', 'Gross', 'Paid', 'Outstanding'], rows, total: totalRow(['Vendor', 'Bills', 'Net', 'VAT', 'Gross', 'Paid', 'Outstanding'], rows), counts: [1], note: `Active vendor bills dated ${nice(repFrom)} to ${nice(repTo)}. Payments are counted through ${nice(repTo)}.` };
+}
+function erpProcurementSpendByItem() {
+  if (!erpProcurement.loaded) return { head: ['Item', 'Unit', 'Quantity', 'Net', 'VAT', 'Gross', 'Vendors', 'Bills'], rows: [], note: erpProcurement.error || 'The ERP procurement register is not connected yet.' };
+  const groups = new Map();
+  for (const l of procurementBillLinesForReport()) {
+    const item = String(l.item_label || 'Unlabelled item').trim() || 'Unlabelled item', unit = String(l.unit || 'each').trim() || 'each', key = `${item.toLowerCase()}|${unit.toLowerCase()}`;
+    const row = groups.get(key) || { item, unit, qty: 0, net: 0, vat: 0, gross: 0, vendors: new Set(), bills: new Set() };
+    row.qty += +l.quantity || 0; row.net += procurementLineNet(l); row.vat += procurementLineVat(l); row.gross += procurementLineGross(l); row.vendors.add(l.bill.vendor_id); row.bills.add(l.vendor_bill_id); groups.set(key, row);
+  }
+  const rows = [...groups.values()].map(r => ({ c: [r.item, r.unit, cents(r.qty), cents(r.net), cents(r.vat), cents(r.gross), r.vendors.size, r.bills.size] })).sort((a, b) => b.c[5] - a.c[5]);
+  return { head: ['Item', 'Unit', 'Quantity', 'Net', 'VAT', 'Gross', 'Vendors', 'Bills'], rows, total: ['Total', '', columnTotal(rows, 2), columnTotal(rows, 3), columnTotal(rows, 4), columnTotal(rows, 5), '', ''], counts: [2, 6, 7], note: `Bill lines grouped by item and unit for ${nice(repFrom)} to ${nice(repTo)}. No stock quantities are maintained.` };
+}
+function erpProcurementSpendByAccount() {
+  if (!erpProcurement.loaded) return { head: ['Posting account', 'Lines', 'Net', 'VAT', 'Gross'], rows: [], note: erpProcurement.error || 'The ERP procurement register is not connected yet.' };
+  const groups = new Map();
+  for (const l of procurementBillLinesForReport()) {
+    const key = String(l.account_id || 'unmapped'), row = groups.get(key) || { account: procurementAccountName(l.account_id), lines: 0, net: 0, vat: 0, gross: 0 };
+    row.lines++; row.net += procurementLineNet(l); row.vat += procurementLineVat(l); row.gross += procurementLineGross(l); groups.set(key, row);
+  }
+  const rows = [...groups.values()].map(r => ({ c: [r.account, r.lines, cents(r.net), cents(r.vat), cents(r.gross)] })).sort((a, b) => b.c[4] - a.c[4]);
+  return { head: ['Posting account', 'Lines', 'Net', 'VAT', 'Gross'], rows, total: totalRow(['Posting account', 'Lines', 'Net', 'VAT', 'Gross'], rows), counts: [1], note: `Bill lines grouped by the selected chart-of-accounts posting account. Unmapped lines are shown separately for cleanup.` };
+}
+function erpProcurementPoRegister() {
+  if (!erpProcurement.loaded) return { head: ['Date', 'PO', 'Vendor', 'Branch', 'Status', 'Net', 'VAT', 'Total'], rows: [], note: erpProcurement.error || 'The ERP procurement register is not connected yet.' };
+  const rows = (erpProcurement.orders || []).filter(o => inRange(o.ordered_on) && (!repBranch || String(o.branch_id || '') === repBranch)).map(o => ({ c: [nice(o.ordered_on), o.po_no, (suppliers || []).find(v => String(v.id) === String(o.vendor_id))?.name || `Vendor ${o.vendor_id}`, branchName(o.branch_id), o.status, cents(o.subtotal), cents(o.vat_amount), cents(o.total_amount)] })).sort((a, b) => a.c[0].localeCompare(b.c[0]));
+  return { head: ['Date', 'PO', 'Vendor', 'Branch', 'Status', 'Net', 'VAT', 'Total'], rows, total: totalRow(['Date', 'PO', 'Vendor', 'Branch', 'Status', 'Net', 'VAT', 'Total'], rows, 5), note: `Purchase orders dated ${nice(repFrom)} to ${nice(repTo)}. This register tracks commitments, not inventory.` };
+}
+function erpProcurementPayables() {
+  if (!erpProcurement.loaded) return { head: ['Invoice date', 'Invoice', 'Vendor', 'Due', 'Branch', 'Total', 'Paid', 'Outstanding', 'State'], rows: [], note: erpProcurement.error || 'The ERP procurement register is not connected yet.' };
+  const paid = procurementPaidThrough(repTo);
+  const rows = procurementReportBills({ postedOnly: true }).map(b => {
+    const total = procurementBillGross(b), paidAmount = cents(paid.get(b.id) || 0), outstanding = cents(total - paidAmount);
+    return { c: [nice(b.invoice_date), b.invoice_no, (suppliers || []).find(v => String(v.id) === String(b.vendor_id))?.name || `Vendor ${b.vendor_id}`, b.due_date ? nice(b.due_date) : '—', branchName(b.branch_id), total, paidAmount, outstanding, outstanding > 0 ? 'Open' : 'Settled'] };
+  }).sort((a, b) => String(a.c[3]).localeCompare(String(b.c[3])));
+  return { head: ['Invoice date', 'Invoice', 'Vendor', 'Due', 'Branch', 'Total', 'Paid', 'Outstanding', 'State'], rows, total: ['Total', '', '', '', '', columnTotal(rows, 5), columnTotal(rows, 6), columnTotal(rows, 7), ''], note: `Posted Accounts Payable bills dated ${nice(repFrom)} to ${nice(repTo)}. Paid amounts are counted through ${nice(repTo)}.` };
 }
 
 // one line of an entry list, whatever kind of record it is
@@ -2531,6 +2604,11 @@ const builders = {
   erppnl: erpPostedPnl,
   erpbranch: erpPostedBranchPnl,
   erpap: erpApAgeing,
+  erpprocvendor: erpProcurementSpendByVendor,
+  erpprocitem: erpProcurementSpendByItem,
+  erpprocaccount: erpProcurementSpendByAccount,
+  erpprocpo: erpProcurementPoRegister,
+  erpprocpayables: erpProcurementPayables,
   pl: () => statementReport('Profit and loss', b => {
     const last = b.at(repTo).t, costs = Object.keys(last.costs).sort(), income = Object.keys(last.income).sort();
     return [['Sales', line('revenue')], ['Commission', line('commission')], ...costs.map(c => [c, line('cost:' + c)]),
@@ -2789,7 +2867,7 @@ function reportsScreen() {
     account.value = repAccount; account.onchange = () => { repAccount = account.value; draw(); };
     filters.push(al);
   }
-  if (['erppnl', 'erpbranch', 'erpap'].includes(repId)) {
+  if (['erppnl', 'erpbranch', 'erpap', 'erpprocvendor', 'erpprocitem', 'erpprocaccount', 'erpprocpo', 'erpprocpayables'].includes(repId)) {
     const [bl, branch] = field('Branch', '', []);
     branch.add(new Option('All branches', ''));
     for (const b of erpCore.branches.filter(x => x.active)) branch.add(new Option(b.name, b.id));
@@ -3136,6 +3214,22 @@ function procurementScreen() {
   const vendorOptions = [['', 'No vendor selected yet'], ...(suppliers || []).filter(x => x.active !== false).sort((a, b) => a.name.localeCompare(b.name)).map(x => [String(x.id), x.name])];
   const branchOptions = [['', 'Company-wide'], ...erpCore.branches.filter(x => x.active).map(x => [x.id, x.name])];
   const accountOptions = [['', 'Choose posting account later'], ...erpLedger.accounts.filter(x => x.active && ['expense', 'asset', 'control'].includes(x.account_type)).map(x => [x.id, `${x.code} · ${x.name}`])];
+  const activeItems = (pItems || []).filter(x => x.status === 'approved' && x.active !== false);
+  const approvedUoms = (uoms || []).filter(x => x.status === 'approved');
+  const itemListId = 'procurement-item-master-list', uomListId = 'procurement-uom-master-list';
+  const itemList = h('datalist', { id: itemListId }, activeItems.map(x => h('option', { value: x.name }, x.description || '')));
+  const uomList = h('datalist', { id: uomListId }, [...new Set(['each', ...approvedUoms.map(x => x.name)])].map(x => h('option', { value: x })));
+  const itemField = (label, unit, price) => {
+    const [il, item] = field(label); item.setAttribute('list', itemListId); item.autocomplete = 'off';
+    item.addEventListener('change', () => {
+      const found = activeItems.find(x => String(x.name).trim().toLowerCase() === item.value.trim().toLowerCase());
+      if (!found) return;
+      const base = uomName(found.uom_id); if (base && (!unit.value || unit.value === 'each')) unit.value = base;
+      if (price && !price.value) price.value = cents((+found.price || 0) / (+found.pack_size || 1));
+    });
+    return [il, item];
+  };
+  const unitField = () => { const [ul, unit] = field('Unit'); unit.setAttribute('list', uomListId); unit.value = 'each'; return [ul, unit]; };
   const [vl, vendor] = coreSelect('Vendor', vendorOptions), [bl, branch] = coreSelect('Branch attribution', branchOptions), [rl, required] = field('Required by', 'date'), [nl, notes] = field('PO notes');
   required.value = today();
   const linesBox = h('div', {}), totalBox = h('p', { className: 'erp-impact' }), lineRows = [];
@@ -3145,7 +3239,7 @@ function procurementScreen() {
     totalBox.textContent = `Estimated subtotal AED ${money(sub)} · VAT AED ${money(vat)} · Total AED ${money(sub + vat)}`;
   };
   const addLine = seed => {
-    const [il, item] = field('Item / service'), [dl, description] = field('Description'), [ql, qty] = field('Quantity', 'number'), [ul, unit] = field('Unit'), [pl, price] = field('Estimated unit price', 'number'), [tl, vat] = coreSelect('VAT %', [['5', '5%'], ['0', '0%']]), [al, account] = coreSelect('Account (optional)', accountOptions);
+    const [ql, qty] = field('Quantity', 'number'), [ul, unit] = unitField(), [pl, price] = field('Estimated unit price', 'number'), [il, item] = itemField('Item / service', unit, price), [dl, description] = field('Description'), [tl, vat] = coreSelect('VAT %', [['5', '5%'], ['0', '0%']]), [al, account] = coreSelect('Account (optional)', accountOptions);
     setValues([[item, seed?.item], [description, seed?.description], [qty, seed?.qty || 1], [unit, seed?.unit || 'each'], [price, seed?.price], [vat, String(seed?.vat ?? 5)], [account, seed?.account || '']]);
     const line = { item, description, qty, unit, price, vat, account };
     lineRows.push(line);
@@ -3177,7 +3271,7 @@ function procurementScreen() {
     directBillTotalBox.textContent = `Subtotal AED ${money(sub)} · VAT AED ${money(vat)} · Total AED ${money(sub + vat)}`;
   };
   const addDirectBillLine = seed => {
-    const [il, item] = field('Item / service'), [dl, description] = field('Description'), [ql, qty] = field('Quantity', 'number'), [ul, unit] = field('Unit'), [pl, price] = field('Unit price', 'number'), [tl, vat] = coreSelect('VAT %', [['5', '5%'], ['0', '0%']]), [al, account] = coreSelect('Posting account', accountOptions);
+    const [ql, qty] = field('Quantity', 'number'), [ul, unit] = unitField(), [pl, price] = field('Unit price', 'number'), [il, item] = itemField('Item / service', unit, price), [dl, description] = field('Description'), [tl, vat] = coreSelect('VAT %', [['5', '5%'], ['0', '0%']]), [al, account] = coreSelect('Posting account', accountOptions);
     setValues([[item, seed?.item], [description, seed?.description], [qty, seed?.qty || 1], [unit, seed?.unit || 'each'], [price, seed?.price], [vat, String(seed?.vat ?? 5)], [account, seed?.account || '']]);
     const line = { item, description, qty, unit, price, vat, account }, remove = h('button', { type: 'button', className: 'chip', onclick: () => { directBillLineRows.splice(directBillLineRows.indexOf(line), 1); card.remove(); recalcDirectBill(); } }, 'Remove line');
     const card = h('div', { className: 'card' }, h('div', { className: 'grid' }, il, dl, ql, ul, pl, tl, al), remove);
@@ -3199,7 +3293,7 @@ function procurementScreen() {
     } catch (e) { directBillMsg.textContent = e.message || String(e); directBillForm.querySelector('button.main').disabled = false; }
   };
 
-  const [pvl, priceVendor] = coreSelect('Vendor', vendorOptions.filter(x => x[0])), [pil, priceItem] = field('Item / service'), [pul, priceUnit] = field('Unit'), [ppl, priceValue] = field('Unit price', 'number'), [pdl, validFrom] = field('Valid from', 'date'), [psl, sourceRef] = field('Quote / source reference');
+  const [pvl, priceVendor] = coreSelect('Vendor', vendorOptions.filter(x => x[0])), [pul, priceUnit] = unitField(), [ppl, priceValue] = field('Unit price', 'number'), [pil, priceItem] = itemField('Item / service', priceUnit, priceValue), [pdl, validFrom] = field('Valid from', 'date'), [psl, sourceRef] = field('Quote / source reference');
   validFrom.value = today(); priceUnit.value = 'each';
   const priceMsg = h('span', { className: 'msg', role: 'status' });
   const priceForm = h('form', { className: 'card' }, h('h3', {}, 'Record vendor price'), h('p', {}, 'Keep historical quotes and negotiated rates. These records do not create inventory.'), h('div', { className: 'grid' }, pvl, pil, pul, ppl, pdl, psl), h('div', { className: 'bar' }, h('button', { className: 'main' }, 'Save price evidence'), priceMsg));
@@ -3271,6 +3365,13 @@ function procurementScreen() {
     h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'GOODS RECEIPTS'), h('div', { className: 'big' }, `${goodsReceipts.length}`), h('p', {}, 'Confirmed deliveries')),
     h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'VENDOR BILLS'), h('div', { className: 'big' }, `${vendorBills.length}`), h('p', {}, 'Direct and PO-linked')),
     h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'OUTSTANDING'), h('div', { className: 'big' }, `AED ${money(outstandingTotal)}`), h('p', {}, 'Posted bills still payable')));
+  const itemMasterPanel = h('details', { className: 'card vendor-panel procurement-master', open: !!itemEdit },
+    h('summary', {}, `Shared item master & units · ${activeItems.length} active item(s) · ${approvedUoms.length} unit(s)`),
+    h('p', { className: 'msg' }, 'The item and unit master is shared with Petty Cash so costing, purchase prices and operational cash records use the same names. It does not track stock quantities.'),
+    itemList, uomList, ...itemScreen());
+  const reportLinks = h('div', { className: 'card procurement-report-links' },
+    h('div', {}, h('span', { className: 'eyebrow' }, 'Procurement reporting'), h('h3', {}, 'See the full purchasing picture'), h('p', {}, 'Open a filtered report for vendor spend, item consumption, account coding, payables, ageing or purchase-order commitments.')),
+    h('div', { className: 'bar' }, ...[['erpprocvendor', 'Spend by vendor'], ['erpprocitem', 'Spend by item'], ['erpprocaccount', 'Spend by account'], ['erpprocpayables', 'Payables'], ['erpap', 'Ageing'], ['erpprocpo', 'PO register']].map(([id, label]) => h('button', { type: 'button', onclick: () => { repId = id; tab = 'Reports'; draw(); } }, label))));
   const workflowTabs = h('div', { className: 'procurement-switcher' },
     h('button', { type: 'button', className: procureMode === 'po' ? 'on' : '', onclick: () => { procureMode = 'po'; draw(); } }, 'Purchase order'),
     h('button', { type: 'button', className: procureMode === 'bill' ? 'on' : '', onclick: () => { procureMode = 'bill'; draw(); } }, 'Direct bill'));
@@ -3278,7 +3379,7 @@ function procurementScreen() {
   const billHeading = h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Payables control'), h('h3', {}, 'Vendor bills and posting'), h('p', {}, 'Review direct and PO-linked bills, then post approved bills to Accounts Payable.')));
   const paymentHeading = h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Settlement control'), h('h3', {}, 'Payments allocated to bills'), h('p', {}, 'Use existing bank outflows or cheques as evidence. Allocation is reversible and never deletes the source transaction.')));
   const priceHeading = h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Price history'), h('h3', {}, 'Vendor price evidence'), h('p', {}, 'Compare historical quotes and negotiated rates before placing the next order.')));
-  return [intro, kpis, workflowTabs, procureMode === 'po' ? requestForm : directBillForm, vendorWorkspace,
+  return [intro, kpis, itemMasterPanel, reportLinks, workflowTabs, procureMode === 'po' ? requestForm : directBillForm, vendorWorkspace,
     orderHeading,
     orderRows.length ? table([['PO', r => r.po_no], ['Vendor', r => r.vendorName], ['Branch', r => r.branch], ['Total', r => money(r.total_amount), 1], ['Received', r => r.received], ['Receipt state', r => r.receiptState], ['Status', r => r.state], ['', r => r.action]], orderRows) : h('p', { className: 'msg' }, 'No purchase orders yet. Use the workflow switcher above to place one directly.'),
     receiveBox, billEditor,
