@@ -222,7 +222,9 @@
         }), 'main'),
         s.earnings.some(l => HELD.includes(l.label)) && s.run !== 'Separate' ? confirmButton('Remove leave and ticket', async () => {
           ok(await pc.from('payslips').update({ earnings: s.earnings.filter(l => !HELD.includes(l.label)) }).eq('id', s.id)); }) : '',
-        confirmButton('Delete payslip', async () => { ok(await pc.from('payslips').delete().eq('id', s.id)); })]);
+        lines.some(l => l.payslip_id === s.id)
+          ? h('p', { className: 'pr-note' }, 'This payslip has payment evidence. It cannot be deleted; reverse or correct the payment batch instead.')
+          : confirmButton('Delete payslip', async () => { ok(await pc.from('payslips').delete().eq('id', s.id)); })]);
     }
 
     // the saved list (common titles until one is saved), plus anything an employee already holds
