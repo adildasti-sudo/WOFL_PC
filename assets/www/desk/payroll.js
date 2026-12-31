@@ -10,7 +10,7 @@
   const HELD = ['Leave salary', 'Air ticket'];
   const cents = n => Math.round((+n || 0) * 100);
   const amount = (list, label) => (list.find(l => l.label === label) || {}).amount || '';
-  const choice = (label, options) => {
+  const choice = (h, label, options) => {
     const select = document.createElement('select');
     options.forEach(([value, text]) => select.add(new Option(text, value)));
     select.setAttribute('aria-label', label);
@@ -563,10 +563,10 @@
         const expense = accounts.filter(a => a.account_type === 'expense');
         const payable = accounts.filter(a => ['liability', 'control'].includes(a.account_type));
         const accountOptions = rows => rows.map(a => [a.id, `${a.code} · ${a.name}`]);
-        const [bl, branch] = choice('Payroll branch', branchRows.map(b => [b.key || '__unassigned__', b.name]));
-        const [el, expenseAccount] = choice('Payroll expense account', accountOptions(expense));
-        const [pl, payableAccount] = choice('Net salaries payable account', accountOptions(payable));
-        const [dl, deductionAccount] = choice('Deductions payable account', accountOptions(payable));
+        const [bl, branch] = choice(h, 'Payroll branch', branchRows.map(b => [b.key || '__unassigned__', b.name]));
+        const [el, expenseAccount] = choice(h, 'Payroll expense account', accountOptions(expense));
+        const [pl, payableAccount] = choice(h, 'Net salaries payable account', accountOptions(payable));
+        const [dl, deductionAccount] = choice(h, 'Deductions payable account', accountOptions(payable));
         const msg = h('span', { className: 'msg', role: 'status' });
         const totals = h('p', { className: 'pr-note' });
         const selected = () => list.filter(s => (branch.value === '__unassigned__' ? !branchKey(s).key : branchKey(s).key === branch.value));
