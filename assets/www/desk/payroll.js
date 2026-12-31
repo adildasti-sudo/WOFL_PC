@@ -10,6 +10,12 @@
   const HELD = ['Leave salary', 'Air ticket'];
   const cents = n => Math.round((+n || 0) * 100);
   const amount = (list, label) => (list.find(l => l.label === label) || {}).amount || '';
+  const choice = (label, options) => {
+    const select = document.createElement('select');
+    options.forEach(([value, text]) => select.add(new Option(text, value)));
+    select.setAttribute('aria-label', label);
+    return [h('label', {}, label, select), select];
+  };
 
   // the fixed monthly lines of a payslip, with the changed ones replaced; bonus, leave and the rest are kept
   const withPay = (earnings, changes) => {
@@ -544,6 +550,41 @@
       // Art. 25: all deductions together are at most half the wage
       const heavy = list.filter(s => cents(s.total_deductions) - cents(s.lop_amount) > (cents(s.gross) - cents(s.lop_amount)) / 2);
       const warning = heavy.length ? h('p', { className: 'eos-warn', role: 'alert' }, `Deductions are more than half the wage for ${heavy.map(s => s.employee_name).join(', ')}. UAE law caps them at 50%.`) : '';
+      const payrollLedger = () => {
+        if (!desk || !list.length) return '';
+        const accounts = (desk.accounts?.() || []).filter(a => a.active);
+        const branches = desk.branches?.() || [];
+        const branchKey = s => {
+          const name = s.branch || staff.find(e => e.employee_code === s.employee_code)?.branch || '';
+          const match = branches.find(b => String(b.name).trim().toLowerCase() === String(name).trim().toLowerCase());
+          return { key: match?.id || '', name: name || 'Unassigned / company-wide' };
+        };
+        const branchRows = [...new Map(list.map(s => { const b = branchKey(s); return [b.key || '__unassigned__', b]; })).values()];
+        const expense = accounts.filter(a => a.account_type === 'expense');
+        const payable = accounts.filter(a => ['liability', 'control'].includes(a.account_type));
+        const accountOptions = rows => rows.map(a => [a.id, `${a.code} · ${a.name}`]);
+        const [bl, branch] = choice('Payroll branch', branchRows.map(b => [b.key || '__unassigned__', b.name]));
+        const [el, expenseAccount] = choice('Payroll expense account', accountOptions(expense));
+        const [pl, payableAccount] = choice('Net salaries payable account', accountOptions(payable));
+        const [dl, deductionAccount] = choice('Deductions payable account', accountOptions(payable));
+        const msg = h('span', { className: 'msg', role: 'status' });
+        const totals = h('p', { className: 'pr-note' });
+        const selected = () => list.filter(s => (branch.value === '__unassigned__' ? !branchKey(s).key : branchKey(s).key === branch.value));
+        const refresh = () => { const rows = selected(); totals.textContent = `Selected branch: ${rows.length} payslip(s) · Gross AED ${money(sumOf(rows, 'gross'))} · Deductions AED ${money(sumOf(rows, 'total_deductions'))} · Net AED ${money(sumOf(rows, 'net'))}. This creates a draft journal; review and post it in Journal.`; };
+        branch.onchange = refresh; refresh();
+        const form = h('form', { className: 'pr-action' }, h('div', {}, h('b', {}, 'Finance Desk ledger handoff'), h('small', {}, 'Create one balanced, duplicate-safe accrual per payroll month and branch.')), h('div', { className: 'grid' }, bl, el, pl, dl), totals, h('div', { className: 'bar' }, h('button', { className: 'main' }, 'Create draft payroll journal'), msg));
+        form.onsubmit = async event => {
+          event.preventDefault(); msg.textContent = 'Creating draft…'; form.querySelector('button.main').disabled = true;
+          try {
+            const rows = selected(), gross = sumOf(rows, 'gross'), deductions = sumOf(rows, 'total_deductions');
+            if (!rows.length || !(gross > 0)) throw new Error('Choose a branch with payroll cost.');
+            if (!expenseAccount.value || !payableAccount.value || (deductions > 0 && !deductionAccount.value)) throw new Error('Choose all required posting accounts.');
+            ok(await desk.sb.schema('acct').rpc('create_payroll_accrual', { p_period: period, p_branch_id: branch.value === '__unassigned__' ? null : branch.value, p_expense_account: expenseAccount.value, p_payable_account: payableAccount.value, p_deduction_account: deductionAccount.value || null, p_gross: gross, p_deductions: deductions, p_description: `Payroll accrual · ${monthName(month)} · ${branchRows.find(b => (b.key || '__unassigned__') === branch.value)?.name || 'Unassigned'}` }));
+            msg.textContent = 'Draft payroll journal created. Open Journal to review and post it.'; form.querySelector('button.main').disabled = false;
+          } catch (e) { msg.textContent = e.message || String(e); form.querySelector('button.main').disabled = false; }
+        };
+        return h('details', { className: 'card', open: false }, h('summary', {}, 'Finance Desk ledger handoff'), form);
+      };
       return [
         h('div', { className: 'pr-toolbar' }, h('div', { className: 'pr-seg' }, ['Salary', 'Separate'].map(t => button(`${t} run`, () => go(() => { runType = t; }), t === runType ? 'sel' : ''))), h('div', { className: 'pr-month' }, button('‹', () => shift(-1)), pick, button('›', () => shift(1))), badge(state),
           h('span', { className: 'pr-space' }), list.length && !batched ? button('WPS SIF file', () => sifPanel(list)) : '', list.length ? button('Bank list (Excel)', exportList) : '', runType === 'Salary' ? button(list.length ? 'Add missing employees' : 'Create pay run', () => run(createRun), list.length ? '' : 'main') : button('Choose leave or ticket', () => go(() => { view = 'Leave and tickets'; }))),
@@ -557,6 +598,7 @@
             ok(await pc.from('payslips').update({ paid_at: paidOn.value }).in('id', unpaid.map(s => s.id)));
           }, 'main')) : '',
         ...(batched && list.length ? window.WoflBatches.view({ h, ok, pc, field, money, today, button, confirmButton, section, grid, drawer, run, list, lines, slips, staff, employerOf, sifPanel, month, runType, editSlip, pay: PAY, isCash: window.WoflSif.isCash, desk }) : []),
+        payrollLedger(),
         list.length ? grid([['Employee', s => person(s.employee_name, s.employee_code)], ['Branch', s => s.branch || staff.find(e => e.employee_code === s.employee_code)?.branch || 'Unassigned'], ...PAY.map(([, label]) => [label, s => money(amount(s.earnings, label) || 0), 1]), ['Gross', s => money(s.gross), 1], ['Unpaid days', s => String(+s.lop_days || '—'), 1],
           ['Deductions', s => money(s.total_deductions), 1], ['Net pay', s => h('b', {}, money(s.net)), 1], ['Balance', s => money(bal(s).balance), 1], ['Status', s => badge(s.paid_at ? 'Paid' : bal(s).paid ? 'Part paid' : s.published_at ? 'Sent' : 'Draft')]], list, editSlip,
           ['Total', ...PAY.map(([, label]) => money(sumOf(list.map(s => ({ n: amount(s.earnings, label) || 0 })), 'n'))), money(sumOf(list, 'gross')), '', money(sumOf(list, 'total_deductions')), money(sumOf(list, 'net')), money(sumOf(list.map(s => ({ n: bal(s).balance })), 'n')), ''])

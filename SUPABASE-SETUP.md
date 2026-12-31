@@ -443,6 +443,8 @@ The follow-up `cashdesk-db/app43.sql` adds a database-side duplicate bank-line g
 
 `cashdesk-db/app44.sql` adds a small, privacy-safe client-error journal in `core.client_error_events`. Finance Desk records unexpected browser errors with the route and technical context only; receipts, passwords, tokens and request payloads are not captured. Administrators can review and resolve the last 200 events under Finance Desk > Administration > Operations & error journal. Apply it after `app43.sql`.
 
+`cashdesk-db/app45.sql` adds `acct.create_payroll_accrual`. Payroll can create one duplicate-safe, branch-attributed draft journal per month; the draft debits gross payroll cost and credits net salaries plus deductions payable. Review and post it from Journal after checking the selected chart-of-accounts mappings.
+
 `cashdesk-db/app42.sql` adds append-only void controls for legacy Bank, Sales, Bills and Cheques records. Voiding retains the original row, requires a reason, writes the central audit log, and releases a cash-deposit link only after the deposit is voided.
 
 The web app also loads spreadsheet and image-export libraries only when an export first needs them. The service worker caches each library after that first request, so it remains available offline afterward.

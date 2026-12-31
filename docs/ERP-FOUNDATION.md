@@ -72,6 +72,8 @@ On 2026-12-31, `app36.sql` was applied to the same project. The procurement bill
 
 `cashdesk-db/app44.sql` adds `core.client_error_events` and the `core.log_client_error` RPC. The web shell reports uncaught browser errors without sensitive payloads, and the Administration screen provides a review/resolve list for the latest events.
 
+`cashdesk-db/app45.sql` adds the controlled payroll handoff: Finance Desk Payroll can create a balanced, branch-attributed draft accrual for a month, with separate net-salary and deductions payable credits. The draft is duplicate-safe by period and branch and remains reviewable in Journal before posting.
+
 1. Export a Finance Desk JSON/data backup and confirm it can be read before applying SQL.
 2. Apply `app23.sql` to a staging project first.
 3. Confirm the migration creates the schemas/tables and that an existing admin can still open Finance Desk.
