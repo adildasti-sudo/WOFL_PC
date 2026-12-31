@@ -1,5 +1,7 @@
 name: WOFL uptime check
 on:
+  push:
+    branches: [main]
   schedule:
     - cron: '*/15 * * * *'
   workflow_dispatch:
@@ -8,8 +10,6 @@ permissions:
 jobs:
   health:
     runs-on: ubuntu-24.04
-    env:
-      OPERATIONS_WEBHOOK_URL: ${{ secrets.OPERATIONS_WEBHOOK_URL }}
     steps:
       - name: Check published web app
         env:
@@ -26,8 +26,3 @@ jobs:
           curl --fail --silent --show-error --max-time 20 \
             -H "apikey: $SUPABASE_ANON_KEY" \
             "$SUPABASE_URL/auth/v1/settings" > /dev/null
-      - name: Notify optional operations webhook
-        if: ${{ failure() && env.OPERATIONS_WEBHOOK_URL != '' }}
-        run: curl --fail --silent --show-error -X POST -H 'Content-Type: application/json' \
-          --data '{"text":"WOFL uptime check failed: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"}' \
-          "$OPERATIONS_WEBHOOK_URL"
