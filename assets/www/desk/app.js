@@ -3178,6 +3178,17 @@ function administrationScreen() {
     ok(await coreDb().from('user_branches').upsert({ user_id: branchUser.value.trim(), branch_id: branch.value }, { onConflict: 'user_id,branch_id' }));
   });
   const branchRows = (erpCore.userBranches || []).map(x => ({ ...x, branch: branchName(x.branch_id), action: h('button', { type: 'button', onclick: async () => { if (!confirm('Remove this branch assignment?')) return; try { ok(await coreDb().from('user_branches').delete().eq('user_id', x.user_id).eq('branch_id', x.branch_id)); await loadCore(); draw(); } catch (e) { alert(e.message || String(e)); } } }, 'Remove') }));
+  const [prl, permissionRole] = coreSelect('Role to change', erpCore.roles.filter(x => x.active).map(x => [x.code, x.name])), [ppl, permission] = coreSelect('Permission', erpCore.permissions.map(x => [x.code, `${x.code} · ${x.description}`])), [pal, permissionAction] = coreSelect('Change', [['grant', 'Grant permission'], ['revoke', 'Revoke permission']]);
+  const permissionPreview = h('p', { className: 'erp-impact' });
+  const refreshPermissionPreview = () => { const r = erpCore.roles.find(x => x.code === permissionRole.value), p = erpCore.permissions.find(x => x.code === permission.value), has = erpCore.rolePermissions.some(x => x.role_code === permissionRole.value && x.permission_code === permission.value); permissionPreview.textContent = r && p ? `${r.name} · ${p.code} is currently ${has || r.code === 'owner' ? 'granted' : 'not granted'}. ${permissionAction.value === 'grant' ? 'Granting affects every active user with this role.' : 'Revoking affects every active user with this role.'}` : 'Choose a role and permission to preview the access change.'; };
+  [permissionRole, permission, permissionAction].forEach(x => { x.onchange = refreshPermissionPreview; }); refreshPermissionPreview();
+  const permissionForm = coreForm([h('h3', {}, 'Edit role permissions'), h('p', {}, 'Use this only for deliberate access changes. The Owner role always retains full access and cannot have permissions revoked.'), h('div', { className: 'grid' }, prl, ppl, pal), permissionPreview], async () => {
+    if (!permissionRole.value || !permission.value) throw new Error('Choose both a role and a permission.');
+    if (permissionRole.value === 'owner' && permissionAction.value === 'revoke') throw new Error('Owner permissions cannot be revoked.');
+    const query = coreDb().from('role_permissions').delete().eq('role_code', permissionRole.value).eq('permission_code', permission.value);
+    if (permissionAction.value === 'grant') ok(await coreDb().from('role_permissions').upsert({ role_code: permissionRole.value, permission_code: permission.value }, { onConflict: 'role_code,permission_code' }));
+    else ok(await query);
+  });
   const rolePermissionRows = erpCore.roles.map(r => ({ role: r.name, permissions: erpCore.rolePermissions.filter(x => x.role_code === r.code).map(x => x.permission_code).join(' · ') || 'No permissions configured' }));
   const rules = erpCore.approvalRules.map(r => ({ ...r, scope: branchName(r.branch_id), role: roleName(r.approver_role), range: `${money(r.min_amount)} – ${r.max_amount == null ? 'No limit' : money(r.max_amount)}`, state: h('span', { className: 'status-badge ' + (r.active ? 'good' : 'muted') }, r.active ? 'Active' : 'Inactive'), action: h('div', { className: 'row-actions' }, h('button', { type: 'button', onclick: () => { coreRuleEdit = r.id; draw(); } }, 'Edit'), r.active ? h('button', { type: 'button', onclick: async () => { if (!confirm('Deactivate this approval rule?')) return; ok(await sb.schema('core').from('approval_rules').update({ active: false }).eq('id', r.id)); await loadCore(); draw(); } }, 'Deactivate') : '') }));
   const pending = erpCore.approvalRequests.filter(r => r.status === 'pending').length;
@@ -3187,6 +3198,7 @@ function administrationScreen() {
     branchAssignmentForm,
     h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Branch scope'), h('h3', {}, 'User branch assignments'), h('p', {}, 'Use this to attribute operational work and approvals without forcing a branch on every transaction.'))),
     branchRows.length ? table([['User UUID', r => r.user_id], ['Branch', r => r.branch], ['', r => r.action]], branchRows) : h('p', { className: 'msg' }, 'No branch assignments yet.'),
+    permissionForm,
     h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Permissions'), h('h3', {}, 'Role permission matrix'), h('p', {}, 'Read-only summary of the permissions enforced by the database.'))),
     table([['Role', r => r.role], ['Granted permissions', r => r.permissions]], rolePermissionRows));
   const rulesPanel = h('details', { className: 'card admin-panel', open: !!coreRuleEdit }, h('summary', {}, `Approval rules · ${rules.length} configured`),
