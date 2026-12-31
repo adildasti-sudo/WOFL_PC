@@ -13,7 +13,7 @@ This phase establishes the control layer for Finance Desk without rewriting or d
 
 ## Migration
 
-Run `cashdesk-db/app23.sql`, `cashdesk-db/app24.sql`, `cashdesk-db/app25.sql`, and then `cashdesk-db/app26.sql` in the existing Finance Desk Supabase project after `cashdesk-db/app22.sql`.
+Run `cashdesk-db/app23.sql`, `cashdesk-db/app24.sql`, `cashdesk-db/app25.sql`, `cashdesk-db/app26.sql`, and then `cashdesk-db/app27.sql` in the existing Finance Desk Supabase project after `cashdesk-db/app22.sql`.
 
 The migration is additive and idempotent. It creates:
 
@@ -25,12 +25,13 @@ The migration is additive and idempotent. It creates:
 - `core.approval_rules` for amount-band and role-based configuration. The rule editor is live in Administration; enforcement is intentionally enabled with the ledger posting phase.
 - `acct.accounts`, `acct.fiscal_periods`, `acct.journal_entries`, `acct.journal_lines`, and `acct.posting_rules` for the double-entry migration path. Current Cash Desk reports remain unchanged until opening balances and posting date are approved.
 - `fin.settlement_allocations` for explicit bank-receipt-to-aggregator-statement allocation, with no duplicate sales copy.
+- `acct.create_simple_journal`, `acct.post_journal`, `acct.void_journal`, and `acct.trial_balance` for controlled balanced posting, immutable posted entries, void history, and a server-side trial balance.
 
 Existing Finance Desk admins are backfilled as `owner` in `core.user_roles`, and `core.has_permission` also recognises `public.cashdesk_admins` as super-admins, so current access is not cut off. The existing `public.cashdesk_admins` table remains the compatibility gate until role-aware screens are enabled.
 
 ## Deployment record
 
-On 2026-12-31 the ordered SQL files were applied successfully through the Supabase CLI to the linked Finance Desk production project (`acckztsuuhgecmmwqqqg`, `wofl-cashdesk`). A read-only preflight confirmed the legacy `cd_*` tables before deployment, and post-deployment checks confirmed all four schemas, row-level security on every new table, five seeded branches, nine roles, 92 mapped accounts, and one open fiscal period. The Petty Cash payroll extension `supabase/phase28.sql` was applied separately to project `lnlfvkoqgtpqlbsdspwr` after confirming `pay_employees` and `payslips` existed; both now contain the `branch` column.
+On 2026-12-31 the ordered SQL files through `app26.sql` were applied successfully through the Supabase CLI to the linked Finance Desk production project (`acckztsuuhgecmmwqqqg`, `wofl-cashdesk`). The journal workflow in `app27.sql` was then applied and verified: the posting, voiding and simple-journal functions exist, the trial-balance view exists, and the register starts empty without changing legacy transactions. A read-only preflight confirmed the legacy `cd_*` tables before deployment, and post-deployment checks confirmed all four schemas, row-level security on every new table, five seeded branches, nine roles, 92 mapped accounts, and one open fiscal period. The Petty Cash payroll extension `supabase/phase28.sql` was applied separately to project `lnlfvkoqgtpqlbsdspwr` after confirming `pay_employees` and `payslips` existed; both now contain the `branch` column.
 
 There was no separate staging project available in the authenticated Supabase account, so this was an additive production rollout after the read-only preflight. No existing Cash Desk or Petty Cash transaction rows were rewritten. `app25.sql` was corrected before its successful retry so duplicate legacy category labels cannot abort account seeding.
 

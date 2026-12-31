@@ -14,6 +14,7 @@ let moved = null; // last drag on the Monthly tab, kept for Undo
 let erpCore = { loaded: false, error: '', company: null, branches: [], departments: [], roles: [], permissions: [], userRoles: [], approvalRules: [] };
 let erpLedger = { loaded: false, error: '', accounts: [], periods: [] };
 let finAlloc = { loaded: false, error: '', rows: [] };
+let erpJournal = { loaded: false, error: '', entries: [], lines: [], trial: [] };
 let coreRuleEdit = null;
 
 // Petty Cash project: reuses the admin sign-in made on the Admin page
@@ -1455,6 +1456,7 @@ const screens = {
         : h('p', {}, changeView === 'To review' ? 'Nothing waiting for your review.' : 'No changes recorded yet.')];
   },
   Reports: () => reportsScreen(),
+  Journal: () => journalScreen(),
   Home() {
     const month = today().slice(0, 7), m = sales.filter(s => s.day.startsWith(month));
     const show = key => { drill = drill === key ? '' : key; draw(); main.querySelector('#drill')?.scrollIntoView({ block: 'nearest' }); };
@@ -2728,6 +2730,18 @@ async function loadLedger() {
   } catch (e) { erpLedger = { ...erpLedger, loaded: false, error: e.message || String(e) }; }
   return erpLedger;
 }
+async function loadJournal() {
+  try {
+    const db = sb.schema('acct');
+    const [entries, lines, trial] = await Promise.all([
+      db.from('journal_entries').select('*').order('entry_date', { ascending: false }).order('created_at', { ascending: false }).limit(250),
+      db.from('journal_lines').select('*').limit(2000),
+      db.from('trial_balance').select('*').order('code')
+    ]);
+    erpJournal = { loaded: true, error: '', entries, lines, trial };
+  } catch (e) { erpJournal = { ...erpJournal, loaded: false, error: e.message || String(e) }; }
+  return erpJournal;
+}
 async function loadFinAlloc() {
   try { finAlloc = { loaded: true, error: '', rows: await sb.schema('fin').from('settlement_allocations').select('*').order('created_at', { ascending: false }) }; }
   catch (e) { finAlloc = { loaded: false, error: e.message || String(e), rows: [] }; }
@@ -2775,6 +2789,62 @@ function settlementAllocationPanel() {
   });
   const rows = finAlloc.rows.map(x => { const b = bank.find(v => v.id === x.bank_id), s = statementsById.get(String(x.statement_id)); return { ...x, receipt: b ? `${nice(b.day)} · ${b.ref || b.category || b.type}` : x.bank_id, sales: s ? `${nice(s.day)} · ${s.branch} · ${s.channel}` : x.statement_id }; });
   return [heading, save, rows.length ? table([['Receipt', r => r.receipt], ['Statement / sales', r => r.sales], ['Allocated', r => money(r.allocated_amount), 1], ['Notes', r => r.notes], ['', r => h('button', { type: 'button', onclick: async () => { if (!confirm('Remove this allocation?')) return; ok(await sb.schema('fin').from('settlement_allocations').delete().eq('id', r.id)); await loadFinAlloc(); draw(); } }, 'Remove')]], rows) : h('p', { className: 'msg' }, 'No receipt allocations yet.')];
+}
+
+function journalScreen() {
+  const intro = h('section', { className: 'erp-hero' },
+    h('div', {}, h('span', { className: 'eyebrow' }, 'Accounting control'), h('h2', {}, 'Journal and trial balance'),
+      h('p', {}, 'Create a balanced entry, preview exactly which accounts and branch will change, then post it into the open period. Posted journals cannot be edited or deleted.' )),
+    h('div', { className: 'erp-hero-stat' }, h('b', {}, `${erpJournal.entries.filter(e => e.status === 'posted').length}`), h('span', {}, 'posted journals')));
+  if (!erpJournal.loaded) return [intro, h('div', { className: 'card erp-notice' }, h('b', {}, 'Journal workflow is not connected'), h('p', {}, erpJournal.error || 'Run cashdesk-db/app27.sql to enable controlled journal posting.'))];
+  const db = sb.schema('acct'), accounts = erpLedger.accounts.filter(a => a.active).sort((a, b) => a.code.localeCompare(b.code));
+  const accountOptions = [['', 'Choose account'], ...accounts.map(a => [a.id, `${a.code} · ${a.name} (${a.account_type})`])];
+  const branchOptions = [['', 'Company-wide'], ...erpCore.branches.filter(b => b.active).map(b => [b.id, b.name])];
+  const [dl, date] = field('Entry date', 'date'), [xl, description] = field('Description'), [bl, branch] = coreSelect('Branch attribution', branchOptions);
+  const [dal, debit] = coreSelect('Debit account', accountOptions), [cal, credit] = coreSelect('Credit account', accountOptions);
+  const [al, amount] = field('Amount (AED)', 'number'), [ml, memo] = field('Memo / source reference');
+  date.value = today(); amount.min = '0.01'; amount.step = '0.01';
+  const [sl, state] = coreSelect('Save as', [['draft', 'Draft for review'], ['posted', 'Post now']]);
+  const impact = h('div', { className: 'erp-impact', role: 'status' });
+  const refreshImpact = () => {
+    const d = accounts.find(a => String(a.id) === debit.value), c = accounts.find(a => String(a.id) === credit.value), v = +amount.value || 0;
+    impact.textContent = d && c && v > 0
+      ? `Debit ${d.code} ${d.name} +AED ${money(v)} · Credit ${c.code} ${c.name} −AED ${money(v)} · Branch: ${branch.value ? branch.options[branch.selectedIndex].text : 'Company-wide'}`
+      : 'Choose two accounts and an amount to preview the exact ledger impact.';
+  };
+  [debit, credit, amount, branch].forEach(i => i.addEventListener('input', refreshImpact));
+  [debit, credit, amount, branch].forEach(i => i.addEventListener('change', refreshImpact)); refreshImpact();
+  const msg = h('span', { className: 'msg', role: 'status' });
+  const form = h('form', { className: 'card' }, h('h3', {}, 'New journal entry'), h('p', { className: 'msg' }, 'This controlled form creates two balanced lines. Use the source reference so another reviewer can trace the posting.'),
+    h('div', { className: 'grid' }, dl, xl, bl, dal, cal, al, ml, sl), impact, h('div', { className: 'bar' }, h('button', { className: 'main' }, 'Save journal'), msg));
+  form.onsubmit = async e => {
+    e.preventDefault(); msg.textContent = 'Saving…'; form.querySelector('button').disabled = true;
+    try {
+      const result = ok(await db.rpc('create_simple_journal', { p_entry_date: date.value, p_description: description.value.trim(), p_debit_account: debit.value, p_credit_account: credit.value, p_amount: +amount.value, p_branch_id: branch.value || null, p_memo: memo.value.trim(), p_post: state.value === 'posted' }));
+      msg.textContent = `${result.status === 'posted' ? 'Posted' : 'Saved as draft'} ${result.entry_no}.`; await loadJournal(); draw();
+    } catch (err) { msg.textContent = err.message || String(err); form.querySelector('button').disabled = false; }
+  };
+  const account = id => { const a = accounts.find(x => x.id === id); return a ? `${a.code} · ${a.name}` : id || '—'; };
+  const linesFor = id => erpJournal.lines.filter(l => l.journal_entry_id === id);
+  const rows = erpJournal.entries.map(e => {
+    const lines = linesFor(e.id), d = lines.find(l => +l.debit > 0), c = lines.find(l => +l.credit > 0), branchName = branchOptions.find(x => String(x[0]) === String(e.branch_id))?.[1] || 'Company-wide';
+    const action = e.status === 'draft' ? h('div', { className: 'row-actions' }, h('button', { type: 'button', onclick: async () => { try { ok(await db.rpc('post_journal', { p_entry_id: e.id })); await loadJournal(); draw(); } catch (err) { alert(err.message || String(err)); } } }, 'Post'), h('button', { type: 'button', onclick: async () => { if (!confirm('Delete this draft journal?')) return; ok(await db.from('journal_entries').delete().eq('id', e.id)); await loadJournal(); draw(); } }, 'Delete'))
+      : e.status === 'posted' ? h('button', { type: 'button', onclick: async () => { const reason = prompt('Reason for voiding this posted journal:'); if (!reason?.trim()) return; try { ok(await db.rpc('void_journal', { p_entry_id: e.id, p_reason: reason.trim() })); await loadJournal(); draw(); } catch (err) { alert(err.message || String(err)); } } }, 'Void') : '';
+    return { ...e, branchName, debit: d ? `${account(d.account_id)} · AED ${money(d.debit)}` : '—', credit: c ? `${account(c.account_id)} · AED ${money(c.credit)}` : '—', statusBadge: h('span', { className: 'status-badge ' + (e.status === 'posted' ? 'good' : e.status === 'void' ? 'muted' : 'warn') }, e.status), action };
+  });
+  const trialRows = erpJournal.trial.filter(r => Math.abs(+r.balance) > 0.005).map(r => ({ ...r, account: `${r.code} · ${r.name}`, state: +r.balance >= 0 ? money(r.balance) : `(${money(Math.abs(r.balance))})` }));
+  const pAndL = new Map();
+  for (const e of erpJournal.entries.filter(x => x.status === 'posted')) for (const l of linesFor(e.id)) {
+    const a = accounts.find(x => x.id === l.account_id); if (!a || !['revenue', 'expense'].includes(a.account_type)) continue;
+    const key = e.branch_id || 'company'; const row = pAndL.get(key) || { branch: branchOptions.find(x => String(x[0]) === String(key))?.[1] || 'Company-wide', revenue: 0, expense: 0 };
+    row[a.account_type] += a.account_type === 'revenue' ? (+l.credit - +l.debit) : (+l.debit - +l.credit); pAndL.set(key, row);
+  }
+  return [intro, form, h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Branch transparency'), h('h3', {}, 'Posted P&L impact by branch'), h('p', {}, 'Only posted revenue and expense accounts are included. This is separate from the legacy report until the migration month is approved.'))),
+    pAndL.size ? table([['Branch', r => r.branch], ['Revenue', r => money(r.revenue), 1], ['Expenses', r => money(r.expense), 1], ['Net', r => money(r.revenue - r.expense), 1]], [...pAndL.values()]) : h('p', { className: 'msg' }, 'No posted revenue or expense journals yet.'),
+    h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Journal register'), h('h3', {}, 'Recent entries'), h('p', {}, 'Drafts can be reviewed and posted. Posted entries can only be voided, never edited.'))),
+    rows.length ? table([['No.', r => r.entry_no], ['Date', r => nice(r.entry_date)], ['Description', r => r.description], ['Branch', r => r.branchName], ['Debit', r => r.debit], ['Credit', r => r.credit], ['Status', r => r.statusBadge], ['', r => r.action]], rows) : h('p', { className: 'msg' }, 'No journals have been created.'),
+    h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Control report'), h('h3', {}, 'Trial balance'), h('p', {}, 'Posted debits and credits by chart-of-account record. Zero-balance accounts are hidden for readability.'))),
+    trialRows.length ? table([['Account', r => r.account], ['Type', r => r.account_type], ['Debits', r => money(r.debits), 1], ['Credits', r => money(r.credits), 1], ['Balance', r => r.state, 1]], trialRows) : h('p', { className: 'msg' }, 'No posted journal balances yet.')];
 }
 
 function branchEditor(row) {
@@ -2854,7 +2924,7 @@ const NAV_GROUPS = [
   ['Finance Desk', ['Sales', 'Deposit', 'Bank', 'Cheques', 'Aggregators']],
   ['Planning', ['Monthly', 'Plan']],
   ['Procurement', ['Vendors']],
-  ['Accounting', ['Accounts', 'Payroll']],
+  ['Accounting', ['Accounts', 'Journal', 'Payroll']],
   ['Company', ['Company']],
   ['Control', ['Reports', 'Changes', 'Sign documents', 'Administration']]
 ];
@@ -2869,6 +2939,7 @@ const NAV_META = {
   Plan: ['Planning', 'Budget, forecast and scenario controls'],
   Vendors: ['Procurement', 'Vendors, bills and purchasing controls'],
   Accounts: ['Accounting', 'Statements, chart of accounts and controls'],
+  Journal: ['Journal', 'Balanced entries, posting and trial balance'],
   Payroll: ['People & payroll', 'Payroll runs, wages and employee costs'],
   Company: ['Company', 'Legal entity, branches and departments'],
   Reports: ['Reports', 'One reporting centre for the business'],
@@ -2876,12 +2947,12 @@ const NAV_META = {
   'Sign documents': ['Documents', 'Sign and track business documents'],
   Administration: ['Administration', 'Roles, permissions and approval rules']
 };
-const navIcon = name => ({ Home: '⌂', Sales: '↗', Deposit: '⇩', Bank: '▣', Cheques: '✓', Aggregators: '◌', Monthly: '▤', Plan: '◫', Vendors: '◇', Accounts: '◎', Payroll: '♙', Company: '⌘', Reports: '▥', Changes: '◒', 'Sign documents': '✎', Administration: '⚙' }[name] || '•');
+const navIcon = name => ({ Home: '⌂', Sales: '↗', Deposit: '⇩', Bank: '▣', Cheques: '✓', Aggregators: '◌', Monthly: '▤', Plan: '◫', Vendors: '◇', Accounts: '◎', Journal: '≡', Payroll: '♙', Company: '⌘', Reports: '▥', Changes: '◒', 'Sign documents': '✎', Administration: '⚙' }[name] || '•');
 function draw(row) {
   if (row instanceof Event) row = undefined;
   cache = null;
   const kept = [...main.querySelectorAll('.scroll')].map(e => e.scrollTop);
-  const available = n => Object.prototype.hasOwnProperty.call(screens, n) && (bills || !['Cheques', 'Vendors'].includes(n)) && (statements || n !== 'Aggregators') && (bills || !['Accounts', 'Reports'].includes(n)) && ((bills && budget && plan) || n !== 'Monthly') && ((bills && budget) || n !== 'Plan') && (changes || n !== 'Changes');
+  const available = n => Object.prototype.hasOwnProperty.call(screens, n) && (bills || !['Cheques', 'Vendors'].includes(n)) && (statements || n !== 'Aggregators') && (bills || !['Accounts', 'Reports', 'Journal'].includes(n)) && ((bills && budget && plan) || n !== 'Monthly') && ((bills && budget) || n !== 'Plan') && (changes || n !== 'Changes');
   const nav = h('nav', { 'aria-label': 'Main navigation' },
     h('div', { className: 'nav-brand' }, h('img', { src: 'assets/wofl-logo.png', alt: 'WOFL' }), h('div', {}, h('strong', {}, 'WOFL'), h('small', {}, 'ERP · Finance Desk'))),
     h('button', { className: 'nav-admin', onclick: () => { location.href = '../admin.html'; } }, '⚙  Administration'),
@@ -2914,6 +2985,7 @@ async function open() {
   await reload();
   await loadCore();
   await loadLedger();
+  await loadJournal();
   await loadFinAlloc();
   draw();
 }
