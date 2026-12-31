@@ -319,7 +319,8 @@ const impactHint = (category, branch, direction) => {
   const update = () => {
     const account = category.value || 'Uncategorised';
     const site = branch?.value || 'Company-wide';
-    note.textContent = `${direction?.value || 'Entry'} → ${account} · branch: ${site}. This choice changes the P&L / cashflow classification immediately.`;
+    const source = erpLedger.loaded ? 'Cash Desk source; ERP journal posting is controlled separately' : 'Cash Desk source';
+    note.textContent = `${direction?.value || 'Entry'} → ${account} · branch: ${site}. ${source}. This choice changes the P&L / cashflow classification immediately.`;
   };
   [category, branch, direction].filter(Boolean).forEach(i => i.addEventListener('change', update)); update();
   return note;
@@ -414,6 +415,45 @@ const table = (cols, rows, pick) => h('div', { className: 'card scroll' + (cols.
     if (pick) { tr.tabIndex = 0; tr.onclick = () => pick(r); tr.onkeydown = e => { if (e.key === 'Enter' && e.target === tr) pick(r); }; }
     return tr;
   }))));
+
+const cellText = value => value instanceof Node ? value.textContent.trim() : String(value ?? '').trim();
+const reportCell = (col, row) => {
+  const text = cellText(col[1](row));
+  if (!col[2] || !text) return text;
+  const n = Number(text.replace(/,/g, '').replace(/^AED\s*/i, ''));
+  return Number.isFinite(n) ? n : text;
+};
+const reportForTable = (title, file, cols, rows) => ({ title, name: title, file, head: cols.map(c => c[0]), rows: rows.map(row => cols.map(c => reportCell(c, row))) });
+function smartTable({ title, file, cols, rows, pick, className = '' }) {
+  let query = '', sort = 0, sorting = false, descending = false;
+  const search = h('input', { type: 'search', placeholder: 'Filter every column…', ariaLabel: `Filter ${title}` });
+  const sortBy = h('select', { ariaLabel: `Sort ${title}` }, cols.map((c, i) => new Option(`Sort by ${c[0]}`, String(i))));
+  const direction = h('button', { type: 'button' }, 'Ascending');
+  const count = h('span', { className: 'table-count' });
+  const exportBox = h('span', { className: 'table-export' });
+  const body = h('div');
+  const textFor = row => cols.map(c => cellText(c[1](row))).join(' ').toLowerCase();
+  const compare = (a, b) => {
+    const ca = cols[sort], av = reportCell(ca, a), bv = reportCell(ca, b);
+    const an = typeof av === 'number', bn = typeof bv === 'number';
+    if (an && bn) return av - bv;
+    return String(av).localeCompare(String(bv), undefined, { numeric: true, sensitivity: 'base' });
+  };
+  const render = () => {
+    const visible = rows.filter(row => !query || textFor(row).includes(query));
+    if (sorting) visible.sort((a, b) => { const result = compare(a, b); return descending ? -result : result; });
+    count.textContent = `${visible.length} of ${rows.length}`;
+    body.replaceChildren(table(cols, visible, pick));
+    exportBox.replaceChildren();
+    if (typeof window.woflExportButtons === 'function') window.woflExportButtons(exportBox,
+      () => reportForTable(title, file, cols, visible));
+  };
+  search.oninput = () => { query = search.value.trim().toLowerCase(); render(); };
+  sortBy.onchange = () => { sort = +sortBy.value; sorting = true; render(); };
+  direction.onclick = () => { descending = !descending; direction.textContent = descending ? 'Descending' : 'Ascending'; render(); };
+  render();
+  return h('div', { className: `smart-table ${className}` }, h('div', { className: 'table-tools' }, search, sortBy, direction, count, exportBox), body);
+}
 
 // shared save / delete bar: blocks double taps, shows database errors, redraws on success
 function form(body, save, remove, removeLabel = 'Delete') {
@@ -935,20 +975,30 @@ for (const type of ['dragover', 'drop']) addEventListener(type, e => {
 // a list with ticks to delete several entries at once
 const ticks = { cd_bank: new Set(), cd_sales: new Set() }, showAll = {};
 function tickList({ name, all: entries, latest, cols, totals, warning, locked = () => false, rowActions, voidEntries = false }) {
-  const rows = (showAll[name] ? [...entries] : entries.slice(-latest)).reverse(), open = rows.filter(r => !locked(r)), chosenIds = ticks[name], boxes = new Map();
-  for (const id of chosenIds) if (!open.some(r => r.id === id)) chosenIds.delete(id);
-  const info = h('span'), warn = h('p', { className: 'msg' }), msg = h('span', { className: 'msg', role: 'status' });
+  const chosenIds = ticks[name], info = h('span'), warn = h('p', { className: 'msg' }), msg = h('span', { className: 'msg', role: 'status' });
   const all = h('button', { type: 'button' }), del = h('button', { type: 'button' });
+  const search = h('input', { type: 'search', placeholder: 'Filter every column…', ariaLabel: `Filter ${name}` });
+  const sortBy = h('select', { ariaLabel: `Sort ${name}` }, cols.map((c, i) => new Option(`Sort by ${c[0]}`, String(i))));
+  const direction = h('button', { type: 'button' }, 'Ascending'), count = h('span', { className: 'table-count' }), exportBox = h('span', { className: 'table-export' });
+  const listHost = h('div'), show = h('button', { type: 'button' });
+  let query = '', sort = 0, sorting = false, descending = false, rows = [], visibleRows = [], openRows = [], boxes = new Map();
+  const textFor = row => cols.map(c => cellText(c[1](row))).join(' ').toLowerCase();
+  const compare = (a, b) => {
+    const c = cols[sort], av = reportCell(c, a), bv = reportCell(c, b);
+    if (typeof av === 'number' && typeof bv === 'number') return av - bv;
+    return String(av).localeCompare(String(bv), undefined, { numeric: true, sensitivity: 'base' });
+  };
   const update = () => {
-    const chosen = open.filter(r => chosenIds.has(r.id));
+    const chosen = entries.filter(r => chosenIds.has(r.id)), shownChosen = openRows.filter(r => chosenIds.has(r.id));
     info.textContent = chosen.length ? `${chosen.length} selected · ${totals(chosen)}` : '';
-    warn.textContent = warning(chosen, rows);
-    all.textContent = open.length && chosen.length === open.length ? 'Clear selection' : 'Select all shown';
-  del.textContent = voidEntries ? 'Void selected' : 'Delete selected'; del.disabled = !chosen.length;
+    warn.textContent = warning(chosen, visibleRows);
+    all.textContent = openRows.length && shownChosen.length === openRows.length ? 'Clear selection' : 'Select all shown';
+    del.textContent = voidEntries ? 'Void selected' : 'Delete selected'; del.disabled = !chosen.length;
+    count.textContent = `${visibleRows.length} of ${rows.length}`;
   };
   all.onclick = () => {
-    const on = chosenIds.size < open.length;
-    for (const r of open) { on ? chosenIds.add(r.id) : chosenIds.delete(r.id); boxes.get(r.id).checked = on; }
+    const on = openRows.some(r => !chosenIds.has(r.id));
+    for (const r of openRows) { on ? chosenIds.add(r.id) : chosenIds.delete(r.id); if (boxes.get(r.id)) boxes.get(r.id).checked = on; }
     update();
   };
   del.onclick = async () => {
@@ -972,11 +1022,27 @@ function tickList({ name, all: entries, latest, cols, totals, warning, locked = 
     boxes.set(r.id, b);
     return b;
   };
-  const [first, ...rest] = cols;
-  const list = table([[first[0], r => [tick(r), first[1](r)]], ...rest, ...(rowActions ? [['', rowActions]] : [])], rows, draw);
-  update();
-  return [h('div', { className: 'card' }, h('div', { className: 'bar' }, all, del,
-    entries.length > latest ? h('button', { type: 'button', onclick: () => { showAll[name] = !showAll[name]; draw(); } }, showAll[name] ? `Show latest ${latest}` : `Show all ${entries.length}`) : '', info, msg), warn), list];
+  const render = () => {
+    rows = (showAll[name] ? [...entries] : entries.slice(-latest)).reverse();
+    visibleRows = rows.filter(r => !query || textFor(r).includes(query));
+    if (sorting) visibleRows.sort((a, b) => { const result = compare(a, b); return descending ? -result : result; });
+    openRows = visibleRows.filter(r => !locked(r));
+    for (const id of chosenIds) if (!entries.some(r => r.id === id)) chosenIds.delete(id);
+    boxes = new Map();
+    const [first, ...rest] = cols;
+    listHost.replaceChildren(table([[first[0], r => [tick(r), first[1](r)]], ...rest, ...(rowActions ? [['', rowActions]] : [])], visibleRows, draw));
+    exportBox.replaceChildren();
+    if (typeof window.woflExportButtons === 'function') window.woflExportButtons(exportBox,
+      () => reportForTable(name === 'cd_sales' ? 'Sales transactions' : 'Banking transactions', name, cols, visibleRows));
+    show.textContent = showAll[name] ? `Show latest ${latest}` : `Show all ${entries.length}`;
+    update();
+  };
+  search.oninput = () => { query = search.value.trim().toLowerCase(); render(); };
+  sortBy.onchange = () => { sort = +sortBy.value; sorting = true; render(); };
+  direction.onclick = () => { descending = !descending; direction.textContent = descending ? 'Descending' : 'Ascending'; render(); };
+  show.onclick = () => { showAll[name] = !showAll[name]; render(); };
+  render();
+  return [h('div', { className: 'card' }, h('div', { className: 'table-tools' }, search, sortBy, direction, entries.length > latest ? show : '', count, exportBox), h('div', { className: 'bar' }, all, del, info, msg), warn), listHost];
 }
 
 const write = async (name, row, id) => {
@@ -2080,7 +2146,7 @@ const screens = {
       branch.value = left && last ? left : recent[0] || open[0] || '';
     }
     const impact = h('p', { className: 'erp-impact' });
-    const updateImpact = () => { impact.textContent = `Sales → revenue by channel; branch: ${branch.value || 'Company-wide'}. Commission rates are applied from Company setup.`; };
+    const updateImpact = () => { impact.textContent = `Sales → revenue by channel; branch: ${branch.value || 'Company-wide'}. Captured in Cash Desk source data; ERP journal posting is controlled separately. Commission rates are applied from Company setup.`; };
     branch.addEventListener('change', updateImpact); updateImpact();
     const f = form([h('p', { className: 'erp-transparency' }, 'Posting preview'), impact, h('div', { className: 'grid', oninput: add }, dl, bl, inputs.map(x => x[1]), nl), total], async () => {
       const amounts = Object.fromEntries(inputs.filter(x => +x[2].value).map(x => [x[0], +x[2].value]));
@@ -2103,10 +2169,10 @@ const screens = {
     const age = s => Math.round((Date.parse(today()) - Date.parse(s.day)) / 864e5);
     const [dl, day] = field('Deposit date', 'date'), [al, account] = field('Into account', '', setup.accounts.map(a => a.name));
     const [ml, amount] = field('Amount on the slip', 'number'), [rl, ref] = field('Slip reference'), [nl, notes] = field('Notes');
-    const [ol, extra] = field('Of which not cash sales', 'number'), [tl, kind] = field('Type of that money', '', other), [wl, what] = field('What it is (float, payback, salary return)');
+    const [ol, extra] = field('Of which not cash sales', 'number'), [tl, kind] = field('Type of that money', '', other), [wl, what] = field('What it is (float, payback, salary return)'), [ocl, otherCategory] = accountField('Posting account for other money');
     const [yl, reason] = field('Reason for the difference', '', ['', 'Rounding or coins', 'Counted short', 'Extra cash', 'Float kept or returned', 'Sales from another date', 'Other (write in Notes)']);
     day.value = edit?.day || today();
-    if (edit) { setValues([[account, edit.account], [amount, edit.money_in], [ref, edit.ref], [notes, edit.notes]]); day.disabled = account.disabled = amount.disabled = true; }
+    if (edit) { setValues([[account, edit.account], [amount, edit.money_in], [ref, edit.ref], [notes, edit.notes], [otherCategory, edit.category === 'CASH' ? '' : edit.category]]); day.disabled = account.disabled = amount.disabled = true; }
     const rows = [...waiting(), ...mine].sort((a, b) => a.day.localeCompare(b.day) || a.branch.localeCompare(b.branch))
       .map(s => { const box = h('input', { type: 'checkbox', checked: mine.includes(s) }); return { s, box, el: h('label', { className: 'pick' }, box, `${nice(s.day)} · ${money(cash(s))}`) }; });
     // filters only hide rows: a ticked entry stays ticked and stays in the total
@@ -2117,7 +2183,7 @@ const screens = {
     const picked = () => rows.filter(x => x.box.checked), ticked = () => sum(picked().map(x => cash(x.s)));
     const forSales = () => Math.round(((+amount.value || 0) - (+extra.value || 0)) * 100) / 100;
     const difference = () => Math.round((forSales() - ticked()) * 100) / 100;
-    const info = h('p', { className: 'dep-total', role: 'status' }), more = h('div', { className: 'grid' }, tl, wl), why = h('div', { className: 'grid' }, yl);
+    const info = h('p', { className: 'dep-total', role: 'status' }), more = h('div', { className: 'grid' }, tl, wl, ocl), why = h('div', { className: 'grid' }, yl);
     const calc = () => {
       for (const x of rows) x.el.hidden = !shown(x);
       for (const c of cols) c.el.hidden = !rows.some(x => x.s.branch === c.b && shown(x));
@@ -2143,6 +2209,7 @@ const screens = {
       if (!(+amount.value > 0)) throw new Error('Enter the amount on the slip.');
       if (sales_ < 0) throw new Error('The other money is more than the slip amount.');
       if (rest > 0 && !what.value.trim()) throw new Error('Say what the other money is.');
+      if (rest > 0 && !otherCategory.value) throw new Error('Choose the posting account for the other money.');
       if (!sales_ && picked().length) throw new Error('Clear the ticks: none of this money is cash sales.');
       const over = sales_ > 0 && Math.abs(d) > rules.limit;
       if (over && !reason.value) throw new Error(`The difference is more than ${money(rules.limit)}. Choose a reason.`);
@@ -2154,19 +2221,23 @@ const screens = {
         : await sb.rpc('cd_deposit_save', { p_bank_id: edit?.id || null, p_day: day.value, p_account: account.value, p_ref: ref.value.trim(), p_sales: ids, p_sales_amount: sales_, p_other: rest, p_other_type: rest ? kind.value : null, p_other_notes: rest ? what.value.trim() : null, p_notes: text });
       if (res.error && /cd_deposit_save/.test(res.error.message)) throw new Error('Run cashdesk-db/app16.sql in Supabase first.');
       ok(res);
+      if (rest > 0 && otherCategory.value) {
+        const target = edit?.id && !sales_ ? edit.id : ok(await sb.from('cd_bank').select('id').eq('ref', ref.value.trim()).eq('money_in', rest).neq('type', 'Cash deposit').order('id', { ascending: false }).limit(1))[0]?.id;
+        if (target) await write('cd_bank', { category: otherCategory.value }, target);
+      }
     });
     if (edit) f.lastChild.append(h('button', { type: 'button', onclick: () => draw() }, 'Cancel'));
     f.oninput = f.onchange = calc; calc();
 
     const held = branches.map(b => { const list = waiting().filter(s => s.branch === b); return { b, n: list.length, amount: sum(list.map(cash)), days: Math.max(0, ...list.map(age)) }; }).filter(x => x.n).sort((a, b) => b.days - a.days);
-    const uncollected = table([['Branch', x => x.b], ['Oldest', x => h('span', { className: x.days > rules.days ? 'neg' : '' }, `${x.days} day${x.days === 1 ? '' : 's'}${x.days > rules.days ? ', late' : ''}`)], ['Entries', x => x.n, 1], ['Cash', x => money(x.amount), 1]],
-      held, x => { branch.value = x.b; calc(); });
+    const uncollected = smartTable({ title: 'Cash not yet banked', file: 'wofl-deposit-cash-not-banked', cols: [['Branch', x => x.b], ['Oldest', x => h('span', { className: x.days > rules.days ? 'neg' : '' }, `${x.days} day${x.days === 1 ? '' : 's'}${x.days > rules.days ? ', late' : ''}`)], ['Entries', x => x.n, 1], ['Cash', x => money(x.amount), 1]],
+      rows: held, pick: x => { branch.value = x.b; calc(); }, className: 'deposit-register' });
     const history = bank.filter(b => b.type === 'Cash deposit').map(b => {
       const linked = b.ref ? sales.filter(s => s.deposit_ref === b.ref) : [];
       return { b, n: linked.length, d: Math.round((b.money_in - sum(linked.map(cash))) * 100) / 100 };
     }).reverse();
-    const list = (title, items) => items.length ? [h('h3', {}, title), table([['Date', x => nice(x.b.day)], ['Slip', x => x.b.ref || 'None'], ['Banked', x => money(x.b.money_in), 1],
-      ['Over / short', x => x.n ? h('span', { className: Math.abs(x.d) > rules.limit ? 'neg' : '' }, money(x.d)) : 'Not linked', 1], ['Reason', x => x.b.notes]], items, x => draw(x.b))] : [];
+    const list = (title, items) => items.length ? [h('h3', {}, title), smartTable({ title, file: `wofl-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`, cols: [['Date', x => nice(x.b.day)], ['Slip', x => x.b.ref || 'None'], ['Banked', x => money(x.b.money_in), 1],
+      ['Over / short', x => x.n ? h('span', { className: Math.abs(x.d) > rules.limit ? 'neg' : '' }, money(x.d)) : 'Not linked', 1], ['Reason', x => x.b.notes]], rows: items, pick: x => draw(x.b), className: 'deposit-register' })] : [];
     const [ll, limit] = field('Ask for a reason above (AED)', 'number'), [gl, late] = field('Cash is late after (days)', 'number');
     limit.value = rules.limit; late.value = rules.days;
     return [h('div', { className: 'dep' }, f, h('div', {},
@@ -2227,7 +2298,7 @@ const screens = {
     if (row && chequeStatus(row) === 'Pending') f.lastChild.append(row.cheque_no ? h('button', { type: 'button', onclick: () => { tab = 'Bank'; draw({ day: today(), account: row.account, type: 'Cheque cleared',
       category: row.category, site: row.site, payee: row.payee, ref: row.cheque_no, money_out: row.amount }); } }, 'Record as cleared') : h('span', {}, 'Save a cheque no. to record clearing'));
     const list = [...cheques].sort((a, b) => (chequeStatus(a) !== 'Pending') - (chequeStatus(b) !== 'Pending') || (a.revised || a.day).localeCompare(b.revised || b.day));
-    return [f, table([['Payee', r => r.payee], ['No.', r => r.cheque_no], ['Due', r => nice(r.revised || r.day)], ['Amount', r => money(r.amount), 1], ['Status', chequeStatus], ['', r => h('button', { type: 'button', onclick: e => { e.stopPropagation(); openErpAttachments('public', 'cd_cheques', r.id, `Documents · cheque ${r.cheque_no || r.id}`); } }, 'Documents')]], list, draw)];
+    return [f, smartTable({ title: 'Cheques', file: 'wofl-cheques', cols: [['Payee', r => r.payee], ['No.', r => r.cheque_no], ['Due', r => nice(r.revised || r.day)], ['Amount', r => money(r.amount), 1], ['Status', chequeStatus], ['', r => h('button', { type: 'button', onclick: e => { e.stopPropagation(); openErpAttachments('public', 'cd_cheques', r.id, `Documents · cheque ${r.cheque_no || r.id}`); } }, 'Documents')]], rows: list, pick: draw, className: 'cheque-register' })];
   },
   Vendors(row) {
     const bill = row?.invoice_no !== undefined ? row : null;
@@ -2347,14 +2418,14 @@ const screens = {
       }, row.st && (async () => { ok(await sb.from('cd_statements').delete().eq('id', row.st.id)); })));
     }
     out.push(h('div', { className: 'card grid' }, ml, cl));
-    out.push(table([['Aggregator', r => r.c], ['Booked', r => money(r.booked), 1], ['Days waiting', r => r.waiting, 1], ['Charged', r => money(r.charged), 1], ['Over / under', r => money(r.diff), 1],
-      ['Net per statements', r => money(r.net), 1], ['Received', r => money(r.received), 1], ...(month ? [] : [['Still owed', r => money(r.net - r.received), 1]])], summary, r => { channelPick = r.c; draw(); }));
+    out.push(smartTable({ title: 'Settlement summary', file: 'wofl-settlement-summary', cols: [['Aggregator', r => r.c], ['Booked', r => money(r.booked), 1], ['Days waiting', r => r.waiting, 1], ['Charged', r => money(r.charged), 1], ['Over / under', r => money(r.diff), 1],
+      ['Net per statements', r => money(r.net), 1], ['Received', r => money(r.received), 1], ...(month ? [] : [['Still owed', r => money(r.net - r.received), 1]])], rows: summary, pick: r => { channelPick = r.c; draw(); }, className: 'settlement-summary' }));
     const gaps = statements.filter(x => inMonth(x.day) && (!channelPick || x.channel === channelPick)).flatMap(x => (x.variances || []).map(v => ({ ...v, day: x.day, branch: x.branch }))).sort((a, b) => a.day.localeCompare(b.day));
     if (gaps.length) out.push(h('h3', {}, `Variance report: ${money(sum(gaps.map(v => v.talabat - v.pos)))} (aggregator less POS)`),
-      table([['Date', v => nice(v.day)], ['Time', v => v.time], ['Branch', v => v.branch], ['Reason', v => v.reason], ['Transaction / order', v => v.ref], ['POS', v => money(v.pos), 1], ['Aggregator', v => money(v.talabat), 1], ['Difference', v => money(v.talabat - v.pos), 1]], gaps));
-    if (channelPick) out.push(table([['Date', r => nice(r.day)], ['Branch', r => r.branch], ['Booked', r => money(r.booked), 1], ['Statement', r => r.st ? money(r.st.gross) : '', 1],
+      smartTable({ title: 'Settlement variances', file: 'wofl-settlement-variances', cols: [['Date', v => nice(v.day)], ['Time', v => v.time], ['Branch', v => v.branch], ['Reason', v => v.reason], ['Transaction / order', v => v.ref], ['POS', v => money(v.pos), 1], ['Aggregator', v => money(v.talabat), 1], ['Difference', v => money(v.talabat - v.pos), 1]], rows: gaps, className: 'settlement-variances' }));
+    if (channelPick) out.push(smartTable({ title: `${channelPick} settlement detail`, file: `wofl-settlement-${channelPick.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`, cols: [['Date', r => nice(r.day)], ['Branch', r => r.branch], ['Booked', r => money(r.booked), 1], ['Statement', r => r.st ? money(r.st.gross) : '', 1],
       ['Over / under', r => r.st ? money(diff(r.st)) : '', 1], ['Status', r => !r.st ? 'Waiting' : Math.abs(r.st.gross - r.booked) > 0.01 ? 'SALES DIFFER' : diff(r.st) > (setup.assumptions?.general.commTol ?? 0.5) ? 'OVERCHARGED' : 'OK']],
-      lines.filter(l => l.channel === channelPick && inMonth(l.day)).reverse(), draw));
+      rows: lines.filter(l => l.channel === channelPick && inMonth(l.day)).reverse(), className: 'settlement-detail' }));
     out.push(...settlementAllocationPanel());
     return out;
   },

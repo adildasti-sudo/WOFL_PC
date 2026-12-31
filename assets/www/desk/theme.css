@@ -134,6 +134,17 @@ details.card summary{cursor:pointer;font-weight:750;color:var(--ink);list-style:
 .workspace-monthly .days .items{min-width:240px;max-width:none}
 .workspace-monthly .month .days th,.workspace-monthly .month .days td{white-space:normal;overflow-wrap:anywhere}
 .workspace-monthly .month .days th.n,.workspace-monthly .month .days td.n{white-space:nowrap}
+.table-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 10px;padding:10px;border:1px solid var(--line);border-radius:12px;background:var(--shade)}
+.table-tools input[type=search]{flex:1 1 220px;width:auto;min-width:180px;margin:0}
+.table-tools select{flex:0 1 180px;min-width:150px}
+.table-tools button{min-height:38px;padding:0 11px}
+.table-count{margin-left:auto;color:var(--soft);font-size:11px;font-weight:750;white-space:nowrap}
+.table-export{display:flex;gap:6px;flex-wrap:wrap}
+.table-export .export-row{gap:6px}
+.table-export .export-row button{min-height:34px;font-size:11px;padding:0 9px}
+.smart-table{min-width:0}
+.smart-table>.scroll{margin-bottom:16px}
+.cheque-register .table-tools,.settlement-summary .table-tools,.settlement-variances .table-tools,.settlement-detail .table-tools{position:sticky;top:82px;z-index:4}
 
 @media(max-width:700px){
   .workspace-sales .scroll,.workspace-deposit .scroll,.workspace-monthly .scroll{border-radius:12px}
@@ -142,5 +153,12 @@ details.card summary{cursor:pointer;font-weight:750;color:var(--ink);list-style:
   .workspace-monthly .days .items{min-width:220px;flex-wrap:wrap}
   .workspace-monthly .days .items .chip{max-width:none}
   .workspace-deposit .dep{grid-template-columns:minmax(0,1fr)}
+  .table-tools{align-items:stretch;padding:8px}
+  .table-tools input[type=search],.table-tools select,.table-tools button{flex:1 1 100%;width:100%}
+  .table-count{margin-left:0;align-self:center}
+  .table-export{width:100%}
+  .table-export .export-row{width:100%;display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+  .table-export .export-row button{width:100%}
+  .cheque-register .table-tools,.settlement-summary .table-tools,.settlement-variances .table-tools,.settlement-detail .table-tools{position:static}
 }
 @media print{nav,.topbar,#menu{display:none!important}main,body.side main{margin:0;padding:0}.page-content{padding:0}.card{box-shadow:none}}
