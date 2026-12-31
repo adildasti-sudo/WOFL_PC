@@ -28,7 +28,7 @@ let erpAttachmentTarget = null;
 
 // Petty Cash project: reuses the admin sign-in made on the Admin page
 const pc = window.supabase.createClient(window.WOFL_CLOUD.url, window.WOFL_CLOUD.anonKey, { auth: { storageKey: 'wofl-petty-cash-auth', detectSessionInUrl: false } });
-let petty = null, pettyAll = [], pItems = [], uoms = [], pettySpent = null, pettyCashRows = null, pettyProfiles = [], wageData = null, itemEdit = null, uomEdit = null, procurementMasterMode = 'items';
+let petty = null, pettyAll = [], pItems = [], uoms = [], pettySpent = null, pettyCashRows = null, pettyProfiles = [], pettyTopups = [], pettyCounts = [], pettyControlError = '', pettyUserId = null, wageData = null, itemEdit = null, uomEdit = null, procurementMasterMode = 'items';
 const same = (a, b) => String(a || '').trim().replace(/\s+/g, ' ').toLowerCase() === String(b || '').trim().replace(/\s+/g, ' ').toLowerCase();
 const linked = s => (petty || []).find(v => s.petty_id ? v.id === s.petty_id : same(v.name, s.name));
 // petty cash expenses, for the accounts. Only an admin sees everyone's, so anyone else gets none rather than part.
@@ -57,6 +57,7 @@ async function loadPetty() {
   } catch (_) { pettyCashRows = null; pettySpent = null; pettyProfiles = []; }
   try {
     const { session } = ok(await pc.auth.getSession());
+    pettyUserId = session?.user?.id || null;
     if (!session) { petty = null; pettyAll = []; pItems = []; uoms = []; return; }
     [pettyAll, pItems, uoms] = await Promise.all([
       pc.from('vendors').select('*').order('name').then(ok),
@@ -65,6 +66,14 @@ async function loadPetty() {
     ]);
     petty = pettyAll.filter(v => !v.merged_into);
   } catch (_) { petty = null; pettyAll = []; pItems = []; uoms = []; }
+  try {
+    pettyControlError = '';
+    if (!pettyUserId || !ok(await pc.rpc('is_admin'))) { pettyTopups = []; pettyCounts = []; return; }
+    [pettyTopups, pettyCounts] = await Promise.all([
+      pc.from('cash_topup_requests').select('*').order('created_at', { ascending: false }).limit(250).then(ok),
+      pc.from('cash_counts').select('*').order('counted_on', { ascending: false }).limit(250).then(ok)
+    ]);
+  } catch (e) { pettyTopups = []; pettyCounts = []; pettyControlError = e.message || String(e); }
 }
 // Petty Cash holds the vendor details; Cash Desk adds category, terms and credit limit
 const details = v => ({ trn: v.vendor_trn || null, not_vat: !!v.not_vat, contact_name: v.contact_name || null, phone: v.phone || null, address: v.address || null, active: v.active, pay_type: v.credit ? 'Credit' : 'Cash' });
@@ -1547,10 +1556,54 @@ function vendorErpHistory(vendor) {
     h('details', { className: 'card vendor-panel' }, h('summary', {}, `Credit notes · ${creditRows.length}`), creditRows.length ? table([['Credit note', r => r.invoice_no], ['Date', r => nice(r.day)], ['Against bill', r => r.credit_of], ['Amount', r => money(Math.abs(r.amount)), 1], ['Notes', r => r.notes || '—']], creditRows) : h('p', { className: 'msg' }, 'No credit notes recorded for this vendor yet.'), recordCredit)];
 }
 
+const pettyHolderName = uid => pettyProfiles.find(p => p.user_id === uid)?.email || 'Petty cash account';
+function pettyCashControlScreen() {
+  const heading = h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Petty Cash control'), h('h2', {}, 'Top-ups and cash counts'), h('p', {}, 'Request, approve and pay petty cash top-ups, then record physical cash counts with an independent sign-off.')));
+  if (!pettyUserId) return [heading, h('div', { className: 'card erp-notice' }, h('b', {}, 'Petty Cash sign-in required'), h('p', {}, 'Sign in through the Petty Cash/Admin session, then reload Finance Desk.'))];
+  if (pettyControlError) return [heading, h('div', { className: 'card erp-notice' }, h('b', {}, 'Petty Cash controls are not connected'), h('p', {}, pettyControlError), h('p', { className: 'msg' }, 'Apply supabase/phase30.sql to the Petty Cash project.'))];
+  const people = pettyProfiles.filter(p => p.approved !== false);
+  if (!people.length) return [heading, h('div', { className: 'card erp-notice' }, h('b', {}, 'No approved petty-cash holders found'), h('p', {}, 'Approve staff profiles in Petty Cash before creating a top-up or cash count.'))];
+  const personOptions = people.map(p => [p.user_id, p.email || p.user_id]);
+  const makeHolder = label => { const [el, select] = coreSelect(label, personOptions); return [el, select]; };
+  const [th, topupHolder] = makeHolder('Cash holder');
+  const [tb, topupBranch] = field('Branch', '', ['', ...(setup.branches || [])]);
+  const [ta, topupAmount] = field('Amount', 'number'), [tn, topupNotes] = field('Reason / notes');
+  const topupForm = form(h('div', {}, h('h3', {}, 'Request a top-up'), h('p', { className: 'msg' }, 'A second administrator must approve it before payment. The payment creates one received transaction for the selected holder.'), h('div', { className: 'grid' }, th, tb, ta, tn)), async () => {
+    if (!topupHolder.value || !(+topupAmount.value > 0)) throw new Error('Choose a holder and enter a positive amount.');
+    ok(await pc.rpc('request_cash_topup', { p_holder_user_id: topupHolder.value, p_amount: +topupAmount.value, p_branch: topupBranch.value || null, p_notes: topupNotes.value.trim() }));
+    topupAmount.value = ''; topupNotes.value = '';
+  });
+  const topupAction = r => {
+    if (r.status === 'pending' && r.requested_by !== pettyUserId) return h('div', { className: 'row-actions' },
+      h('button', { type: 'button', onclick: async () => { const note = prompt('Approval note (optional):') || ''; try { ok(await pc.rpc('decide_cash_topup', { p_request_id: r.id, p_decision: 'approved', p_note: note })); await reload(); draw(); } catch (e) { alert(e.message || String(e)); } } }, 'Approve'),
+      h('button', { type: 'button', onclick: async () => { const note = prompt('Reason for rejection:'); if (!note?.trim()) return; try { ok(await pc.rpc('decide_cash_topup', { p_request_id: r.id, p_decision: 'rejected', p_note: note.trim() })); await reload(); draw(); } catch (e) { alert(e.message || String(e)); } } }, 'Reject'));
+    if (r.status === 'approved') return h('button', { type: 'button', onclick: async () => { if (!confirm(`Pay ${money(r.amount)} to ${pettyHolderName(r.holder_user_id)}?`)) return; try { ok(await pc.rpc('pay_cash_topup', { p_request_id: r.id, p_txn_date: today() })); await reload(); draw(); } catch (e) { alert(e.message || String(e)); } } }, 'Pay');
+    return '';
+  };
+  const topupRows = pettyTopups.map(r => ({ ...r, holder: pettyHolderName(r.holder_user_id), maker: pettyHolderName(r.requested_by), state: h('span', { className: 'status-badge ' + (r.status === 'paid' ? 'good' : r.status === 'rejected' || r.status === 'cancelled' ? 'muted' : 'warn') }, r.status), action: topupAction(r) }));
+  const [ch, countHolder] = makeHolder('Cash holder');
+  const [ca, countedAmount] = field('Physical cash counted', 'number'), [cd, countDate] = field('Count date', 'date'), [cn, countNotes] = field('Count notes');
+  countDate.value = today();
+  const expected = h('p', { className: 'erp-impact' });
+  const expectedFor = () => { const person = pettyCashPeople().find(x => x.uid === countHolder.value); expected.textContent = `Expected from Petty Cash ledger: AED ${money(person?.balance || 0)} · Difference is calculated and stored server-side.`; };
+  countHolder.onchange = expectedFor; expectedFor();
+  const countForm = form(h('div', {}, h('h3', {}, 'Record a cash count'), h('p', { className: 'msg' }, 'The count is pending until another administrator signs it off.'), h('div', { className: 'grid' }, ch, cd, ca, cn), expected), async () => {
+    if (!countHolder.value || !(+countedAmount.value >= 0)) throw new Error('Choose a holder and enter the physical cash counted.');
+    ok(await pc.rpc('record_cash_count', { p_holder_user_id: countHolder.value, p_counted_amount: +countedAmount.value, p_counted_on: countDate.value || today(), p_notes: countNotes.value.trim() }));
+    countedAmount.value = ''; countNotes.value = '';
+  });
+  const countAction = r => r.status === 'pending' && r.recorded_by !== pettyUserId ? h('div', { className: 'row-actions' },
+    h('button', { type: 'button', onclick: async () => { const note = prompt('Sign-off note (optional):') || ''; try { ok(await pc.rpc('sign_off_cash_count', { p_count_id: r.id, p_accept: true, p_note: note })); await reload(); draw(); } catch (e) { alert(e.message || String(e)); } } }, 'Sign off'),
+    h('button', { type: 'button', onclick: async () => { const note = prompt('Reason for rejecting this count:'); if (!note?.trim()) return; try { ok(await pc.rpc('sign_off_cash_count', { p_count_id: r.id, p_accept: false, p_note: note.trim() })); await reload(); draw(); } catch (e) { alert(e.message || String(e)); } } }, 'Reject')) : '';
+  const countRows = pettyCounts.map(r => ({ ...r, holder: pettyHolderName(r.holder_user_id), differenceLabel: money(r.difference), state: h('span', { className: 'status-badge ' + (r.status === 'signed_off' ? 'good' : r.status === 'rejected' ? 'muted' : 'warn') }, r.status), action: countAction(r) }));
+  return [heading, h('div', { className: 'grid kpi-grid' }, h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'CASH ON HAND'), h('div', { className: 'big' }, `AED ${money(pettyCashBalance() || 0)}`), h('p', {}, `${people.length} approved holder(s)`)), h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'TOP-UPS'), h('div', { className: 'big' }, `${pettyTopups.filter(x => x.status === 'pending').length}`), h('p', {}, 'Pending approval'))), topupForm, h('div', { className: 'section-heading' }, h('div', {}, h('h3', {}, 'Top-up register'), h('p', {}, 'Every request, decision and payment remains visible.'))), topupRows.length ? table([['Holder', r => r.holder], ['Branch', r => r.branch || 'Company-wide'], ['Amount', r => money(r.amount), 1], ['Maker', r => r.maker], ['Status', r => r.state], ['Created', r => new Date(r.created_at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })], ['', r => r.action]], topupRows) : h('p', { className: 'msg' }, 'No top-up requests yet.'), countForm, h('div', { className: 'section-heading' }, h('div', {}, h('h3', {}, 'Cash-count register'), h('p', {}, 'Differences are calculated against the Petty Cash transaction ledger before sign-off.'))), countRows.length ? table([['Holder', r => r.holder], ['Count date', r => nice(r.counted_on)], ['Expected', r => money(r.expected_amount), 1], ['Counted', r => money(r.counted_amount), 1], ['Difference', r => r.differenceLabel, 1], ['Status', r => r.state], ['', r => r.action]], countRows) : h('p', { className: 'msg' }, 'No cash counts recorded yet.')];
+}
+
 const screens = {
   Company: () => companyScreen(),
   Administration: () => administrationScreen(),
   Procurement: () => procurementScreen(),
+  'Petty Cash': () => pettyCashControlScreen(),
   'Sign documents': () => window.WoflSign({ h, sb }),
   Payroll: () => window.WoflPayroll({ h, ok, field, table, money, today, pc, desk: { sb, saveSetup, reload, setup: () => setup,
     // the monthly cashflow's daily balances, with the payroll screen's unsaved lines applied
@@ -3774,7 +3827,7 @@ function administrationScreen() {
 
 const NAV_GROUPS = [
   ['Workspace', ['Home']],
-  ['Finance Desk', ['Sales', 'Deposit', 'Bank', 'Cheques', 'Settlements']],
+  ['Finance Desk', ['Sales', 'Deposit', 'Bank', 'Cheques', 'Settlements', 'Petty Cash']],
   ['Planning', ['Monthly', 'Plan']],
   ['Procurement', ['Procurement']],
   ['Accounting', ['Accounts', 'Journal', 'Payroll']],
@@ -3789,6 +3842,7 @@ const NAV_META = {
   Cheques: ['Cheques', 'Track issued, pending and cleared cheques'],
   Aggregators: ['Settlements', 'Reconcile aggregator statements'],
   Settlements: ['Settlements', 'Reconcile aggregator statements'],
+  'Petty Cash': ['Petty Cash', 'Top-ups, cash counts and holder balances'],
   Monthly: ['Cash calendar', 'Plan payments and monitor live cash'],
   Plan: ['Planning', 'Budget, forecast and scenario controls'],
   Vendors: ['Vendors & bills', 'Vendors, bills and payable controls'],
@@ -3802,7 +3856,7 @@ const NAV_META = {
   'Sign documents': ['Documents', 'Sign and track business documents'],
   Administration: ['Administration', 'Roles, permissions and approval rules']
 };
-const navIcon = name => ({ Home: '⌂', Sales: '↗', Deposit: '⇩', Bank: '▣', Cheques: '✓', Aggregators: '◌', Settlements: '◌', Monthly: '▤', Plan: '◫', Vendors: '◇', Procurement: '◇', Accounts: '◎', Journal: '≡', Payroll: '♙', Company: '⌘', Reports: '▥', Changes: '◒', 'Sign documents': '✎', Administration: '⚙' }[name] || '•');
+const navIcon = name => ({ Home: '⌂', Sales: '↗', Deposit: '⇩', Bank: '▣', Cheques: '✓', Aggregators: '◌', Settlements: '◌', 'Petty Cash': '◉', Monthly: '▤', Plan: '◫', Vendors: '◇', Procurement: '◇', Accounts: '◎', Journal: '≡', Payroll: '♙', Company: '⌘', Reports: '▥', Changes: '◒', 'Sign documents': '✎', Administration: '⚙' }[name] || '•');
 const NAV_GROUP_DEFAULTS = { Workspace: 'Home', 'Finance Desk': 'Sales', Planning: 'Monthly', Procurement: 'Procurement', Accounting: 'Accounts', Company: 'Company', Control: 'Reports' };
 function draw(row) {
   if (row instanceof Event) row = undefined;
