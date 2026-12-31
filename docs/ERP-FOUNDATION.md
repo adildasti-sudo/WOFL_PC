@@ -13,7 +13,7 @@ This phase establishes the control layer for Finance Desk without rewriting or d
 
 ## Migration
 
-Run `cashdesk-db/app23.sql`, `cashdesk-db/app24.sql`, `cashdesk-db/app25.sql`, `cashdesk-db/app26.sql`, `cashdesk-db/app27.sql`, `cashdesk-db/app28.sql`, `cashdesk-db/app29.sql`, `cashdesk-db/app30.sql`, `cashdesk-db/app31.sql`, `cashdesk-db/app32.sql`, `cashdesk-db/app33.sql`, and then `cashdesk-db/app34.sql` in the existing Finance Desk Supabase project after `cashdesk-db/app22.sql`.
+Run `cashdesk-db/app23.sql`, `cashdesk-db/app24.sql`, `cashdesk-db/app25.sql`, `cashdesk-db/app26.sql`, `cashdesk-db/app27.sql`, `cashdesk-db/app28.sql`, `cashdesk-db/app29.sql`, `cashdesk-db/app30.sql`, `cashdesk-db/app31.sql`, `cashdesk-db/app32.sql`, `cashdesk-db/app33.sql`, `cashdesk-db/app34.sql`, and then `cashdesk-db/app35.sql` in the existing Finance Desk Supabase project after `cashdesk-db/app22.sql`.
 
 The migration is additive and idempotent. It creates:
 
@@ -36,6 +36,7 @@ The migration is additive and idempotent. It creates:
 - `procurement.vendor_bills` and `procurement.vendor_bill_lines` capture invoices with a stable vendor/invoice key, link them to approved orders and confirmed receipts, and submit them to the shared approval inbox. `procurement.bill_match_status` exposes the three-way receipt match before any future ledger posting.
 - `acct.post_vendor_bill` posts an approved vendor bill once into a balanced Accounts Payable journal. It uses the selected expense/asset accounts, Input VAT Recoverable, and Trade Payables, carries the bill branch and source ID, and records the journal link and audit event on the bill.
 - `fin.bill_payment_allocations` links existing bank outflows or cheques to posted bills, blocks over-allocation against both the bill and payment source, and supports audited voiding. `fin.bill_payment_status` exposes paid, part-paid and unpaid balances without duplicating the legacy bank or cheque records.
+- `acct.post_bill_payment` posts each active allocation as a balanced AP journal, links the allocation to the journal, and uses separate bank and cheque clearing accounts. Voiding an allocation also voids its linked journal.
 
 Existing Finance Desk admins are backfilled as `owner` in `core.user_roles`, and `core.has_permission` also recognises `public.cashdesk_admins` as super-admins, so current access is not cut off. The existing `public.cashdesk_admins` table remains the compatibility gate until role-aware screens are enabled.
 
@@ -54,6 +55,8 @@ On 2026-12-31, `app32.sql` was applied to the same project. Vendor-bill tables, 
 On 2026-12-31, `app33.sql` was applied to the same project. The ERP Trade Payables, Input VAT Recoverable and Procurement Expense accounts were seeded, the vendor-bill posting RPC was permission-checked, and the bill register remains empty; no legacy bills or journals were changed.
 
 On 2026-12-31, `app34.sql` was applied to the same project. Bank/cheque payment allocation tables, over-allocation guards, void controls and the bill payment status view were verified under an existing owner identity; no payment allocations were created and no legacy bank or cheque rows were changed.
+
+On 2026-12-31, `app35.sql` was applied to the same project. Vendor payment posting and linked-journal columns were verified; no payment allocations or ledger journals were created during verification.
 
 ## Safe rollout
 
