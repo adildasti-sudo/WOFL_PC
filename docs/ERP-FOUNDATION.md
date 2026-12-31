@@ -13,7 +13,7 @@ This phase establishes the control layer for Finance Desk without rewriting or d
 
 ## Migration
 
-Run `cashdesk-db/app23.sql`, `cashdesk-db/app24.sql`, `cashdesk-db/app25.sql`, `cashdesk-db/app26.sql`, `cashdesk-db/app27.sql`, `cashdesk-db/app28.sql`, `cashdesk-db/app29.sql`, `cashdesk-db/app30.sql`, `cashdesk-db/app31.sql`, `cashdesk-db/app32.sql`, `cashdesk-db/app33.sql`, `cashdesk-db/app34.sql`, `cashdesk-db/app35.sql`, `cashdesk-db/app36.sql`, `cashdesk-db/app37.sql`, and then `cashdesk-db/app38.sql` in the existing Finance Desk Supabase project after `cashdesk-db/app22.sql`.
+Run `cashdesk-db/app23.sql`, `cashdesk-db/app24.sql`, `cashdesk-db/app25.sql`, `cashdesk-db/app26.sql`, `cashdesk-db/app27.sql`, `cashdesk-db/app28.sql`, `cashdesk-db/app29.sql`, `cashdesk-db/app30.sql`, `cashdesk-db/app31.sql`, `cashdesk-db/app32.sql`, `cashdesk-db/app33.sql`, `cashdesk-db/app34.sql`, `cashdesk-db/app35.sql`, `cashdesk-db/app36.sql`, `cashdesk-db/app37.sql`, `cashdesk-db/app38.sql`, and then `cashdesk-db/app39.sql` in the existing Finance Desk Supabase project after `cashdesk-db/app22.sql`.
 
 The migration is additive and idempotent. It creates:
 
@@ -39,6 +39,7 @@ The migration is additive and idempotent. It creates:
 - `acct.post_bill_payment` posts each active allocation as a balanced AP journal, links the allocation to the journal, and uses separate bank and cheque clearing accounts. Voiding an allocation also voids its linked journal.
 - `procurement.bill_match_status` includes `invoice_date` and `due_date`, keeping the bill register and procurement match view compatible with the UI sort and detail columns.
 - `acct.tax_codes` stores explicit standard/zero-rated/exempt treatment with separate input and output VAT account mappings; the Accounting setup screen manages these codes without changing historical bill rates.
+- `acct.fixed_assets` stores branch-aware asset cost, dates, useful life, residual value and mapped cost/depreciation accounts; `acct.fixed_asset_schedule` calculates monthly depreciation, accumulated depreciation and net book value without posting journals automatically.
 
 Existing Finance Desk admins are backfilled as `owner` in `core.user_roles`, and `core.has_permission` also recognises `public.cashdesk_admins` as super-admins, so current access is not cut off. The existing `public.cashdesk_admins` table remains the compatibility gate until role-aware screens are enabled.
 

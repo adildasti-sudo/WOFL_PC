@@ -18,7 +18,7 @@ let oweOpen = '', owed, plan, dayPick = '', setup, sales, bank, suppliers, bills
 let drill = ''; // the Home figure that is opened
 let moved = null; // last drag on the Monthly tab, kept for Undo
 let erpCore = { loaded: false, error: '', company: null, branches: [], departments: [], roles: [], permissions: [], rolePermissions: [], userRoles: [], userBranches: [], approvalRules: [], approvalRequests: [] };
-let erpLedger = { loaded: false, error: '', accounts: [], periods: [], postingRules: [], taxCodes: [] };
+let erpLedger = { loaded: false, error: '', accounts: [], periods: [], postingRules: [], taxCodes: [], fixedAssets: [] };
 let finAlloc = { loaded: false, error: '', rows: [] };
 let erpJournal = { loaded: false, error: '', entries: [], lines: [], trial: [] };
 let erpProcurement = { loaded: false, error: '', requests: [], lines: [], prices: [], orders: [], orderLines: [], receipts: [], receiptLines: [], matches: [], bills: [], billLines: [], billMatches: [], payments: [], paymentStatus: [] };
@@ -3010,13 +3010,17 @@ async function loadLedger() {
       try { return await db.from('tax_codes').select('*').order('code').then(ok); }
       catch (e) { if (/tax_codes|relation .* does not exist|schema cache/i.test(e.message || '')) return []; throw e; }
     };
-    const [accounts, periods, postingRules, taxCodes] = await Promise.all([
+    const optionalFixedAssets = async () => {
+      try { return await db.from('fixed_asset_schedule').select('*').order('asset_no').then(ok); }
+      catch (e) { if (/fixed_asset_schedule|relation .* does not exist|schema cache/i.test(e.message || '')) return []; throw e; }
+    };
+    const [accounts, periods, postingRules, taxCodes, fixedAssets] = await Promise.all([
       db.from('accounts').select('*').order('code').then(ok),
       db.from('fiscal_periods').select('*').order('period_start', { ascending: false }).then(ok),
       db.from('posting_rules').select('*').order('document_type').order('rule_name').then(ok),
-      optionalTaxCodes()
+      optionalTaxCodes(), optionalFixedAssets()
     ]);
-    erpLedger = { loaded: true, error: '', accounts, periods, postingRules, taxCodes };
+    erpLedger = { loaded: true, error: '', accounts, periods, postingRules, taxCodes, fixedAssets };
   } catch (e) { erpLedger = { ...erpLedger, loaded: false, error: e.message || String(e) }; }
   return erpLedger;
 }
@@ -3553,8 +3557,34 @@ function erpTaxCodesPanel() {
   return h('details', { className: 'card admin-panel', open: !!edit }, h('summary', {}, `Tax codes · ${codes.length} configured`), form,
     rows.length ? table([['Code', r => r.code], ['Treatment', r => r.tax_type], ['Rate', r => `${money(r.rate)}%`], ['Input account', r => r.input], ['Output account', r => r.output], ['Status', r => r.state], ['', r => r.action]], rows) : h('p', { className: 'msg' }, 'No tax codes are configured. Run the accounting tax migration or add the first code here.'));
 }
+function erpFixedAssetsPanel() {
+  const assets = erpLedger.fixedAssets || [], edit = window.erpFixedAssetEdit ? assets.find(x => x.id === window.erpFixedAssetEdit) : null;
+  const accounts = (erpLedger.accounts || []).filter(x => x.active).sort((a, b) => a.code.localeCompare(b.code));
+  const accountOptions = [['', 'Choose account'], ...accounts.map(x => [x.id, `${x.code} · ${x.name}`])];
+  const branchOptions = [['', 'Company-wide / unassigned'], ...erpCore.branches.filter(x => x.active).map(x => [x.id, x.name])];
+  const [al, assetNo] = field('Asset number'), [nl, assetName] = field('Asset name'), [aal, assetAccount] = coreSelect('Asset cost account', accountOptions), [dal, accumulatedAccount] = coreSelect('Accumulated depreciation account', accountOptions), [eel, expenseAccount] = coreSelect('Depreciation expense account', accountOptions), [bl, branch] = coreSelect('Branch', branchOptions), [ql, acquiredOn] = field('Acquired on', 'date'), [il, inServiceOn] = field('In service on', 'date'), [cl, cost] = field('Cost (AED)', 'number'), [rl, residual] = field('Residual value (AED)', 'number'), [ll, life] = field('Useful life (months)', 'number'), [sl, status] = coreSelect('Status', [['draft', 'Draft'], ['active', 'Active'], ['disposed', 'Disposed']]), [notesLabel, notes] = field('Notes');
+  cost.step = residual.step = '0.01'; life.step = '1'; life.min = '1';
+  setValues([[assetNo, edit?.asset_no], [assetName, edit?.asset_name], [assetAccount, edit?.asset_account_id || ''], [accumulatedAccount, edit?.accumulated_account_id || ''], [expenseAccount, edit?.depreciation_expense_account_id || ''], [branch, edit?.branch_id || ''], [acquiredOn, edit?.acquired_on || today()], [inServiceOn, edit?.in_service_on || edit?.acquired_on || today()], [cost, edit?.cost ?? ''], [residual, edit?.residual_value ?? 0], [life, edit?.useful_life_months ?? 60], [status, edit?.status || 'draft'], [notes, edit?.notes || '']]);
+  const form = ledgerSaveForm([h('h3', {}, edit ? 'Edit fixed asset' : 'Register fixed asset'), h('p', { className: 'msg' }, 'This register calculates a straight-line depreciation schedule for reporting. It does not post depreciation journals automatically.'), h('div', { className: 'grid' }, al, nl, aal, dal, eel, bl, ql, il, cl, rl, ll, sl, notesLabel)], async () => {
+    const c = +cost.value, rv = +(residual.value || 0), months = +life.value;
+    if (!assetNo.value.trim() || !assetName.value.trim()) throw new Error('Enter an asset number and name.');
+    if (!assetAccount.value || !accumulatedAccount.value || !expenseAccount.value) throw new Error('Choose the cost, accumulated depreciation and expense accounts.');
+    if (!Number.isFinite(c) || c <= 0) throw new Error('Cost must be greater than zero.');
+    if (!Number.isFinite(rv) || rv < 0 || rv > c) throw new Error('Residual value must be between zero and cost.');
+    if (!Number.isInteger(months) || months < 1) throw new Error('Useful life must be a whole number of months.');
+    if (acquiredOn.value && inServiceOn.value && inServiceOn.value < acquiredOn.value) throw new Error('In-service date cannot be before the acquired date.');
+    const payload = { asset_no: assetNo.value.trim().toUpperCase(), asset_name: assetName.value.trim(), asset_account_id: assetAccount.value, accumulated_account_id: accumulatedAccount.value, depreciation_expense_account_id: expenseAccount.value, branch_id: branch.value || null, acquired_on: acquiredOn.value || today(), in_service_on: inServiceOn.value || acquiredOn.value || today(), cost: c, residual_value: rv, useful_life_months: months, status: status.value, notes: notes.value.trim() };
+    if (edit) ok(await sb.schema('acct').from('fixed_assets').update(payload).eq('id', edit.id));
+    else ok(await sb.schema('acct').from('fixed_assets').insert({ ...payload, company_id: 1 }));
+    window.erpFixedAssetEdit = null;
+  });
+  const accountName = id => { const a = accounts.find(x => String(x.id) === String(id)); return a ? `${a.code} · ${a.name}` : 'Not mapped'; };
+  const rows = assets.map(x => ({ ...x, branch: branchName(x.branch_id), monthly: money(x.monthly_depreciation), accumulated: money(x.accumulated_depreciation), nbv: money(x.net_book_value), state: h('span', { className: 'status-badge ' + (x.status === 'active' ? 'good' : x.status === 'disposed' ? 'muted' : 'warn') }, x.status), action: h('button', { type: 'button', onclick: () => { window.erpFixedAssetEdit = x.id; draw(); } }, 'Edit') }));
+  return h('details', { className: 'card admin-panel', open: !!edit }, h('summary', {}, `Fixed assets · ${assets.length} registered`), form,
+    rows.length ? table([['Asset', r => `${r.asset_no} · ${r.asset_name}`], ['Branch', r => r.branch], ['Cost', r => money(r.cost), 1], ['Monthly depreciation', r => r.monthly, 1], ['Accumulated', r => r.accumulated, 1], ['Net book value', r => r.nbv, 1], ['Status', r => r.state], ['', r => r.action]], rows) : h('p', { className: 'msg' }, 'No fixed assets are registered. Apply app39.sql to enable the controlled register and schedule.'));
+}
 function erpAccountingSetupPanels() {
-  return [h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'ERP accounting control'), h('h3', {}, 'Chart of accounts and posting setup'), h('p', {}, 'Configure the account hierarchy, posting rules and tax treatment before enabling automated source posting.'))), erpAccountSetupPanel(), erpPostingRulesPanel(), erpTaxCodesPanel()];
+  return [h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'ERP accounting control'), h('h3', {}, 'Chart of accounts and posting setup'), h('p', {}, 'Configure accounts, posting rules, tax treatment and fixed-asset schedules before enabling automated source posting.'))), erpAccountSetupPanel(), erpPostingRulesPanel(), erpTaxCodesPanel(), erpFixedAssetsPanel()];
 }
 
 function companyScreen() {
