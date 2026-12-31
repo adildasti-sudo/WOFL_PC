@@ -124,7 +124,10 @@ async function reload() {
   pos = posRows;
   budget = budgetRows;
   [plan, owed] = planning;
-  statements = statementRows;
+  // An older project may not have the optional statements table yet. Keep the
+  // module usable with an empty list so the screen can explain what is missing
+  // instead of disappearing from navigation.
+  statements = statementRows || [];
   // bills carry their amount net of credit notes, so balances, payments and accounts all agree
   credits = (bills || []).filter(b => b.credit_of);
   bills &&= bills.filter(b => !b.credit_of).map(b => ({ ...b, gross: +b.amount, amount: Math.round((+b.amount + sum(credits.filter(c => c.credit_of === b.invoice_no).map(c => c.amount))) * 100) / 100 }));
@@ -581,7 +584,7 @@ function salesImport() {
     list.length ? preview : [],
     h('div', { className: 'bar' }, save, h('button', { type: 'button', onclick: () => { imp = null; draw(); } }, 'Cancel'), msg))];
 }
-// Talabat order report dropped on Aggregators: matched to POS sales; day statements saved on request
+// Talabat order report dropped on Settlements: matched to POS sales; day statements saved on request
 let tal = null; // { orders, txns, picks, channel, done, error }
 async function readTalabat(files) {
   await window.woflLoadXlsx();
@@ -613,7 +616,7 @@ async function readTalabat(files) {
     }
     tal = { orders, txns, source, picks: {}, answers: {}, channel: '' };
   } catch (e) { tal = { error: `${file.name}: ${e.message}` }; }
-  tab = 'Aggregators'; draw();
+  tab = 'Settlements'; draw();
 }
 function talabatImport() {
   const input = h('input', { type: 'file', accept: '.csv,.xlsx,.xls', multiple: true, hidden: true, onchange: () => input.files.length && readTalabat([...input.files]) });
@@ -864,7 +867,7 @@ for (const type of ['dragover', 'drop']) addEventListener(type, e => {
   if (type !== 'drop' || !setup || !e.dataTransfer.files.length) return;
   if (tab === 'Sales') readReports([...e.dataTransfer.files]);
   if (tab === 'Bank') readStatement(e.dataTransfer.files[0]);
-  if (tab === 'Aggregators' && statements) readTalabat([...e.dataTransfer.files]);
+  if (tab === 'Settlements' && statements) readTalabat([...e.dataTransfer.files]);
 });
 
 // a list with ticks to delete several entries at once
@@ -2131,6 +2134,9 @@ const screens = {
     out.push(...settlementAllocationPanel());
     return out;
   },
+  // User-facing module name; Aggregators remains as a compatibility alias for
+  // old links and saved sessions.
+  Settlements(row) { return screens.Aggregators(row); },
   'Bank check'() {
     checkAccount ||= setup.accounts[0].name;
     const [al, account] = field('Account', '', setup.accounts.map(a => a.name)), [dl, date] = field('Statement date', 'date'), [bl, closing] = field('Statement closing balance');
@@ -2934,7 +2940,7 @@ function administrationScreen() {
 
 const NAV_GROUPS = [
   ['Workspace', ['Home']],
-  ['Finance Desk', ['Sales', 'Deposit', 'Bank', 'Cheques', 'Aggregators']],
+  ['Finance Desk', ['Sales', 'Deposit', 'Bank', 'Cheques', 'Settlements']],
   ['Planning', ['Monthly', 'Plan']],
   ['Procurement', ['Vendors']],
   ['Accounting', ['Accounts', 'Journal', 'Payroll']],
@@ -2948,6 +2954,7 @@ const NAV_META = {
   Bank: ['Banking', 'Capture and review bank movements'],
   Cheques: ['Cheques', 'Track issued, pending and cleared cheques'],
   Aggregators: ['Settlements', 'Reconcile aggregator statements'],
+  Settlements: ['Settlements', 'Reconcile aggregator statements'],
   Monthly: ['Cash calendar', 'Plan payments and monitor live cash'],
   Plan: ['Planning', 'Budget, forecast and scenario controls'],
   Vendors: ['Procurement', 'Vendors, bills and purchasing controls'],
@@ -2960,18 +2967,26 @@ const NAV_META = {
   'Sign documents': ['Documents', 'Sign and track business documents'],
   Administration: ['Administration', 'Roles, permissions and approval rules']
 };
-const navIcon = name => ({ Home: '⌂', Sales: '↗', Deposit: '⇩', Bank: '▣', Cheques: '✓', Aggregators: '◌', Monthly: '▤', Plan: '◫', Vendors: '◇', Accounts: '◎', Journal: '≡', Payroll: '♙', Company: '⌘', Reports: '▥', Changes: '◒', 'Sign documents': '✎', Administration: '⚙' }[name] || '•');
+const navIcon = name => ({ Home: '⌂', Sales: '↗', Deposit: '⇩', Bank: '▣', Cheques: '✓', Aggregators: '◌', Settlements: '◌', Monthly: '▤', Plan: '◫', Vendors: '◇', Accounts: '◎', Journal: '≡', Payroll: '♙', Company: '⌘', Reports: '▥', Changes: '◒', 'Sign documents': '✎', Administration: '⚙' }[name] || '•');
+const NAV_GROUP_DEFAULTS = { Workspace: 'Home', 'Finance Desk': 'Sales', Planning: 'Monthly', Procurement: 'Vendors', Accounting: 'Accounts', Company: 'Company', Control: 'Reports' };
 function draw(row) {
   if (row instanceof Event) row = undefined;
   cache = null;
   const kept = [...main.querySelectorAll('.scroll')].map(e => e.scrollTop);
-  const available = n => Object.prototype.hasOwnProperty.call(screens, n) && (bills || !['Cheques', 'Vendors'].includes(n)) && (statements || n !== 'Aggregators') && (bills || !['Accounts', 'Reports', 'Journal'].includes(n)) && ((bills && budget && plan) || n !== 'Monthly') && ((bills && budget) || n !== 'Plan') && (changes || n !== 'Changes');
+  const available = n => Object.prototype.hasOwnProperty.call(screens, n)
+    && (bills || !['Cheques', 'Vendors'].includes(n))
+    && ((bills && budget && plan) || n !== 'Monthly')
+    && ((bills && budget) || n !== 'Plan')
+    && (changes || n !== 'Changes');
   const nav = h('nav', { 'aria-label': 'Main navigation' },
     h('div', { className: 'nav-brand' }, h('img', { src: 'assets/wofl-logo.png', alt: 'WOFL' }), h('div', {}, h('strong', {}, 'WOFL'), h('small', {}, 'ERP · Finance Desk'))),
-    h('button', { className: 'nav-admin', onclick: () => { location.href = '../admin.html'; } }, '⚙  Administration'),
+    h('button', { className: 'nav-admin', 'data-screen': 'Administration', onclick: () => { tab = 'Administration'; moved = null; openVendor = ''; mode = ''; itemEdit = null; if (phone()) document.body.classList.remove('side'); draw(); } }, '⚙  Administration'),
     ...NAV_GROUPS.flatMap(([group, names]) => {
       const items = names.filter(available);
-      return items.length ? [h('div', { className: 'nav-section' }, group), ...items.map(n => h('button', { className: n === tab ? 'on' : '', 'data-screen': n, onclick: () => { tab = n; moved = null; openVendor = ''; mode = ''; itemEdit = null; if (phone()) document.body.classList.remove('side'); draw(); } }, h('span', { className: 'nav-icon', 'aria-hidden': 'true' }, navIcon(n)), h('span', {}, NAV_META[n]?.[0] || n)))] : [];
+      if (!items.length) return [];
+      const destination = NAV_GROUP_DEFAULTS[group] && available(NAV_GROUP_DEFAULTS[group]) ? NAV_GROUP_DEFAULTS[group] : items[0];
+      const openScreen = n => { tab = n; moved = null; openVendor = ''; mode = ''; itemEdit = null; if (phone()) document.body.classList.remove('side'); draw(); };
+      return [h('button', { className: 'nav-section nav-section-link', type: 'button', 'data-screen': destination, onclick: () => openScreen(destination) }, group), ...items.map(n => h('button', { className: n === tab ? 'on' : '', 'data-screen': n, onclick: () => openScreen(n) }, h('span', { className: 'nav-icon', 'aria-hidden': 'true' }, navIcon(n)), h('span', {}, NAV_META[n]?.[0] || n)))];
     }),
     h('div', { className: 'nav-footer' }, h('span', { className: 'status-dot' }), 'Connected to WOFL Cloud'));
   document.body.dataset.title = tab;
@@ -2984,7 +2999,15 @@ function draw(row) {
   const top = h('header', { className: 'topbar' }, menu,
     h('div', { className: 'topbar-heading' }, h('span', { className: 'eyebrow' }, 'WOFL ERP  /  ' + (NAV_GROUPS.find(g => g[1].includes(tab))?.[0] || 'Workspace')), h('h1', {}, title), h('p', {}, subtitle)),
     h('div', { className: 'topbar-actions' }, search, h('span', { className: 'online-pill' }, h('span', { className: 'status-dot' }), 'Online')));
-  const content = h('div', { className: 'page-content' }, ...screens[tab](row));
+  let body;
+  try {
+    body = screens[tab] ? screens[tab](row) : [h('div', { className: 'card erp-notice' }, h('b', {}, 'This workspace is not available'), h('p', {}, `The ${tab} module is not registered yet.`))];
+  } catch (error) {
+    const message = error?.message || String(error);
+    body = [h('div', { className: 'card erp-notice' }, h('b', {}, `Could not open ${title}`), h('p', {}, message), h('button', { type: 'button', onclick: () => open().catch(fail) }, 'Reload workspace'))];
+    console.error(`WOFL ERP failed to render ${tab}`, error);
+  }
+  const content = h('div', { className: 'page-content' }, ...(Array.isArray(body) ? body : [body]));
   main.replaceChildren(nav, top, content);
   if (row && tab !== 'Monthly') scrollTo(0, 0);
   if (tab === 'Monthly') main.querySelectorAll('.scroll').forEach((e, i) => { e.scrollTop = kept[i] || 0; });
