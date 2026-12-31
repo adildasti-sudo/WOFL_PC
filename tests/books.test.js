@@ -303,3 +303,13 @@ test('card matching: split swipes and near amounts', () => {
   const r = books.matchReport('Card', swipes.slice(0, 3), new Map(), [], [], d => d, [g]);
   assert.deepStrictEqual(r.rows, [['2026-12-10', 'Mudon', 3, 94.35, 0, 0, 0, 0, 0, 'All matched']]);
 });
+
+test('a cash and card bill is split, and saved transactions are recognised', () => {
+  const t = { txn_no: 'T1', subtotal: 39, discount: 0, tax: 0, total: 39, paid: 39, status: 'PAID' };
+  const parts = books.splitBill(t, 4, 'CARD', 'CASH');
+  assert.deepEqual(parts.map(p => [p.txn_no, p.channel, p.total]), [['T1', 'CARD', 35], ['T1 (cash)', 'CASH', 4]]);
+  assert.deepEqual(books.splitBill(t, 0, 'CARD', 'CASH').map(p => p.channel), ['CARD']);
+  assert.deepEqual(books.splitBill(t, 39, 'CARD', 'CASH').map(p => p.channel), ['CASH']);
+  assert.equal(books.sameTxns(parts, parts.map(p => ({ ...p, total: p.total.toFixed(2) }))), true);
+  assert.equal(books.sameTxns(parts, [t]), false);
+});
