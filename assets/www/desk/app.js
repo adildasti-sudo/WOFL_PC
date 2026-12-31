@@ -2304,7 +2304,7 @@ const REPORTS = [
   ['Sales', [['sday', 'Sales by day'], ['sbranch', 'Sales by branch'], ['schannel', 'Sales by channel'], ['svat', 'VAT on sales']]],
   ['Vendors and bills', [['ageing', 'Amounts owed (ageing)'], ['bills', 'Bills'], ['vpay', 'Payments to vendors'], ['cheques', 'Cheques']]],
   ['Bank and expenses', [['statement', 'Account statement'], ['spend', 'Spending by category'], ['types', 'Money in and out by type']]],
-  ['ERP ledger', [['erppnl', 'Posted ERP P&L'], ['erpbranch', 'Posted ERP P&L by branch']]],
+  ['ERP ledger', [['erppnl', 'Posted ERP P&L'], ['erpbranch', 'Posted ERP P&L by branch'], ['erpap', 'ERP Accounts Payable ageing']]],
 ];
 const cents = v => Math.round((+v || 0) * 100) / 100 || 0;
 const dayBefore = d => new Date(Date.parse(d) - 864e5).toISOString().slice(0, 10);
@@ -2339,6 +2339,18 @@ function erpPostedBranchPnl() {
   }
   const out = [...rows.values()].sort((a, b) => a.branch.localeCompare(b.branch)).map(r => ({ c: [r.branch, cents(r.revenue), cents(r.expense), cents(r.revenue - r.expense)] }));
   return { head: ['Branch', 'Revenue', 'Expenses', 'Net'], rows: out, total: totalRow(['Branch', 'Revenue', 'Expenses', 'Net'], out), note: erpJournal.loaded ? 'Posted revenue and expense journals grouped by line branch. Company-wide lines remain visible.' : 'The ERP journal register is not connected yet.' };
+}
+function erpApAgeing() {
+  if (!erpProcurement.loaded) return { head: ['Invoice', 'Vendor', 'Due', 'Branch', 'Bucket', 'Outstanding'], rows: [], note: erpProcurement.error || 'The ERP procurement register is not connected yet.' };
+  const paid = new Map();
+  for (const p of erpProcurement.payments || []) if (p.status === 'allocated' && p.paid_on <= repTo) paid.set(p.vendor_bill_id, (paid.get(p.vendor_bill_id) || 0) + (+p.amount || 0));
+  const bucket = days => days < 0 ? 'Not due' : days <= 30 ? '1–30 days' : days <= 60 ? '31–60 days' : days <= 90 ? '61–90 days' : '90+ days';
+  const rows = (erpProcurement.bills || []).filter(b => b.status === 'posted' && b.invoice_date <= repTo).map(b => {
+    const outstanding = cents((+b.total_amount || 0) - (paid.get(b.id) || 0));
+    const due = b.due_date || b.invoice_date, age = Math.floor((Date.parse(repTo) - Date.parse(due)) / 864e5), vendor = (suppliers || []).find(v => String(v.id) === String(b.vendor_id))?.name || `Vendor ${b.vendor_id}`;
+    return { c: [b.invoice_no, vendor, nice(due), branchName(b.branch_id), bucket(age), outstanding] };
+  }).filter(r => r.c[5] > 0).sort((a, b) => b.c[5] - a.c[5]);
+  return { head: ['Invoice', 'Vendor', 'Due', 'Branch', 'Bucket', 'Outstanding'], rows, total: ['Total', '', '', '', '', columnTotal(rows, 5)], note: `Posted ERP vendor bills outstanding as at ${nice(repTo)}. Payments are counted through the report date.` };
 }
 
 // one line of an entry list, whatever kind of record it is
@@ -2423,6 +2435,7 @@ const line = (...keys) => keys.map(k => k.startsWith('-') ? [k.slice(1), -1] : [
 const builders = {
   erppnl: erpPostedPnl,
   erpbranch: erpPostedBranchPnl,
+  erpap: erpApAgeing,
   pl: () => statementReport('Profit and loss', b => {
     const last = b.at(repTo).t, costs = Object.keys(last.costs).sort(), income = Object.keys(last.income).sort();
     return [['Sales', line('revenue')], ['Commission', line('commission')], ...costs.map(c => [c, line('cost:' + c)]),
