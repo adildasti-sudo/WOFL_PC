@@ -652,24 +652,32 @@ function talabatImport() {
   const orderCols = [['Date', o => nice(o.day)], ['Time', o => o.time], ['Branch', o => o.branch || o.restaurant], ['Order ID', o => o.id], ['Amount', o => money(o.subtotal), 1]];
   const block = (title, rows, cols) => rows.length ? h('details', {}, h('summary', {}, `${title} (${rows.length})`), table(cols, rows)) : [];
   const count = orders.filter(o => !o.cancelled).length;
+  // a branch day with no till sales at all cannot be matched: say so once, instead of listing every order as a difference
+  const noPos = o => !posDays.has(o.day + '|' + o.branch), waitingPos = missing.filter(noPos), exceptions = missing.filter(o => !noPos(o));
+  const gaps = list.filter(d => waitingPos.some(o => o.day === d.day && o.branch === d.branch));
+  // till sales far apart are a weak reason to believe they were one card charge
+  const farApart = g => { const t = [...g.note.matchAll(/(\d\d):(\d\d) /g)].map(m => +m[1] * 60 + +m[2]); return t.length > 1 ? Math.max(...t) - Math.min(...t) : 0; };
   // what is left unmatched on each side of a branch day; within AED 1 the day's money agrees
   const balance = d => {
     const mine = x => x.day === d.day && x.branch === d.branch, a = missing.filter(mine), b = extra.filter(mine);
+    if (!posDays.has(d.day + '|' + d.branch)) return 'No POS sales imported';
     if (!a.length && !b.length) return 'All matched';
     const gap = cents2(sum(a.map(o => o.subtotal)) - sum(b.map(x => +x.total)));
     return Math.abs(gap) <= 1 ? 'Totals balance' : `Check: ${money(gap)}`;
   };
-  return [zone, h('div', { className: 'card' }, h('b', {}, `${found.size + splitOf.size} of ${count} orders matched to POS sales`),
+  return [zone, h('div', { className: 'card' }, h('b', {}, `${found.size + splitOf.size} of ${count - (ready ? waitingPos.length : 0)} orders matched to POS sales${ready && waitingPos.length ? `, ${waitingPos.length} waiting for a POS import` : ''}`),
+    ...(ready ? gaps.map(d => { const mine = waitingPos.filter(o => o.day === d.day && o.branch === d.branch); return h('p', { className: 'recon-warn', role: 'alert' },
+      `${d.branch}, ${nice(d.day)}: no POS sales imported, so ${mine.length} orders (${money(sum(mine.map(o => o.subtotal)))}) cannot be matched. Import that POS report first, then drop this file again. Saving now would leave this day’s sales unchanged.`); }) : []),
     unknown.length ? h('div', { className: 'grid' }, unknown) : [],
     ready ? [
       table([['Date', d => nice(d.day)], ['Branch', d => d.branch], ['Orders', d => d.count, 1], ['Matched', d => d.matched, 1], ['Not matched', d => d.missing || '', 1], ['Unmatched totals', balance], ['Gross', d => money(d.gross), 1], ['Commission', d => money(d.commission), 1], ['Net', d => money(d.net), 1], ['Sales change', d => d.change ? money(d.change) : '', 1],
-        ['Status', d => held(d) ? 'Not saved: last day in the file' : d.pending ? `Not saved: ${d.pending} orders not yet worked out by Talabat` : had(d) ? 'Replaces the saved statement' : 'New']], list),
-      block(`${name} orders not found in POS`, missing, [...orderCols, ['Why', why]]),
+        ['Status', d => held(d) ? 'Not saved: last day in the file' : d.pending ? `Not saved: ${d.pending} orders not yet worked out by Talabat` : !posDays.has(d.day + '|' + d.branch) ? 'Sales will not update' : had(d) ? 'Replaces the saved statement' : 'New']], list),
+      exceptions.length ? h('details', { open: exceptions.length <= 20 }, h('summary', {}, `${name} orders not found in POS (${exceptions.length})`), table([...orderCols, ['Why', why]], exceptions)) : [],
       block('Split payments to review', split, [['Date', g => nice(g.x.day)], ['Branch', g => g.x.branch], ['Transaction', g => g.x.txn_no], ['Order IDs', g => g.orders.map(o => o.id).join(', ')], ['Swipes', g => g.orders.map(o => money(o.subtotal)).join(' + ')], ['POS amount', g => money(g.x.total), 1]]),
       block(`POS ${name} sales not in this report`, extra, [['Date', x => nice(x.day)], ['Time', x => x.time], ['Branch', x => x.branch], ['Transaction', x => x.txn_no], ['Amount', x => money(x.total), 1]]),
       block('Matched, but under another channel in POS', otherChannel, [...orderCols, ['Transaction', o => found.get(o).txn_no], ['POS channel', o => found.get(o).channel]]),
       reviews.length ? h('details', { open: true }, h('summary', {}, `Split or combined card payments (${reviews.length}, ${waiting} to decide)`),
-        table([['Date', g => nice(g.orders[0].day)], ['Branch', g => g.orders[0].branch], ['Order ID', g => g.orders.map(o => o.id).join(', ')], ['Amount', g => money(sum(g.orders.map(o => o.subtotal))), 1], ['How it matched', g => g.note],
+        table([['Date', g => nice(g.orders[0].day)], ['Branch', g => g.orders[0].branch], ['Order ID', g => g.orders.map(o => o.id).join(', ')], ['Amount', g => money(sum(g.orders.map(o => o.subtotal))), 1], ['How it matched', g => farApart(g) > 30 ? h('span', {}, g.note, h('b', { className: 'recon-far' }, ` Sales are ${Math.floor(farApart(g) / 60)}h ${farApart(g) % 60}m apart: check the receipts.`)) : g.note],
           ['Your decision', g => h('div', { className: 'bar' }, ...[true, false].map(yes => h('button', { type: 'button', className: g.answer === yes ? 'main' : '', ariaPressed: String(g.answer === yes),
             onclick: () => { tal.answers[g.key] = yes; draw(); } }, yes ? 'Accept' : 'Reject')))]], reviews)) : [],
       block('All matched orders', orders.filter(o => found.has(o)), [...orderCols, ['Transaction', o => found.get(o).txn_no], ['POS time', o => found.get(o).time]]),
