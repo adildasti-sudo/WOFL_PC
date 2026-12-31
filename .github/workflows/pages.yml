@@ -35,7 +35,9 @@ jobs:
       PGPASSWORD: postgres
     steps:
       - uses: actions/checkout@v5
-      - run: sudo apt-get update && sudo apt-get install -y postgresql-client
+      # the runner normally has psql already; only download it if missing
+      - run: command -v psql || { sudo apt-get update && sudo apt-get install -y postgresql-client; }
+        timeout-minutes: 10
       - run: bash tests/db/run.sh
   deploy:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
