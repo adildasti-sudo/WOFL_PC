@@ -299,11 +299,31 @@
       }), 'main'));
     }
 
+    // bank and routing code fill each other in, from the WPS routing code list
+    function bankPair(bankName, routing, codeLabel) {
+      const B = window.WoflBanks;
+      const [bl, bank] = field('Bank or exchange', '', []), [cl, code] = field(codeLabel, 'text');
+      const hint = h('small', {});
+      bank.add(new Option('Not set', '')); B.list.forEach(([, n]) => bank.add(new Option(n, n)));
+      code.value = routing || '';
+      const known = B.name(routing) || B.name(B.code(bankName));
+      // a name typed before the list existed is kept until another is chosen
+      if (!known && bankName) bank.add(new Option(bankName, bankName));
+      bank.value = known || bankName || '';
+      if (!code.value) code.value = B.code(bank.value);
+      const check = () => { hint.textContent = code.value.trim() && !B.name(code.value) ? 'This code is not in the WPS bank list.' : ''; };
+      bank.onchange = () => { code.value = B.code(bank.value); check(); };
+      code.oninput = () => { bank.value = B.name(code.value); check(); };
+      cl.append(hint); check();
+      return { bank, code, fields: [bl, cl] };
+    }
+
     function editPerson(e) {
       const of = list => inputs(list.map(([k, l, t = 'text']) => [k, l, t, e[k]]));
       const job = of([['employee_code', 'Employee ID'], ['employee_name', 'Full name'], ['designation', 'Designation'], ['join_date', 'Joining date', 'date']]);
       const pay = of(PAY.map(([k, l]) => [k, l, 'number']));
-      const contact = of([['bank', 'Bank'], ['iban', 'IBAN or salary card number'], ['routing_code', 'Bank routing code (9 digits)'], ['mol_id', 'MOHRE person ID (14 digits)'], ['phone', 'Phone', 'tel'], ['email', 'Email', 'email']]);
+      const pair = bankPair(e.bank, e.routing_code, 'Bank routing code (9 digits)');
+      const contact = of([['iban', 'IBAN or salary card number'], ['mol_id', 'MOHRE person ID (14 digits)'], ['phone', 'Phone', 'tel'], ['email', 'Email', 'email']]);
       const [ul, user] = field('App user (receives payslip)', '', []), [sl, state] = field('Status', '', ['Active', 'Inactive']);
       user.add(new Option('—', '')); users.forEach(u => user.add(new Option(u.email, u.user_id)));
       user.value = e.recipient || ''; state.value = e.active === false ? 'Inactive' : 'Active';
@@ -313,10 +333,11 @@
       if (e.id) job[0][2].readOnly = true;
       job[2][2].setAttribute('list', 'pr-titles');
       const docs = of([...DOCS.flatMap(([no, expiry, label]) => [...(no ? [[no, `${label} number`]] : []), [expiry, `${label} expiry`, 'date']]), ['ticket_amount', 'Air ticket a year (estimate, AED)', 'number']]);
-      drawer(e.id ? 'Edit profile' : 'New employee', [titles(), group('Employment', [job.map(x => x[1]), employersReady ? fl : '', sl]), group('Documents and ticket', docs.map(x => x[1])), group('Monthly pay (AED)', pay.map(x => x[1])), group('Bank and contact', [contact.map(x => x[1]), ul])],
+      drawer(e.id ? 'Edit profile' : 'New employee', [titles(), group('Employment', [job.map(x => x[1]), employersReady ? fl : '', sl]), group('Documents and ticket', docs.map(x => x[1])), group('Monthly pay (AED)', pay.map(x => x[1])), group('Bank and contact', [pair.fields, contact.map(x => x[1]), ul])],
         button('Save employee', () => run(async () => {
           const row = Object.fromEntries([...job, ...pay, ...contact, ...docs].map(([k, , i, t]) => [k, t === 'number' ? +i.value || 0 : i.value.trim() || null]));
           row.employee_code = (row.employee_code || '').toUpperCase(); row.recipient = user.value || null; row.active = state.value === 'Active';
+          row.bank = pair.bank.value || null; row.routing_code = pair.code.value.trim() || null;
           if (employersReady) row.employer = firm.value || null;
           if (!row.employee_code || !row.employee_name) throw new Error('Type the employee ID and name.');
           ok(await (e.id ? pc.from('pay_employees').update(row).eq('id', e.id) : pc.from('pay_employees').insert(row)));
@@ -327,8 +348,8 @@
     // one company registration (MOL ID) with MOHRE: its details and who is employed under it
     function editEmployer(c = {}) {
       const made = inputs([['name', 'Name (as you call this company)', 'text', c.name], ['employer_id', 'MOL ID (MOHRE establishment number)', 'text', c.employer_id],
-        ['routing_code', 'Bank routing code of this company (9 digits)', 'text', c.routing_code],
         ['iban', 'Company IBAN that salaries are paid from', 'text', c.iban]]);
+      const pair = bankPair('', c.routing_code, 'Bank routing code of this company (9 digits)');
       const mine = staff.filter(e => e.active || (c.id && e.employer === c.id)).map(e => {
         const tick = h('input', { type: 'checkbox', checked: !!c.id && e.employer === c.id });
         const other = e.employer !== c.id && employerOf(e.employer);
@@ -337,12 +358,12 @@
       const shown = () => mine.filter(x => !x.row.hidden);
       const find = h('input', { type: 'search', placeholder: 'Search name or ID', oninput: () => {
         mine.forEach(x => { x.row.hidden = !`${x.e.employee_name} ${x.e.employee_code}`.toLowerCase().includes(find.value.toLowerCase()); }); } });
-      drawer(c.id ? c.name : 'New employer', [group('Company', made.map(x => x[1])),
+      drawer(c.id ? c.name : 'New employer', [group('Company', [made.map(x => x[1]), pair.fields]),
         group('Employees under this MOL ID', [h('div', { className: 'pr-toolbar pr-ticks' }, find, button('Tick all shown', () => shown().forEach(x => { x.tick.checked = true; })),
           button('Untick all shown', () => shown().forEach(x => { x.tick.checked = false; }))), mine.map(x => x.row)])], [
         button('Save employer', () => run(async () => {
           const v = Object.fromEntries(made.map(([k, , i]) => [k, i.value.trim()]));
-          const number = v.employer_id.replace(/[\s-]/g, ''), routing = v.routing_code.replace(/[\s-]/g, '');
+          const number = v.employer_id.replace(/[\s-]/g, ''), routing = pair.code.value.replace(/[\s-]/g, '');
           if (!v.name) throw new Error('Type a name for this employer.');
           if (!/^\d{1,13}$/.test(number) || !+number) throw new Error('The MOL ID is a number of up to 13 digits.');
           if (routing && !/^\d{9}$/.test(routing)) throw new Error('The bank routing code is 9 digits.');
@@ -358,7 +379,7 @@
         }), 'main'),
         c.id && !staff.some(e => e.employer === c.id) && !slips.some(s => s.employer === c.id) ? confirmButton('Delete employer', async () => { ok(await pc.from('pay_employers').delete().eq('id', c.id)); }) : '']);
     }
-    const employerTable = () => employers.length ? grid([['Employer', c => person(c.name, c.employer_id)], ['Bank routing code', c => c.routing_code || h('span', { className: 'pr-badge due' }, 'Missing')],
+    const employerTable = () => employers.length ? grid([['Employer', c => person(c.name, c.employer_id)], ['Bank', c => window.WoflBanks.name(c.routing_code) || c.routing_code || h('span', { className: 'pr-badge due' }, 'Missing')],
       ['Active employees', c => String(staff.filter(e => e.active && e.employer === c.id).length), 1]], employers, c => { go(() => {}); editEmployer(c); }) : empty('No employers yet. Add one for each MOL ID.');
     function employerList() {
       if (!employersReady) { msg.textContent = 'Run supabase/phase22.sql first.'; return; }

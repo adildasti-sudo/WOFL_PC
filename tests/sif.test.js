@@ -70,3 +70,12 @@ test('cash staff are listed apart and never go into a bank file', () => {
   assert.deepEqual(out.cash, [{ code: 'CASH-ZAN', name: 'Zan', net: 2800 }]);
   assert.equal(out.unassigned.length, 0);
 });
+
+test('bank and routing code are found from each other', () => {
+  const banks = require('../assets/www/desk/banks.js');
+  assert.equal(banks.name('600310101'), 'Abu Dhabi Commercial Bank');
+  assert.equal(banks.code('emirates nbd'), '202620103');
+  assert.equal(banks.name('999999999'), '');
+  assert.equal(new Set(banks.list.map(x => x[0])).size, banks.list.length);
+  assert.equal(new Set(banks.list.map(x => x[1])).size, banks.list.length);
+});
