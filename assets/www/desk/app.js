@@ -907,7 +907,7 @@ for (const type of ['dragover', 'drop']) addEventListener(type, e => {
 
 // a list with ticks to delete several entries at once
 const ticks = { cd_bank: new Set(), cd_sales: new Set() }, showAll = {};
-function tickList({ name, all: entries, latest, cols, totals, warning, locked = () => false }) {
+function tickList({ name, all: entries, latest, cols, totals, warning, locked = () => false, rowActions }) {
   const rows = (showAll[name] ? [...entries] : entries.slice(-latest)).reverse(), open = rows.filter(r => !locked(r)), chosenIds = ticks[name], boxes = new Map();
   for (const id of chosenIds) if (!open.some(r => r.id === id)) chosenIds.delete(id);
   const info = h('span'), warn = h('p', { className: 'msg' }), msg = h('span', { className: 'msg', role: 'status' });
@@ -941,7 +941,7 @@ function tickList({ name, all: entries, latest, cols, totals, warning, locked = 
     return b;
   };
   const [first, ...rest] = cols;
-  const list = table([[first[0], r => [tick(r), first[1](r)]], ...rest], rows, draw);
+  const list = table([[first[0], r => [tick(r), first[1](r)]], ...rest, ...(rowActions ? [['', rowActions]] : [])], rows, draw);
   update();
   return [h('div', { className: 'card' }, h('div', { className: 'bar' }, all, del,
     entries.length > latest ? h('button', { type: 'button', onclick: () => { showAll[name] = !showAll[name]; draw(); } }, showAll[name] ? `Show latest ${latest}` : `Show all ${entries.length}`) : '', info, msg), warn), list];
@@ -2126,7 +2126,8 @@ const screens = {
       totals: chosen => `In ${money(sum(chosen.map(r => r.money_in)))} · Out ${money(sum(chosen.map(r => r.money_out)))}`,
       warning: chosen => chosen.some(r => r.type === 'Cash deposit') ? 'Deleting a cash deposit puts its sales back to "not banked".' : '',
       cols: [['Date', r => nice(r.day)], ['Account', r => r.account], ['Type', r => r.type], ['Channel', r => r.category], ['In', r => r.money_in && money(r.money_in), 1],
-        ['Out', r => r.money_out && money(r.money_out), 1], ['Balance', r => money(after.get(r.id)), 1], ['Payee / notes', r => r.payee || r.notes]] })];
+        ['Out', r => r.money_out && money(r.money_out), 1], ['Balance', r => money(after.get(r.id)), 1], ['Payee / notes', r => r.payee || r.notes]],
+      rowActions: r => h('button', { type: 'button', onclick: e => { e.stopPropagation(); openErpAttachments('public', 'cd_bank', r.id, `Documents · ${nice(r.day)} · ${r.payee || r.category || r.type}`); } }, 'Documents') })];
   },
   Cheques(row) {
     const [dl, day] = field('Cheque date', 'date'), [no, num] = field('Cheque no.'), [pl, payee] = field('Payee'), [al, amount] = field('Amount', 'number');
@@ -2147,7 +2148,7 @@ const screens = {
     if (row && chequeStatus(row) === 'Pending') f.lastChild.append(row.cheque_no ? h('button', { type: 'button', onclick: () => { tab = 'Bank'; draw({ day: today(), account: row.account, type: 'Cheque cleared',
       category: row.category, site: row.site, payee: row.payee, ref: row.cheque_no, money_out: row.amount }); } }, 'Record as cleared') : h('span', {}, 'Save a cheque no. to record clearing'));
     const list = [...cheques].sort((a, b) => (chequeStatus(a) !== 'Pending') - (chequeStatus(b) !== 'Pending') || (a.revised || a.day).localeCompare(b.revised || b.day));
-    return [f, table([['Payee', r => r.payee], ['No.', r => r.cheque_no], ['Due', r => nice(r.revised || r.day)], ['Amount', r => money(r.amount), 1], ['Status', chequeStatus]], list, draw)];
+    return [f, table([['Payee', r => r.payee], ['No.', r => r.cheque_no], ['Due', r => nice(r.revised || r.day)], ['Amount', r => money(r.amount), 1], ['Status', chequeStatus], ['', r => h('button', { type: 'button', onclick: e => { e.stopPropagation(); openErpAttachments('public', 'cd_cheques', r.id, `Documents · cheque ${r.cheque_no || r.id}`); } }, 'Documents')]], list, draw)];
   },
   Vendors(row) {
     const bill = row?.invoice_no !== undefined ? row : null;

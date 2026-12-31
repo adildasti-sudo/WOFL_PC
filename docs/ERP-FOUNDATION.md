@@ -13,7 +13,7 @@ This phase establishes the control layer for Finance Desk without rewriting or d
 
 ## Migration
 
-Run `cashdesk-db/app23.sql`, `cashdesk-db/app24.sql`, `cashdesk-db/app25.sql`, `cashdesk-db/app26.sql`, `cashdesk-db/app27.sql`, `cashdesk-db/app28.sql`, `cashdesk-db/app29.sql`, `cashdesk-db/app30.sql`, `cashdesk-db/app31.sql`, `cashdesk-db/app32.sql`, `cashdesk-db/app33.sql`, `cashdesk-db/app34.sql`, `cashdesk-db/app35.sql`, `cashdesk-db/app36.sql`, `cashdesk-db/app37.sql`, `cashdesk-db/app38.sql`, `cashdesk-db/app39.sql`, and then `cashdesk-db/app40.sql` in the existing Finance Desk Supabase project after `cashdesk-db/app22.sql`.
+Run `cashdesk-db/app23.sql`, `cashdesk-db/app24.sql`, `cashdesk-db/app25.sql`, `cashdesk-db/app26.sql`, `cashdesk-db/app27.sql`, `cashdesk-db/app28.sql`, `cashdesk-db/app29.sql`, `cashdesk-db/app30.sql`, `cashdesk-db/app31.sql`, `cashdesk-db/app32.sql`, `cashdesk-db/app33.sql`, `cashdesk-db/app34.sql`, `cashdesk-db/app35.sql`, `cashdesk-db/app36.sql`, `cashdesk-db/app37.sql`, `cashdesk-db/app38.sql`, `cashdesk-db/app39.sql`, `cashdesk-db/app40.sql`, and then `cashdesk-db/app41.sql` in the existing Finance Desk Supabase project after `cashdesk-db/app22.sql`.
 
 The migration is additive and idempotent. It creates:
 
