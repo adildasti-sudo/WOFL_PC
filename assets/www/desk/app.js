@@ -12,6 +12,7 @@ let oweOpen = '', owed, plan, dayPick = '', setup, sales, bank, suppliers, bills
 let drill = ''; // the Home figure that is opened
 let moved = null; // last drag on the Monthly tab, kept for Undo
 let erpCore = { loaded: false, error: '', company: null, branches: [], departments: [], roles: [], permissions: [], userRoles: [], approvalRules: [] };
+let erpLedger = { loaded: false, error: '', accounts: [], periods: [] };
 let coreRuleEdit = null;
 
 // Petty Cash project: reuses the admin sign-in made on the Admin page
@@ -2164,7 +2165,10 @@ const screens = {
     const flow = (label, get) => [label, ...at.map((t, i) => get(t) - get(i ? at[i - 1] : zero)), get(at.at(-1)) - get(zero)];
     const level = (label, get) => [label, ...at.map(get)];
     const grid = (rows, total) => table([['AED', r => r[0]], ...months.map((m, i) => [monthName(m), r => money(r[i + 1]), 1]), ...(total ? [['Total', r => money(r[months.length + 1]), 1]] : [])], rows);
-    const out = [h('div', { className: 'card grid' }, vl)];
+    const ledgerCard = erpLedger.loaded
+      ? h('div', { className: 'card ledger-status' }, h('div', {}, h('b', {}, 'Double-entry ledger foundation'), h('p', {}, `${erpLedger.accounts.length} mapped accounts · ${erpLedger.periods.filter(p => p.status === 'open').length} open period(s). Existing Cash Desk figures remain the live report until posting is enabled.`)), h('span', { className: 'status-badge good' }, 'Ready for migration'))
+      : h('div', { className: 'card erp-notice' }, h('b', {}, 'Ledger foundation pending'), h('p', {}, 'Run cashdesk-db/app25.sql to enable mapped accounts, fiscal periods, journal headers and balanced journal lines.'));
+    const out = [ledgerCard, h('div', { className: 'card grid' }, vl)];
     if (report === 'Chart of accounts') return [...out, ...chartOfAccounts(row), ...pettyLinks()];
     out.push(...pettyWarning());
     if (!setup.opening) out.push(h('p', { className: 'msg' }, 'Opening balances are not loaded yet. Run the opening-balances file in Supabase.'));
@@ -2714,6 +2718,14 @@ async function loadCore() {
   }
   return erpCore;
 }
+async function loadLedger() {
+  try {
+    const db = sb.schema('acct');
+    const [accounts, periods] = await Promise.all([db.from('accounts').select('*').order('code'), db.from('fiscal_periods').select('*').order('period_start', { ascending: false })]);
+    erpLedger = { loaded: true, error: '', accounts, periods };
+  } catch (e) { erpLedger = { ...erpLedger, loaded: false, error: e.message || String(e) }; }
+  return erpLedger;
+}
 const coreForm = (body, save) => {
   const msg = h('span', { className: 'msg', role: 'status' }), btn = h('button', { className: 'main' }, 'Save');
   const f = h('form', { className: 'card' }, body, h('div', { className: 'bar' }, btn, msg));
@@ -2872,6 +2884,7 @@ async function open() {
   main.replaceChildren(h('p', { className: 'msg', role: 'status' }, 'Loading Finance Desk…'));
   await reload();
   await loadCore();
+  await loadLedger();
   draw();
 }
 function fail(e) {
