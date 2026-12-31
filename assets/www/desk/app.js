@@ -20,7 +20,7 @@ let coreRuleEdit = null;
 
 // Petty Cash project: reuses the admin sign-in made on the Admin page
 const pc = window.supabase.createClient(window.WOFL_CLOUD.url, window.WOFL_CLOUD.anonKey, { auth: { storageKey: 'wofl-petty-cash-auth', detectSessionInUrl: false } });
-let petty = null, pettyAll = [], pItems = [], uoms = [], pettySpent = null, wageData = null, itemEdit = null;
+let petty = null, pettyAll = [], pItems = [], uoms = [], pettySpent = null, pettyCashRows = null, pettyProfiles = [], wageData = null, itemEdit = null;
 const same = (a, b) => String(a || '').trim().replace(/\s+/g, ' ').toLowerCase() === String(b || '').trim().replace(/\s+/g, ' ').toLowerCase();
 const linked = s => (petty || []).find(v => s.petty_id ? v.id === s.petty_id : same(v.name, s.name));
 // petty cash expenses, for the accounts. Only an admin sees everyone's, so anyone else gets none rather than part.
@@ -29,7 +29,7 @@ async function loadSpent() {
   if (!session || !ok(await pc.rpc('is_admin'))) return null;
   const out = [];
   for (let from = 0; ; from += 1000) {
-    const rows = ok(await pc.from('transactions').select('*').eq('type', 'expense').is('deleted_at', null).order('txn_date').order('uid').range(from, from + 999));
+    const rows = ok(await pc.from('transactions').select('*').is('deleted_at', null).order('txn_date').order('uid').range(from, from + 999));
     out.push(...rows); if (rows.length < 1000) return out;
   }
 }
@@ -42,7 +42,11 @@ async function loadPetty() {
     const { session } = ok(await pc.auth.getSession());
     wageData = session && ok(await pc.rpc('is_admin')) ? { slips: await all('payslips', 'id,period,run,gross,total_deductions,net,paid_at,employee_name'), lines: await all('pay_lines', 'id,payslip_id,amount,paid_at') } : null;
   } catch (_) { wageData = null; }
-  try { pettySpent = await loadSpent(); } catch (_) { pettySpent = null; }
+  try {
+    pettyCashRows = await loadSpent();
+    pettySpent = pettyCashRows ? pettyCashRows.filter(t => t.type === 'expense') : null;
+    pettyProfiles = pettyCashRows ? ok(await pc.from('profiles').select('user_id,email,approved')) : [];
+  } catch (_) { pettyCashRows = null; pettySpent = null; pettyProfiles = []; }
   try {
     const { session } = ok(await pc.auth.getSession());
     if (!session) { petty = null; pettyAll = []; pItems = []; uoms = []; return; }
@@ -160,7 +164,26 @@ const gross = s => sum(Object.values(s.amounts));
 const net = s => sum(setup.channels.map(c => (s.amounts[c.name] || 0) * (1 - c.rate)));
 const vatOf = books.vatPart, exVat = amount => Math.round((amount - vatOf(amount)) * 100) / 100;
 const cash = s => Object.entries(s.amounts).reduce((t, [k, v]) => t + (k.toUpperCase() === 'CASH' ? v : 0), 0);
-const balance = a => +a.opening + sum(bank.filter(b => b.account === a.name).map(b => (+b.money_in || 0) - (+b.money_out || 0)));
+const pettyCashPeople = () => {
+  if (!pettyCashRows) return [];
+  const people = new Map();
+  const personName = uid => pettyProfiles.find(p => p.user_id === uid)?.email || 'Petty cash account';
+  for (const t of pettyCashRows) {
+    const uid = t.user_id || 'unassigned', row = people.get(uid) || { uid, name: personName(uid), received: 0, spent: 0, transferred: 0 };
+    if (t.type === 'received') row.received += +t.amount || 0;
+    else if (t.type === 'expense') row.spent += +t.amount || 0;
+    else if (t.type === 'transfer') row.transferred += +t.amount || 0;
+    people.set(uid, row);
+  }
+  return [...people.values()].map(row => ({ ...row, balance: Math.round((row.received - row.spent - row.transferred) * 100) / 100 }))
+    .filter(row => row.received || row.spent || row.transferred)
+    .sort((a, b) => b.balance - a.balance || a.name.localeCompare(b.name));
+};
+const pettyCashBalance = () => pettyCashRows ? sum(pettyCashPeople().map(row => row.balance)) : null;
+const isPettyCashAccount = a => String(a?.name || '').trim().toLowerCase() === 'cash on hand';
+const balance = a => isPettyCashAccount(a) && pettyCashBalance() !== null
+  ? pettyCashBalance()
+  : +a.opening + sum(bank.filter(b => b.account === a.name).map(b => (+b.money_in || 0) - (+b.money_out || 0)));
 const waiting = () => sales.filter(s => !s.deposit_ref && cash(s) > 0);
 
 // months are stored as 2026-12 and shown as December - 2026
@@ -1497,6 +1520,13 @@ const screens = {
     const show = key => { drill = drill === key ? '' : key; draw(); main.querySelector('#drill')?.scrollIntoView({ block: 'nearest' }); };
     const card = (key, t, v) => h('button', { type: 'button', className: 'card' + (drill === key ? ' on' : ''), ariaExpanded: String(drill === key), onclick: () => show(key) }, h('div', {}, t), h('div', { className: 'big' }, money(v)));
     const go = name => row => { tab = name; draw(row); };
+    const pettyHeldPanel = () => {
+      if (!pettyCashRows) return h('div', { className: 'card erp-notice' }, h('b', {}, 'Petty Cash balance is not connected'), h('p', {}, 'Sign in as a Petty Cash administrator, then reload Finance Desk to reconcile cash held by each person.'));
+      const rows = pettyCashPeople();
+      return h('div', { className: 'cash-held-panel' },
+        h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'PETTY CASH RECONCILIATION'), h('h3', {}, 'Cash held by person'), h('p', {}, `Finance Desk Cash on Hand is linked to Petty Cash · total AED ${money(pettyCashBalance())}`))),
+        rows.length ? table([['Person / account', r => r.name], ['Received', r => money(r.received), 1], ['Spent', r => money(r.spent), 1], ['Transferred out', r => money(r.transferred), 1], ['Cash on hand', r => money(r.balance), 1]], rows) : h('div', { className: 'card' }, h('p', { className: 'msg' }, 'No active Petty Cash balances were found.')));
+    };
     const openBill = b => { tab = 'Procurement'; procVendorId = String(suppliers.find(s => s.name === b.supplier)?.id || ''); openVendor = b.supplier; mode = ''; draw(b); };
     const dueCheques = cheques ? cheques.filter(c => chequeStatus(c) === 'Pending' && (c.revised || c.day) <= later(30)) : [];
     const latest = list => [...list].sort((a, b) => b.day.localeCompare(a.day));
@@ -1510,11 +1540,17 @@ const screens = {
       let title, note = '', body, count;
       if (kind === 'account') {
         const a = setup.accounts.find(x => x.name === name); if (!a) return [];
+        if (name.toLowerCase() === 'cash on hand' && pettyCashRows) {
+          const rows = pettyCashPeople(); title = 'Petty Cash held by person'; count = rows.length;
+          note = `Reconciled from Petty Cash · total AED ${money(pettyCashBalance())}`;
+          body = table([['Person / account', r => r.name], ['Received', r => money(r.received), 1], ['Spent', r => money(r.spent), 1], ['Transferred out', r => money(r.transferred), 1], ['Cash on hand', r => money(r.balance), 1]], rows);
+        } else {
         let run = +a.opening;
         const after = new Map(), list = bank.filter(b => b.account === name).sort((x, y) => x.day.localeCompare(y.day));
         for (const b of list) after.set(b, run += (+b.money_in || 0) - (+b.money_out || 0));
         title = name + ' entries'; count = list.length; note = `Opening balance ${money(a.opening)}`;
         body = table([['Date', r => nice(r.day)], ['Type', r => r.type], ['Payee / notes', r => r.payee || r.notes], ['In', r => r.money_in ? money(r.money_in) : '', 1], ['Out', r => r.money_out ? money(r.money_out) : '', 1], ['Balance', r => money(after.get(r)), 1]], [...list].reverse(), go('Bank'));
+        }
       } else if (kind === 'sales' || kind === 'net' || kind === 'branch') {
         const list = kind === 'branch' ? m.filter(s => s.branch === name) : m;
         title = (kind === 'branch' ? name + ' sales' : 'Sales') + ' this month'; count = list.length; body = salesList(list);
@@ -1539,10 +1575,11 @@ const screens = {
     const welcome = h('section', { className: 'welcome-panel' },
       h('div', { className: 'welcome-copy' }, h('span', { className: 'eyebrow' }, 'OPERATIONS OVERVIEW'), h('h2', {}, `Good ${new Date().getHours() < 12 ? 'morning' : new Date().getHours() < 18 ? 'afternoon' : 'evening'}`), h('p', {}, `${setup.company?.name || 'WOFL'} · ${nice(today())}`), h('p', { className: 'welcome-note' }, 'Your finance desk is ready. Review the latest position, approvals and cash movements below.')),
       h('div', { className: 'welcome-actions' }, h('button', { type: 'button', className: 'main', onclick: () => { tab = 'Bank'; draw(); } }, '+ Record bank entry'), h('button', { type: 'button', onclick: () => { tab = 'Reports'; draw(); } }, 'Open reports')));
-    return [welcome, h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'LIVE POSITION'), h('h3', {}, 'Business snapshot'), h('p', {}, 'Select any metric to open its underlying entries.'))), h('div', { className: 'grid kpi-grid' }, setup.accounts.map(a => card('account:' + a.name, a.name + ' balance', balance(a))),
+    return [welcome, h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'LIVE POSITION'), h('h3', {}, 'Business snapshot'), h('p', {}, 'Select any metric to open its underlying entries.'))), h('div', { className: 'grid kpi-grid' }, setup.accounts.map(a => card('account:' + a.name, isPettyCashAccount(a) && pettyCashRows ? 'Cash on Hand · Petty Cash' : a.name + ' balance', balance(a))),
       card('sales', 'Sales this month', sum(m.map(gross))), card('net', 'Net after commission', sum(m.map(net))), card('cash', 'Cash not yet deposited', sum(waiting().map(cash))),
       bills ? [card('unpaid', 'Bills unpaid', sum(bills.map(b => Math.max(0, owing(b))))), card('overdue', 'Bills overdue', sum(bills.filter(b => billStatus(b) === 'OVERDUE').map(owing))),
         card('cheques', 'Cheques due in 30 days', sum(dueCheques.map(c => c.amount)))] : []),
+    pettyHeldPanel(),
     h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'CONTROL CENTRE'), h('h3', {}, 'Company and branch setup'), h('p', {}, 'Keep the master records that power every module in one place.'))), companyDetails(), ...branchDetails(),
     ...(tracking() ? [h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'PERFORMANCE'), h('h3', {}, 'Branch performance'))), branchTable()] : []), ...detail()];
   },
