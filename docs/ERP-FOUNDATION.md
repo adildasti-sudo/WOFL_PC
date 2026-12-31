@@ -13,7 +13,7 @@ This phase establishes the control layer for Finance Desk without rewriting or d
 
 ## Migration
 
-Run `cashdesk-db/app23.sql`, `cashdesk-db/app24.sql`, `cashdesk-db/app25.sql`, `cashdesk-db/app26.sql`, `cashdesk-db/app27.sql`, `cashdesk-db/app28.sql`, `cashdesk-db/app29.sql`, `cashdesk-db/app30.sql`, and then `cashdesk-db/app31.sql` in the existing Finance Desk Supabase project after `cashdesk-db/app22.sql`.
+Run `cashdesk-db/app23.sql`, `cashdesk-db/app24.sql`, `cashdesk-db/app25.sql`, `cashdesk-db/app26.sql`, `cashdesk-db/app27.sql`, `cashdesk-db/app28.sql`, `cashdesk-db/app29.sql`, `cashdesk-db/app30.sql`, `cashdesk-db/app31.sql`, and then `cashdesk-db/app32.sql` in the existing Finance Desk Supabase project after `cashdesk-db/app22.sql`.
 
 The migration is additive and idempotent. It creates:
 
@@ -33,6 +33,7 @@ The migration is additive and idempotent. It creates:
 - `acct.create_opening_balance` for a branch-aware, balanced opening entry dated to the first day of an open fiscal period, with draft-or-post review control.
 - Payroll batch planning now requires a cost branch for every employee placed in a batch, writes the assignment back to the Petty Cash employee profile, and shows planned payroll cost by branch before saving the forecast.
 - `procurement.purchase_orders` and `procurement.purchase_order_lines` convert approved requests into approval-controlled orders. `procurement.goods_receipts` and `procurement.goods_receipt_lines` capture partial or full deliveries without creating inventory quantities, and `procurement.order_match_status` exposes the ordered-versus-received control view.
+- `procurement.vendor_bills` and `procurement.vendor_bill_lines` capture invoices with a stable vendor/invoice key, link them to approved orders and confirmed receipts, and submit them to the shared approval inbox. `procurement.bill_match_status` exposes the three-way receipt match before any future ledger posting.
 
 Existing Finance Desk admins are backfilled as `owner` in `core.user_roles`, and `core.has_permission` also recognises `public.cashdesk_admins` as super-admins, so current access is not cut off. The existing `public.cashdesk_admins` table remains the compatibility gate until role-aware screens are enabled.
 
@@ -45,6 +46,8 @@ There was no separate staging project available in the authenticated Supabase ac
 On 2026-12-31, the Finance Desk Supabase Data API was configured to expose `core`, `acct`, `fin`, and `procurement` and to include those schemas in the request search path. A production permission preflight using an existing owner identity confirmed authenticated reads across the five seeded branches, 92 accounts, the open fiscal period, and the empty procurement and settlement registers. This exposure is required for the compartmentalized ERP screens; it does not grant unauthenticated table access.
 
 On 2026-12-31, `app31.sql` was applied to the same project. The new procurement order, goods-receipt, approval trigger, matching view and RPCs were verified under an existing owner identity; the order register is currently empty and no legacy transaction rows were changed.
+
+On 2026-12-31, `app32.sql` was applied to the same project. Vendor-bill tables, the bill approval trigger, receipt-match view and capture RPC were verified under an existing owner identity; the bill register is currently empty and legacy `public.cd_bills` rows were not rewritten.
 
 ## Safe rollout
 
