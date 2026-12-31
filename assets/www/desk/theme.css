@@ -76,6 +76,7 @@ nav button:not(.nav-admin).on{background:var(--brand);color:#fff;font-weight:700
 .page-content{max-width:1600px;margin:0 auto;padding-top:24px}.page-content>h3{margin:24px 0 10px}.page-content>p{color:var(--soft)}
 .card{border:1px solid var(--line);border-radius:var(--radius);padding:18px;margin-bottom:16px;background:var(--card);box-shadow:var(--lift)}
 .vendor-summary{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin:0 0 16px}.vendor-stat{border:1px solid var(--line);border-radius:14px;padding:14px 15px;background:linear-gradient(145deg,var(--card),var(--shade));min-width:0}.vendor-stat span{display:block;color:var(--soft);font-size:10px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.vendor-stat strong{display:block;margin-top:7px;color:var(--ink);font:700 20px Museo,Inter,sans-serif}.vendor-panel{margin-bottom:12px}.vendor-panel>summary{cursor:pointer;font-weight:800;list-style:none}.vendor-panel>summary::-webkit-details-marker{display:none}
+.vendor-workspace-profile{display:flex;align-items:center;justify-content:space-between;gap:18px;margin-bottom:12px;background:linear-gradient(120deg,var(--brand-soft),var(--card))}.vendor-workspace-profile h3{margin:3px 0}.vendor-workspace-profile .msg{margin:0}.vendor-workspace-profile .bar{margin:0;justify-content:flex-end}
 .vendor-list-tools{display:grid;grid-template-columns:minmax(220px,1fr) 180px auto;gap:12px;align-items:end}.vendor-list-tools label{margin:0}.vendor-list-tools .msg{align-self:center;justify-self:end}.vendor-row-meta{display:block;color:var(--soft);font-size:10px;font-weight:600;margin-top:2px}
 .cash-held-panel{margin:0 0 22px}.cash-held-panel .section-heading{margin-top:0}.cash-held-panel .scroll{margin-bottom:0}
 .grid{gap:14px}.kpi-grid{grid-template-columns:repeat(auto-fit,minmax(190px,1fr));margin-bottom:24px}.kpi-grid>.card{min-height:126px;display:flex;flex-direction:column;justify-content:space-between;position:relative;overflow:hidden}.kpi-grid>.card::after{content:'';position:absolute;right:-28px;bottom:-32px;width:90px;height:90px;border-radius:50%;background:var(--brand-soft)}.kpi-grid>.card.on{background:var(--brand);border-color:var(--brand);color:#fff}.kpi-grid>.card.on::after{background:rgba(255,255,255,.11)}
@@ -147,6 +148,7 @@ details.card summary{cursor:pointer;font-weight:750;color:var(--ink);list-style:
 .cheque-register .table-tools,.settlement-summary .table-tools,.settlement-variances .table-tools,.settlement-detail .table-tools{position:sticky;top:82px;z-index:4}
 
 @media(max-width:700px){
+  .vendor-workspace-profile{align-items:stretch;flex-direction:column}.vendor-workspace-profile .bar{justify-content:flex-start}
   .workspace-sales .scroll,.workspace-deposit .scroll,.workspace-monthly .scroll{border-radius:12px}
   .workspace-sales .scroll table,.workspace-deposit .scroll table,.workspace-monthly .scroll table{min-width:max-content}
   .workspace-monthly .days th,.workspace-monthly .days td{display:table-cell!important}
