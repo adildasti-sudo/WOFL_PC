@@ -2320,7 +2320,7 @@ const screens = {
     const level = (label, get) => [label, ...at.map(get)];
     const grid = (rows, total) => table([['AED', r => r[0]], ...months.map((m, i) => [monthName(m), r => money(r[i + 1]), 1]), ...(total ? [['Total', r => money(r[months.length + 1]), 1]] : [])], rows);
     const ledgerCard = erpLedger.loaded
-      ? h('div', { className: 'card ledger-status' }, h('div', {}, h('b', {}, 'Double-entry ledger foundation'), h('p', {}, `${erpLedger.accounts.length} mapped accounts · ${erpLedger.periods.filter(p => p.status === 'open').length} open period(s). Existing Cash Desk figures remain the live report until posting is enabled.`)), h('span', { className: 'status-badge good' }, 'Ready for migration'))
+      ? h('div', { className: 'card ledger-status' }, h('div', {}, h('b', {}, 'Double-entry ledger foundation'), h('p', {}, `${erpLedger.accounts.length} mapped accounts · ${erpLedger.periods.filter(p => p.status === 'open').length} open period(s). Existing Cash Desk figures remain the live report until posting is enabled.`)), h('div', { className: 'bar' }, h('span', { className: 'status-badge good' }, 'Ready for migration'), h('button', { type: 'button', onclick: () => { report = 'ERP account setup'; draw(); } }, 'Open ERP setup')))
       : h('div', { className: 'card erp-notice' }, h('b', {}, 'Ledger foundation pending'), h('p', {}, 'Run cashdesk-db/app25.sql to enable mapped accounts, fiscal periods, journal headers and balanced journal lines.'));
     const out = [ledgerCard, h('div', { className: 'card grid' }, vl)];
     if (erpLedger.loaded) out.push(...periodControlPanel());

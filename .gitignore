@@ -5,6 +5,7 @@ keystore-password.txt
 classes.dex
 obj/
 cashdesk-bundle.json
+supabase/.temp/
 
 # Google sign-in files: never commit
 client_secret*.json
