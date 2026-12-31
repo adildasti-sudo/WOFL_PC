@@ -4,6 +4,17 @@ const main = document.getElementById('main'), cfg = window.CASHDESK_CLOUD;
 const sb = supabase.createClient(cfg.url, cfg.anonKey, { auth: { storageKey: 'wofl-cashdesk-auth', detectSessionInUrl: false } });
 const h = (tag, props, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.flat()); return e; };
 const ok = ({ data, error }) => { if (error) throw error; return data; };
+let errorLogBusy = false, errorLogLast = 0;
+function reportClientError(error, context) {
+  if (errorLogBusy || Date.now() - errorLogLast < 5000) return;
+  const message = String(error?.message || error || 'Unknown client error').slice(0, 1000);
+  if (!message) return;
+  errorLogBusy = true; errorLogLast = Date.now();
+  const payload = { p_message: message, p_stack: String(error?.stack || '').slice(0, 6000), p_route: `${location.pathname}${location.hash || ''}`, p_context: { ...(context || {}), tab: document.body?.dataset?.title || '' } };
+  sb.schema('core').rpc('log_client_error', payload).catch(() => {}).finally(() => { errorLogBusy = false; });
+}
+window.addEventListener('error', event => reportClientError(event.error || event.message, { source: 'window.error' }));
+window.addEventListener('unhandledrejection', event => reportClientError(event.reason, { source: 'unhandledrejection' }));
 const money = n => (+n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
 const nice = d => new Date(d + 'T00:00').toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit' });
@@ -17,7 +28,7 @@ const sum = a => a.reduce((t, x) => t + (+x || 0), 0);
 let oweOpen = '', owed, plan, dayPick = '', setup, sales, bank, suppliers, bills, cheques, statements, month = '', channelPick = '', checkAccount = '', report = 'Profit and loss', budget, planMonth = '', planView = 'Summary', tab = 'Home';
 let drill = ''; // the Home figure that is opened
 let moved = null; // last drag on the Monthly tab, kept for Undo
-let erpCore = { loaded: false, error: '', company: null, branches: [], departments: [], roles: [], permissions: [], rolePermissions: [], userRoles: [], userBranches: [], approvalRules: [], approvalRequests: [], attachments: [] };
+let erpCore = { loaded: false, error: '', company: null, branches: [], departments: [], roles: [], permissions: [], rolePermissions: [], userRoles: [], userBranches: [], approvalRules: [], approvalRequests: [], attachments: [], clientErrors: [] };
 let erpLedger = { loaded: false, error: '', accounts: [], periods: [], postingRules: [], taxCodes: [], fixedAssets: [] };
 let finAlloc = { loaded: false, error: '', rows: [] };
 let erpJournal = { loaded: false, error: '', entries: [], lines: [], trial: [] };
@@ -3090,14 +3101,19 @@ const coreDb = () => sb.schema('core');
 async function loadCore() {
   try {
     const read = (table, order) => coreDb().from(table).select('*').order(order, { ascending: true }).then(ok);
-    const [company, branches, departments, roles, permissions, rolePermissions, userRoles, userBranches, approvalRules, approvalRequests, attachments] = await Promise.all([
+    const optionalClientErrors = async () => {
+      try { return await coreDb().from('client_error_events').select('id,occurred_at,user_id,route,message,stack,context,resolved_at,resolved_by').order('occurred_at', { ascending: false }).limit(200).then(ok); }
+      catch (e) { if (/client_error_events|relation .* does not exist|schema cache/i.test(e.message || '')) return []; throw e; }
+    };
+    const [company, branches, departments, roles, permissions, rolePermissions, userRoles, userBranches, approvalRules, approvalRequests, attachments, clientErrors] = await Promise.all([
       read('company', 'id'), read('branches', 'name'), read('departments', 'name'), read('roles', 'code'),
       read('permissions', 'code'), read('role_permissions', 'role_code'), read('user_roles', 'created_at'), read('user_branches', 'branch_id'),
       sb.schema('core').from('approval_rules').select('*').order('document_type').order('min_amount').then(ok),
       sb.schema('core').from('approval_requests').select('*').order('submitted_at', { ascending: false }).limit(250).then(ok),
-      sb.schema('core').from('attachments').select('*').order('created_at', { ascending: false }).limit(500).then(ok)
+      sb.schema('core').from('attachments').select('*').order('created_at', { ascending: false }).limit(500).then(ok),
+      optionalClientErrors()
     ]);
-    erpCore = { loaded: true, error: '', company: company[0] || null, branches, departments, roles, permissions, rolePermissions, userRoles, userBranches, approvalRules, approvalRequests, attachments };
+    erpCore = { loaded: true, error: '', company: company[0] || null, branches, departments, roles, permissions, rolePermissions, userRoles, userBranches, approvalRules, approvalRequests, attachments, clientErrors };
   } catch (e) {
     erpCore = { ...erpCore, loaded: false, error: e.message || String(e) };
   }
@@ -3808,6 +3824,26 @@ function administrationBackupPanel() {
   );
 }
 
+function administrationMonitoringPanel() {
+  const errors = erpCore.clientErrors || [];
+  const unresolved = errors.filter(x => !x.resolved_at).length;
+  const rows = errors.map(x => ({
+    ...x,
+    occurred: x.occurred_at ? new Date(x.occurred_at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }) : '—',
+    state: h('span', { className: 'status-badge ' + (x.resolved_at ? 'good' : 'warn') }, x.resolved_at ? 'Resolved' : 'Open'),
+    action: x.resolved_at ? '' : h('button', { type: 'button', onclick: async () => {
+      try { ok(await coreDb().from('client_error_events').update({ resolved_at: new Date().toISOString(), resolved_by: me || null }).eq('id', x.id)); await loadCore(); draw(); }
+      catch (e) { alert(e.message || String(e)); }
+    } }, 'Resolve')
+  }));
+  const refresh = h('button', { type: 'button', onclick: async () => { refresh.disabled = true; try { await loadCore(); draw(); } finally { refresh.disabled = false; } } }, 'Refresh errors');
+  return h('details', { className: 'card admin-panel', open: unresolved > 0 },
+    h('summary', {}, `Operations & error journal · ${unresolved} unresolved`),
+    h('p', {}, 'The Finance Desk records unexpected browser errors with route and technical context only. Receipts, passwords, tokens and request payloads are never sent. Use this list to spot recurring issues and close each one after investigation.'),
+    h('div', { className: 'bar' }, refresh, h('span', { className: 'msg' }, `${errors.length} recent event(s) loaded`)),
+    rows.length ? table([['When', r => r.occurred], ['Route', r => r.route || '—'], ['Message', r => r.message], ['Status', r => r.state], ['', r => r.action]], rows) : h('p', { className: 'msg' }, 'No client errors have been recorded.'));
+}
+
 function administrationScreen() {
   const intro = h('section', { className: 'erp-hero' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Administration'), h('h2', {}, 'Roles, access and approvals'), h('p', {}, 'Control who can work in each area without turning the free-tier project into a second transaction database.')), h('div', { className: 'erp-hero-stat' }, h('b', {}, `${erpCore.userRoles.length}`), h('span', {}, 'assigned users')));
   if (!erpCore.loaded) return [intro, coreNotice()];
@@ -3853,7 +3889,7 @@ function administrationScreen() {
     h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Approval matrix'), h('h3', {}, 'Configured approval rules'), h('p', {}, 'Use amount bands and approver roles; source modules submit requests through the shared inbox.'))),
     rules.length ? table([['Document', r => documentName(r.document_type)], ['Scope', r => r.scope], ['Amount band', r => r.range], ['Approver', r => r.role], ['Step', r => r.sequence_no], ['Status', r => r.state], ['', r => r.action]], rules) : h('p', { className: 'msg' }, 'No approval rules configured yet.'));
   const inboxPanel = h('details', { className: 'card admin-panel', open: pending > 0 }, h('summary', {}, `Approval inbox · ${pending} pending request(s)`), ...approvalInbox());
-  return [intro, h('div', { className: 'grid kpi-grid' }, h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'ASSIGNMENTS'), h('div', { className: 'big' }, `${userRows.length}`), h('p', {}, 'Users with a primary role')), h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'PERMISSIONS'), h('div', { className: 'big' }, `${erpCore.permissions.length}`), h('p', {}, 'Database-enforced actions')), h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'APPROVALS'), h('div', { className: 'big' }, `${pending}`), h('p', {}, 'Pending decisions'))), h('div', { className: 'admin-stack' }, accessPanel, rulesPanel, inboxPanel, administrationBackupPanel())];
+  return [intro, h('div', { className: 'grid kpi-grid' }, h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'ASSIGNMENTS'), h('div', { className: 'big' }, `${userRows.length}`), h('p', {}, 'Users with a primary role')), h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'PERMISSIONS'), h('div', { className: 'big' }, `${erpCore.permissions.length}`), h('p', {}, 'Database-enforced actions')), h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'APPROVALS'), h('div', { className: 'big' }, `${pending}`), h('p', {}, 'Pending decisions'))), h('div', { className: 'admin-stack' }, accessPanel, rulesPanel, inboxPanel, administrationBackupPanel(), administrationMonitoringPanel())];
 }
 
 const NAV_GROUPS = [
@@ -3924,6 +3960,7 @@ function draw(row) {
     body = screens[tab] ? screens[tab](row) : [h('div', { className: 'card erp-notice' }, h('b', {}, 'This workspace is not available'), h('p', {}, `The ${tab} module is not registered yet.`))];
   } catch (error) {
     const message = error?.message || String(error);
+    reportClientError(error, { source: 'screen-render', screen: tab });
     body = [h('div', { className: 'card erp-notice' }, h('b', {}, `Could not open ${title}`), h('p', {}, message), h('button', { type: 'button', onclick: () => open().catch(fail) }, 'Reload workspace'))];
     console.error(`WOFL ERP failed to render ${tab}`, error);
   }
@@ -3947,6 +3984,7 @@ async function open() {
   draw();
 }
 function fail(e) {
+  reportClientError(e, { source: 'workspace-open' });
   main.replaceChildren(h('p', { className: 'msg' }, 'Could not open: ' + e.message));
 }
 function signIn(text) {

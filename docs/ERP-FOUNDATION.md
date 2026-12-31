@@ -68,6 +68,10 @@ On 2026-12-31, `app36.sql` was applied to the same project. The procurement bill
 
 ## Safe rollout
 
+### Operations follow-up
+
+`cashdesk-db/app44.sql` adds `core.client_error_events` and the `core.log_client_error` RPC. The web shell reports uncaught browser errors without sensitive payloads, and the Administration screen provides a review/resolve list for the latest events.
+
 1. Export a Finance Desk JSON/data backup and confirm it can be read before applying SQL.
 2. Apply `app23.sql` to a staging project first.
 3. Confirm the migration creates the schemas/tables and that an existing admin can still open Finance Desk.
