@@ -2296,7 +2296,7 @@ function statement(s) {
 
 // Reports tab. Every report is a plain model { head, rows, total } so the screen, the drill-down and the
 // Excel / PDF files all show the same numbers. A row is { c: cells, d: {column: () => detail model}, open, strong }.
-let repId = 'pl', repFrom = '', repTo = '', repAccount = '';
+let repId = 'pl', repFrom = '', repTo = '', repAccount = '', repBranch = '';
 window.woflClient = () => sb; // export.js prints who made the file
 const REPORTS = [
   ['Management', window.WoflMgmt.LIST],
@@ -2315,7 +2315,7 @@ const totalRow = (head, rows, from = 1) => ['Total', ...head.slice(1).map((_, i)
 
 function postedErpLines() {
   const accounts = new Map((erpLedger.accounts || []).map(a => [a.id, a]));
-  return (erpJournal.entries || []).filter(e => e.status === 'posted' && inRange(e.entry_date)).flatMap(e => (erpJournal.lines || []).filter(l => l.journal_entry_id === e.id).map(l => ({ e, l, a: accounts.get(l.account_id) }))).filter(x => x.a && ['revenue', 'expense'].includes(x.a.account_type));
+  return (erpJournal.entries || []).filter(e => e.status === 'posted' && inRange(e.entry_date)).flatMap(e => (erpJournal.lines || []).filter(l => l.journal_entry_id === e.id).map(l => ({ e, l, a: accounts.get(l.account_id) }))).filter(x => x.a && ['revenue', 'expense'].includes(x.a.account_type) && (!repBranch || String(x.l.branch_id || x.e.branch_id || '') === repBranch));
 }
 function erpPostedPnl() {
   const rows = new Map();
@@ -2345,7 +2345,7 @@ function erpApAgeing() {
   const paid = new Map();
   for (const p of erpProcurement.payments || []) if (p.status === 'allocated' && p.paid_on <= repTo) paid.set(p.vendor_bill_id, (paid.get(p.vendor_bill_id) || 0) + (+p.amount || 0));
   const bucket = days => days < 0 ? 'Not due' : days <= 30 ? '1–30 days' : days <= 60 ? '31–60 days' : days <= 90 ? '61–90 days' : '90+ days';
-  const rows = (erpProcurement.bills || []).filter(b => b.status === 'posted' && b.invoice_date <= repTo).map(b => {
+  const rows = (erpProcurement.bills || []).filter(b => b.status === 'posted' && b.invoice_date <= repTo && (!repBranch || String(b.branch_id || '') === repBranch)).map(b => {
     const outstanding = cents((+b.total_amount || 0) - (paid.get(b.id) || 0));
     const due = b.due_date || b.invoice_date, age = Math.floor((Date.parse(repTo) - Date.parse(due)) / 864e5), vendor = (suppliers || []).find(v => String(v.id) === String(b.vendor_id))?.name || `Vendor ${b.vendor_id}`;
     return { c: [b.invoice_no, vendor, nice(due), branchName(b.branch_id), bucket(age), outstanding] };
@@ -2693,6 +2693,13 @@ function reportsScreen() {
     for (const a of setup.accounts) account.add(new Option(a.name, a.name));
     account.value = repAccount; account.onchange = () => { repAccount = account.value; draw(); };
     filters.push(al);
+  }
+  if (['erppnl', 'erpbranch', 'erpap'].includes(repId)) {
+    const [bl, branch] = field('Branch', '', []);
+    branch.add(new Option('All branches', ''));
+    for (const b of erpCore.branches.filter(x => x.active)) branch.add(new Option(b.name, b.id));
+    branch.value = repBranch; branch.onchange = () => { repBranch = branch.value; draw(); };
+    filters.push(bl);
   }
   const top = h('div', { className: 'card grid filters' }, filters);
   const title = REPORTS.flatMap(g => g[1]).find(x => x[0] === repId)[1];
