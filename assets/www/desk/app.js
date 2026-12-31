@@ -2718,12 +2718,12 @@ function healthCheck() {
 const coreDb = () => sb.schema('core');
 async function loadCore() {
   try {
-    const read = (table, order) => coreDb().from(table).select('*').order(order, { ascending: true });
+    const read = (table, order) => coreDb().from(table).select('*').order(order, { ascending: true }).then(ok);
     const [company, branches, departments, roles, permissions, userRoles, approvalRules, approvalRequests] = await Promise.all([
       read('company', 'id'), read('branches', 'name'), read('departments', 'name'), read('roles', 'code'),
       read('permissions', 'code'), read('user_roles', 'created_at'),
-      sb.schema('core').from('approval_rules').select('*').order('document_type').order('min_amount'),
-      sb.schema('core').from('approval_requests').select('*').order('submitted_at', { ascending: false }).limit(250)
+      sb.schema('core').from('approval_rules').select('*').order('document_type').order('min_amount').then(ok),
+      sb.schema('core').from('approval_requests').select('*').order('submitted_at', { ascending: false }).limit(250).then(ok)
     ]);
     erpCore = { loaded: true, error: '', company: company[0] || null, branches, departments, roles, permissions, userRoles, approvalRules, approvalRequests };
   } catch (e) {
@@ -2734,7 +2734,10 @@ async function loadCore() {
 async function loadLedger() {
   try {
     const db = sb.schema('acct');
-    const [accounts, periods] = await Promise.all([db.from('accounts').select('*').order('code'), db.from('fiscal_periods').select('*').order('period_start', { ascending: false })]);
+    const [accounts, periods] = await Promise.all([
+      db.from('accounts').select('*').order('code').then(ok),
+      db.from('fiscal_periods').select('*').order('period_start', { ascending: false }).then(ok)
+    ]);
     erpLedger = { loaded: true, error: '', accounts, periods };
   } catch (e) { erpLedger = { ...erpLedger, loaded: false, error: e.message || String(e) }; }
   return erpLedger;
@@ -2743,16 +2746,16 @@ async function loadJournal() {
   try {
     const db = sb.schema('acct');
     const [entries, lines, trial] = await Promise.all([
-      db.from('journal_entries').select('*').order('entry_date', { ascending: false }).order('created_at', { ascending: false }).limit(250),
-      db.from('journal_lines').select('*').limit(2000),
-      db.from('trial_balance').select('*').order('code')
+      db.from('journal_entries').select('*').order('entry_date', { ascending: false }).order('created_at', { ascending: false }).limit(250).then(ok),
+      db.from('journal_lines').select('*').limit(2000).then(ok),
+      db.from('trial_balance').select('*').order('code').then(ok)
     ]);
     erpJournal = { loaded: true, error: '', entries, lines, trial };
   } catch (e) { erpJournal = { ...erpJournal, loaded: false, error: e.message || String(e) }; }
   return erpJournal;
 }
 async function loadFinAlloc() {
-  try { finAlloc = { loaded: true, error: '', rows: await sb.schema('fin').from('settlement_allocations').select('*').order('created_at', { ascending: false }) }; }
+  try { finAlloc = { loaded: true, error: '', rows: await sb.schema('fin').from('settlement_allocations').select('*').order('created_at', { ascending: false }).then(ok) }; }
   catch (e) { finAlloc = { loaded: false, error: e.message || String(e), rows: [] }; }
   return finAlloc;
 }
@@ -2760,9 +2763,9 @@ async function loadProcurement() {
   try {
     const db = sb.schema('procurement');
     const [requests, lines, prices] = await Promise.all([
-      db.from('purchase_requests').select('*').order('created_at', { ascending: false }).limit(250),
-      db.from('purchase_request_lines').select('*').limit(2000),
-      db.from('vendor_price_history').select('*').order('valid_from', { ascending: false }).limit(500)
+      db.from('purchase_requests').select('*').order('created_at', { ascending: false }).limit(250).then(ok),
+      db.from('purchase_request_lines').select('*').limit(2000).then(ok),
+      db.from('vendor_price_history').select('*').order('valid_from', { ascending: false }).limit(500).then(ok)
     ]);
     erpProcurement = { loaded: true, error: '', requests, lines, prices };
   } catch (e) { erpProcurement = { ...erpProcurement, loaded: false, error: e.message || String(e) }; }
