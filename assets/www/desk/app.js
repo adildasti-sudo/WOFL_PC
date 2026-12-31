@@ -7,6 +7,12 @@ const ok = ({ data, error }) => { if (error) throw error; return data; };
 const money = n => (+n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
 const nice = d => new Date(d + 'T00:00').toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit' });
+const downloadJson = (name, value) => {
+  const blob = new Blob([JSON.stringify(value, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob), a = document.createElement('a');
+  a.href = url; a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
 const sum = a => a.reduce((t, x) => t + (+x || 0), 0);
 let oweOpen = '', owed, plan, dayPick = '', setup, sales, bank, suppliers, bills, cheques, statements, month = '', channelPick = '', checkAccount = '', report = 'Profit and loss', budget, planMonth = '', planView = 'Summary', tab = 'Home';
 let drill = ''; // the Home figure that is opened
@@ -3553,6 +3559,48 @@ function approvalInbox() {
   return [h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Approval inbox'), h('h3', {}, 'Requests and decisions'), h('p', {}, 'The maker cannot approve their own request. Every decision is written to the central audit log.'))), submit, rows.length ? table([['Document', r => documentName(r.document_type)], ['Reference', r => r.document_id], ['Amount', r => money(r.amount), 1], ['Branch', r => r.branchName], ['Maker', r => r.maker], ['Status', r => r.state], ['Submitted', r => r.submitted_at ? new Date(r.submitted_at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }) : '—'], ['', r => r.action]], rows) : h('p', { className: 'msg' }, 'No approval requests yet.')];
 }
 
+function erpBackupSnapshot() {
+  return {
+    format: 'wofl-erp-backup',
+    version: 1,
+    exported_at: new Date().toISOString(),
+    source: 'WOFL ERP Finance Desk',
+    note: 'Snapshot of records loaded by the authenticated Finance Desk session. Supabase Storage attachments are not embedded; keep the private storage backup alongside this file.',
+    cash_desk: { setup, sales, bank, suppliers, bills, cheques, statements, pos, plan, owed, credits },
+    petty_cash: { transactions: pettyCashRows, profiles: pettyProfiles, vendors: pettyAll, items: pItems, uoms, payslips: wageData?.slips || [], pay_lines: wageData?.lines || [] },
+    erp: { core: erpCore, ledger: erpLedger, journal: erpJournal, settlements: finAlloc, procurement: erpProcurement },
+    audit: changes
+  };
+}
+
+function administrationBackupPanel() {
+  const datasets = [
+    ['Cash Desk', [setup, sales, bank, suppliers, bills, cheques, statements, pos, plan, owed, credits]],
+    ['Petty Cash', [pettyCashRows, pettyProfiles, pettyAll, pItems, uoms, wageData?.slips, wageData?.lines]],
+    ['ERP control', [erpCore.company, erpCore.branches, erpCore.departments, erpCore.roles, erpCore.permissions, erpCore.rolePermissions, erpCore.userRoles, erpCore.userBranches, erpCore.approvalRules, erpCore.approvalRequests]],
+    ['Accounting', [erpLedger.accounts, erpLedger.periods, erpLedger.postingRules, erpJournal.entries, erpJournal.lines, erpJournal.trial]],
+    ['Procurement', [erpProcurement.requests, erpProcurement.lines, erpProcurement.prices, erpProcurement.orders, erpProcurement.orderLines, erpProcurement.receipts, erpProcurement.receiptLines, erpProcurement.matches, erpProcurement.bills, erpProcurement.billLines, erpProcurement.billMatches, erpProcurement.payments, erpProcurement.paymentStatus]],
+    ['Settlements & audit', [finAlloc.rows, changes?.waiting, changes?.latest]]
+  ];
+  const count = datasets.reduce((n, [, lists]) => n + lists.reduce((m, rows) => m + (Array.isArray(rows) ? rows.length : rows ? 1 : 0), 0), 0);
+  const status = h('span', { className: 'msg', role: 'status' });
+  const download = h('button', { type: 'button', className: 'main', onclick: () => {
+    const stamp = new Date().toISOString().replace(/[T:]/g, '-').replace(/\.\d{3}Z$/, 'Z');
+    downloadJson(`WOFL-ERP-backup-${stamp}.json`, erpBackupSnapshot());
+    status.textContent = `Backup downloaded at ${new Date().toLocaleTimeString()}. Keep it with your scheduled Supabase backup.`;
+  } }, 'Download full ERP snapshot');
+  return h('details', { className: 'card admin-panel backup-panel' },
+    h('summary', {}, `Backup & export · ${count.toLocaleString()} loaded record(s)`),
+    h('p', {}, 'Create a portable, timestamped JSON copy before migrations, period close or bulk imports. The snapshot includes the data visible to this authenticated session across both databases and never includes session tokens.'),
+    h('div', { className: 'backup-scope' }, datasets.map(([name, lists]) => {
+      const rows = lists.reduce((n, value) => n + (Array.isArray(value) ? value.length : value ? 1 : 0), 0);
+      return h('span', { className: 'status-badge ' + (rows ? 'good' : 'muted') }, `${name} · ${rows}`);
+    })),
+    h('div', { className: 'bar' }, download, status),
+    h('p', { className: 'msg' }, 'Attachments stored in Supabase Storage are intentionally referenced, not embedded. Export those from the Documents screen or retain the provider backup for a complete restore test.')
+  );
+}
+
 function administrationScreen() {
   const intro = h('section', { className: 'erp-hero' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Administration'), h('h2', {}, 'Roles, access and approvals'), h('p', {}, 'Control who can work in each area without turning the free-tier project into a second transaction database.')), h('div', { className: 'erp-hero-stat' }, h('b', {}, `${erpCore.userRoles.length}`), h('span', {}, 'assigned users')));
   if (!erpCore.loaded) return [intro, coreNotice()];
@@ -3598,7 +3646,7 @@ function administrationScreen() {
     h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Approval matrix'), h('h3', {}, 'Configured approval rules'), h('p', {}, 'Use amount bands and approver roles; source modules submit requests through the shared inbox.'))),
     rules.length ? table([['Document', r => documentName(r.document_type)], ['Scope', r => r.scope], ['Amount band', r => r.range], ['Approver', r => r.role], ['Step', r => r.sequence_no], ['Status', r => r.state], ['', r => r.action]], rules) : h('p', { className: 'msg' }, 'No approval rules configured yet.'));
   const inboxPanel = h('details', { className: 'card admin-panel', open: pending > 0 }, h('summary', {}, `Approval inbox · ${pending} pending request(s)`), ...approvalInbox());
-  return [intro, h('div', { className: 'grid kpi-grid' }, h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'ASSIGNMENTS'), h('div', { className: 'big' }, `${userRows.length}`), h('p', {}, 'Users with a primary role')), h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'PERMISSIONS'), h('div', { className: 'big' }, `${erpCore.permissions.length}`), h('p', {}, 'Database-enforced actions')), h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'APPROVALS'), h('div', { className: 'big' }, `${pending}`), h('p', {}, 'Pending decisions'))), h('div', { className: 'admin-stack' }, accessPanel, rulesPanel, inboxPanel)];
+  return [intro, h('div', { className: 'grid kpi-grid' }, h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'ASSIGNMENTS'), h('div', { className: 'big' }, `${userRows.length}`), h('p', {}, 'Users with a primary role')), h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'PERMISSIONS'), h('div', { className: 'big' }, `${erpCore.permissions.length}`), h('p', {}, 'Database-enforced actions')), h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'APPROVALS'), h('div', { className: 'big' }, `${pending}`), h('p', {}, 'Pending decisions'))), h('div', { className: 'admin-stack' }, accessPanel, rulesPanel, inboxPanel, administrationBackupPanel())];
 }
 
 const NAV_GROUPS = [
