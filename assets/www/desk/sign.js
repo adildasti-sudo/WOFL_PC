@@ -33,33 +33,49 @@ window.WoflSign = (() => {
     g.font = font; g.fillStyle = '#14213d'; g.textBaseline = 'middle'; g.fillText(text, 12, 50);
     return c.toDataURL('image/png');
   }
-  const CSS = `.sg{font-family:Museo,sans-serif;font-weight:300}.sg h3,.sg b{font-family:Museo,sans-serif;font-weight:700;margin:0 0 8px}
-.sg-top{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.sg-top input[type=text]{flex:1 1 220px}
-.sg-work{display:grid;grid-template-columns:230px minmax(0,1fr);gap:12px;align-items:start}.sg-side{position:sticky;top:62px;max-height:calc(100vh - 74px);overflow:auto}
-.sg-tool{display:flex;gap:4px;margin-bottom:6px}.sg-tool button:first-child{flex:1;text-align:left;cursor:grab}
-.sg-view{background:var(--shade);border-radius:14px;padding:12px;overflow:auto;min-height:60vh}.sg-page{position:relative;margin:0 auto 14px;box-shadow:0 2px 10px #0003}
+  const CSS = `.sg{font-family:Museo,sans-serif;font-weight:300}.sg h3,.sg b{font-weight:700;margin:0}.sg h3{font-size:15px}.sg [hidden]{display:none!important}
+.sg-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.sg-grow{flex:1 1 200px;min-width:0}.sg small{color:var(--soft);font-size:12px}
+.sg-tabs{border-bottom:1px solid var(--line);margin-bottom:14px}.sg-tabs button,.sg-tabs button.on{color:var(--ink);background:none;border:0;border-bottom:3px solid transparent;border-radius:0}.sg-tabs button.on{border-bottom-color:#C9293B;font-weight:700}
+.sg-box{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+.sg-work{display:grid;grid-template-columns:260px minmax(0,1fr);gap:14px;align-items:start}.sg-side{position:sticky;top:62px;max-height:calc(100vh - 74px);overflow:auto}
+.sg-ink{display:flex;gap:6px;align-items:center;margin-top:8px}.sg-ink .sg-use{flex:1;min-width:0;height:54px;display:flex;align-items:center;justify-content:center;gap:8px;cursor:grab}.sg-use img{max-width:100%;max-height:42px;background:#fff;border-radius:4px}
+.sg-side input[type=text]{display:block;width:100%;box-sizing:border-box;margin-top:8px}.sg-box>.sg-row:not(:empty)+.sg-row:not(:empty){margin-top:8px}
+.sg-chips{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:8px}
+.sg-view{min-width:0}.sg-pages{background:var(--shade);border-radius:14px;padding:12px;overflow:auto}.sg-page{position:relative;margin:0 auto 14px;box-shadow:0 2px 10px #0003}
 .sg-page canvas{display:block;width:100%;background:#fff}.sg-field{position:absolute;cursor:move;touch-action:none}.sg-field img{display:block;width:100%;pointer-events:none}
-.sg-field.on{outline:2px solid #C9293B;background:#C9293B14}.sg-field.on i{position:absolute;right:-9px;bottom:-9px;width:18px;height:18px;border-radius:50%;background:#C9293B;cursor:nwse-resize}
-.sg-drop{border:2px dashed var(--line);border-radius:14px;padding:48px 16px;text-align:center}.sg-pad{width:100%;background:#fff;border:1px solid var(--line);border-radius:10px;touch-action:none}
-@media(max-width:700px){.sg-work{grid-template-columns:minmax(0,1fr)}.sg-side{position:static;max-height:none}}`;
+.sg-field.on{outline:2px solid #C9293B;background:#C9293B14}.sg-field.on i{position:absolute;right:-10px;bottom:-10px;width:20px;height:20px;border-radius:50%;background:#C9293B;cursor:nwse-resize}
+.sg-drop{border:2px dashed var(--line);border-radius:14px;padding:56px 16px;text-align:center}.sg-drop p{margin:6px 0 14px}.sg-pad{width:100%;background:#fff;border:1px solid var(--line);border-radius:10px;touch-action:none}
+.sg-doc{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:12px 2px;border-bottom:1px solid var(--line)}.sg-doc:last-child{border:0}.sg-doc b{display:block;overflow-wrap:anywhere}
+.sg-shade{position:fixed;inset:0;background:#0007;z-index:50;display:flex;align-items:center;justify-content:center;padding:12px}.sg-modal{background:var(--card);border-radius:16px;padding:16px;width:min(760px,100%);max-height:92vh;overflow:auto}
+@media(max-width:760px){.sg-work{grid-template-columns:minmax(0,1fr)}.sg-side{position:static;max-height:none}}`;
   const TOOLS = { Signature: 0.24, Initials: 0.1, Stamp: 0.22, 'Date signed': 0.16, Name: 0.22, Text: 0.22, Tick: 0.035 };
+  const OWN = ['Signature', 'Initials', 'Stamp'], SIGNED = / \(signed by ([^()]+)\)(?: \(\d+\))?(?=\.pdf$|$)/i;
 
   function build({ h, sb }) {
-    let bytes = null, pdf = null, items = [], chosen = null, armed = null, zoom = 100, ticket = 0;
-    const ink = Object.fromEntries(['Signature', 'Initials', 'Stamp'].map(k => [k, remembered(k)]));
+    let bytes = null, pdf = null, items = [], chosen = null, armed = null, zoom = 100, ticket = 0, me = 'device', files = [], who = 'All', signers = [], dirty = false;
+    const ink = {};
     const msg = h('p', { className: 'msg', role: 'status' }), say = t => { msg.textContent = t; };
     const safe = job => async e => { try { await job(e); } catch (err) { if (err.name !== 'AbortError') say(err.message); } };
     const button = (text, onclick, className = '') => h('button', { type: 'button', textContent: text, onclick: safe(onclick), className });
-    const view = h('div', { className: 'sg-view' }), tools = h('div', {}), pad = h('div', {}), selected = h('div', {}), saved = h('div', {});
-    const fileName = h('input', { type: 'text', ariaLabel: 'File name', placeholder: 'File name' });
-    const person = h('input', { type: 'text', ariaLabel: 'Your name', placeholder: 'Your name', value: remembered('name') || '', onchange: () => remember('name', person.value) });
+    const box = (...kids) => h('div', { className: 'sg-box' }, ...kids);
+    const pages = h('div', { className: 'sg-pages' }), mine = h('div', {}), chips = h('div', { className: 'sg-chips' }), selected = h('div', { className: 'sg-row' });
+    const fileName = h('input', { type: 'text', className: 'sg-grow', ariaLabel: 'File name', placeholder: 'File name' });
+    const person = h('input', { type: 'text', ariaLabel: 'Your name', placeholder: 'Your name', onchange: () => { remember(me + 'name', person.value.trim()); show(); } });
+    const note = h('input', { type: 'text', ariaLabel: 'Text to place', placeholder: 'Text to place' });
+    const myName = () => person.value.trim().replace(/[\\/:*?"<>|()]/g, '');
+
+    function overlay(title, ...kids) {
+      const close = () => shade.remove();
+      const shade = h('div', { className: 'sg-shade', onclick: e => { if (e.target === shade) close(); } },
+        h('div', { className: 'sg-modal', role: 'dialog', ariaLabel: title }, h('div', { className: 'sg-row' }, h('h3', { className: 'sg-grow' }, title), button('Close', close)), ...kids));
+      root.append(shade); return close;
+    }
 
     const select = item => {
       chosen = item;
       for (const x of items) x.el.classList.toggle('on', x === item);
-      selected.replaceChildren(item ? h('div', { className: 'bar' }, button('Duplicate', () => add(item, item.x + 0.03, item.y + 0.03)),
-        button('All pages', () => { [...view.children].forEach((p, i) => { if (i !== item.page) add({ ...item, page: i }, item.x, item.y); }); }),
-        button('Delete', () => remove(item))) : '');
+      selected.replaceChildren(...(item ? [button('Copy', () => add(item, item.x + 0.03, item.y + 0.03)),
+        button('Copy to all pages', () => { [...pages.children].forEach((p, i) => { if (i !== item.page) add({ ...item, page: i }, item.x, item.y); }); }), button('Remove', () => remove(item))] : []));
     };
     const remove = item => { item.el.remove(); items = items.filter(x => x !== item); select(null); };
     function add(from, x, y) {
@@ -68,11 +84,11 @@ window.WoflSign = (() => {
       const draw = () => Object.assign(el.style, { left: item.x * 100 + '%', top: item.y * 100 + '%', width: item.w * 100 + '%' });
       el.onpointerdown = e => {
         e.preventDefault(); e.stopPropagation(); el.setPointerCapture(e.pointerId); el.focus(); select(item);
-        const box = el.parentElement.getBoundingClientRect(), from = { ...item }, sizing = e.target.tagName === 'I';
+        const r = el.parentElement.getBoundingClientRect(), start = { ...item }, sizing = e.target.tagName === 'I';
         el.onpointermove = m => {
-          const dx = (m.clientX - e.clientX) / box.width, dy = (m.clientY - e.clientY) / box.height;
-          if (sizing) item.w = Math.min(0.9, Math.max(0.02, from.w + dx));
-          else { item.x = Math.min(0.97, Math.max(0, from.x + dx)); item.y = Math.min(0.97, Math.max(0, from.y + dy)); }
+          const dx = (m.clientX - e.clientX) / r.width, dy = (m.clientY - e.clientY) / r.height;
+          if (sizing) item.w = Math.min(0.9, Math.max(0.02, start.w + dx));
+          else { item.x = Math.min(0.97, Math.max(0, start.x + dx)); item.y = Math.min(0.97, Math.max(0, start.y + dy)); }
           draw();
         };
         el.onpointerup = () => { el.onpointermove = null; };
@@ -82,74 +98,86 @@ window.WoflSign = (() => {
         if (e.key === 'Delete' || e.key === 'Backspace') remove(item);
         else if (move) { e.preventDefault(); item.x += move[0] * 0.003; item.y += move[1] * 0.003; draw(); }
       };
-      item.el = el; draw(); items.push(item); view.children[item.page].append(el); select(item);
+      item.el = el; draw(); items.push(item); dirty = true; pages.children[item.page].append(el); select(item);
     }
     function source(kind) {
+      if (OWN.includes(kind)) return ink[kind];
       if (kind === 'Tick') return words('✓', '700 72px sans-serif');
       if (kind === 'Date signed') return words(new Date().toLocaleDateString('en-GB'));
-      if (kind === 'Name') { if (!person.value.trim()) throw new Error('Type your name in the box first.'); return words(person.value.trim()); }
-      if (kind === 'Text') { const t = prompt('Text to place on the document'); return t ? words(t) : null; }
-      if (!ink[kind]) { create(kind); return null; }
-      return ink[kind];
+      const text = (kind === 'Name' ? person : note).value.trim();
+      if (!text) throw new Error(kind === 'Name' ? 'Type your name first.' : 'Type the text first.');
+      return words(text);
     }
     function drop(kind, page, cx, cy) {
       const src = source(kind); if (!src) return;
-      const box = view.children[page].getBoundingClientRect();
-      add({ kind, page, src, w: TOOLS[kind] }, (cx - box.left) / box.width - TOOLS[kind] / 2, (cy - box.top) / box.height - 0.02);
+      const r = pages.children[page].getBoundingClientRect();
+      add({ kind, page, src, w: TOOLS[kind] }, (cx - r.left) / r.width - TOOLS[kind] / 2, (cy - r.top) / r.height - 0.02);
     }
-    const arm = kind => { if (!pdf) return say('Open a document first.'); if (!source_needed(kind)) return create(kind); armed = kind; say(`Click on the page where the ${kind.toLowerCase()} should go.`); };
-    const source_needed = kind => !(kind in ink) || ink[kind];
+    const arm = kind => { source(kind); if (!pdf) return say('Open a document first.'); armed = kind; say(`Now click the page where the ${kind.toLowerCase()} goes.`); };
+    const draggable = (el, kind) => Object.assign(el, { draggable: true, ondragstart: e => e.dataTransfer.setData('text/sg', kind) });
 
-    // draw, type or upload a signature, initials or stamp
+    // draw, type or upload your own signature, initials or stamp
     function create(kind) {
-      const canvas = h('canvas', { width: 600, height: 200, className: 'sg-pad', ariaLabel: `Draw your ${kind.toLowerCase()}` }), g = canvas.getContext('2d');
-      let drawn = false;
+      const canvas = h('canvas', { width: 600, height: 200, className: 'sg-pad', ariaLabel: `Draw your ${kind.toLowerCase()}` }), g = canvas.getContext('2d'), problem = h('small', { role: 'alert' });
+      let drawn = false, close;
       const at = e => { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left) * 600 / r.width, (e.clientY - r.top) * 200 / r.height]; };
       canvas.onpointerdown = e => {
         canvas.setPointerCapture(e.pointerId); Object.assign(g, { lineWidth: 4, lineCap: 'round', lineJoin: 'round', strokeStyle: '#14213d' }); g.beginPath(); g.moveTo(...at(e));
         canvas.onpointermove = m => { g.lineTo(...at(m)); g.stroke(); drawn = true; };
         canvas.onpointerup = () => { canvas.onpointermove = null; };
       };
-      const keep = src => { ink[kind] = src; remember(kind, src); pad.replaceChildren(); drawTools(); arm(kind); };
-      const typed = h('input', { type: 'text', placeholder: 'Or type it', ariaLabel: 'Type it', value: kind === 'Signature' ? person.value : '' });
+      const keep = src => { ink[kind] = src; remember(me + kind, src); close(); drawMine(); };
+      const typed = h('input', { type: 'text', placeholder: 'Or type it', ariaLabel: 'Type it' });
       const file = h('input', { type: 'file', accept: 'image/png,image/jpeg', ariaLabel: 'Upload a picture', onchange: safe(async () => file.files[0] && keep(await asInk(file.files[0]))) });
-      pad.replaceChildren(h('div', { className: 'card' }, h('h3', {}, `Create ${kind.toLowerCase()}`), kind === 'Stamp' ? '' : canvas, kind === 'Stamp' ? '' : typed, h('label', {}, 'Or upload a picture', file),
-        h('div', { className: 'bar' }, kind === 'Stamp' ? '' : button('Use', () => {
+      const stamp = kind === 'Stamp';
+      close = overlay(`Your ${kind.toLowerCase()}`, ...(stamp ? [] : [h('p', {}, 'Draw it in the box.'), canvas, typed]), h('label', {}, 'Or upload a picture', file), problem,
+        h('div', { className: 'sg-row' }, ...(stamp ? [] : [button('Save', () => {
           if (drawn) keep(canvas.toDataURL('image/png'));
           else if (typed.value.trim()) keep(words(typed.value.trim(), 'italic 64px "Segoe Script","Brush Script MT",cursive'));
-          else say('Draw, type or upload first.');
-        }, 'main'), button('Cancel', () => pad.replaceChildren()))));
-      pad.scrollIntoView({ block: 'nearest' });
+          else problem.textContent = 'Draw, type or upload first.';
+        }, 'main'), button('Clear', () => { g.clearRect(0, 0, 600, 200); drawn = false; })])));
     }
-    function drawTools() {
-      tools.replaceChildren(...Object.keys(TOOLS).map(kind => {
-        const b = button(kind, () => arm(kind));
-        b.draggable = true; b.ondragstart = e => e.dataTransfer.setData('text/sg', kind);
-        return h('div', { className: 'sg-tool' }, b, kind in ink ? button('✎', () => create(kind)) : '');
+    function drawMine() {
+      mine.replaceChildren(...OWN.map(kind => {
+        if (!ink[kind]) return h('div', { className: 'sg-ink' }, button(`+ Add your ${kind.toLowerCase()}`, () => create(kind), 'sg-use'));
+        const use = draggable(button('', () => arm(kind), 'sg-use'), kind);
+        use.ariaLabel = `Place ${kind.toLowerCase()}`; use.append(h('img', { src: ink[kind], alt: kind }));
+        return h('div', { className: 'sg-ink' }, use, button('Change', () => create(kind)));
       }));
     }
+    chips.append(...Object.keys(TOOLS).filter(k => !OWN.includes(k)).map(k => draggable(button(k, () => arm(k)), k)));
 
-    async function open(file) {
-      if (!file) return;
-      if (items.length && !confirm('Discard the fields on the current document?')) return;
-      const mine = ++ticket;
-      say('Opening…'); pdf = null; items = []; select(null); view.replaceChildren();
+    async function libraries() {
       await load(['../lib/pdf-lib.min.js', 'PDFLib']); await load(['../lib/pdf.classic.min.js', 'pdfjsLib']);
       pdfjsLib.GlobalWorkerOptions.workerSrc = '../lib/pdf.classic.worker.min.js';
-      const data = await asPdf(file), doc = await pdfjsLib.getDocument({ data: data.slice() }).promise;
+    }
+    async function render(doc, holder, each) {
       for (let n = 1; n <= doc.numPages; n++) {
         const page = await doc.getPage(n), port = page.getViewport({ scale: 1.6 });
-        if (mine !== ticket) return;
-        const canvas = h('canvas', { width: port.width, height: port.height }), wrap = h('div', { className: 'sg-page' }, canvas), i = n - 1;
+        const canvas = h('canvas', { width: port.width, height: port.height }), wrap = h('div', { className: 'sg-page' }, canvas);
+        each?.(wrap, n - 1); holder.append(wrap);
+        await page.render({ canvasContext: canvas.getContext('2d'), viewport: port }).promise;
+      }
+    }
+    const discard = () => !dirty || !items.length || confirm('Discard the fields on the current document?');
+    function reset() { ticket++; pdf = bytes = null; items = []; dirty = false; signers = []; select(null); pages.replaceChildren(); start.hidden = false; work.hidden = true; say(''); }
+    async function open(file) {
+      if (!file || !discard()) return;
+      reset(); const turn = ticket;
+      say('Opening…'); await libraries();
+      const data = await asPdf(file), doc = await pdfjsLib.getDocument({ data: data.slice() }).promise;
+      if (turn !== ticket) return;
+      start.hidden = true; work.hidden = false; tab(0);
+      await render(doc, pages, (wrap, i) => {
         wrap.style.width = zoom + '%';
         wrap.onpointerdown = safe(e => { select(null); if (armed) { const kind = armed; armed = null; say(''); drop(kind, i, e.clientX, e.clientY); } });
         wrap.ondragover = e => e.preventDefault();
         wrap.ondrop = safe(e => { e.preventDefault(); const kind = e.dataTransfer.getData('text/sg'); if (kind) drop(kind, i, e.clientX, e.clientY); });
-        view.append(wrap);
-        await page.render({ canvasContext: canvas.getContext('2d'), viewport: port }).promise;
-      }
-      bytes = data; pdf = doc; fileName.value = file.name.replace(/\.[^.]+$/, '') + ' - signed';
-      say(`${doc.numPages} page(s). Drag a field onto the page, or click a field and then the page.`);
+      });
+      bytes = data; pdf = doc;
+      signers = file.name.match(SIGNED)?.[1].split(' & ') || [];
+      fileName.value = file.name.replace(/\.[^.]+$/, '').replace(SIGNED, '');
+      say(`${doc.numPages} page(s). Choose your signature, then click the page.`);
     }
 
     async function signed() {
@@ -166,16 +194,18 @@ window.WoflSign = (() => {
     }
 
     async function finish() {
-      if (!pdf || !items.length) return say(pdf ? 'Add at least one field first.' : 'Open a document first.');
-      const base = (fileName.value.trim() || 'Signed document').replace(/[\\/:*?"<>|]/g, '-').replace(/\.pdf$/i, '');
+      if (!pdf || !items.length) return say(pdf ? 'Add your signature or another field first.' : 'Open a document first.');
+      if (!myName()) { person.focus(); return say('Type your name, so others can see who signed.'); }
+      const base = (fileName.value.trim() || 'Document').replace(/[\\/:*?"<>|]/g, '-').replace(/\.pdf$/i, '');
+      const name = `${base} (signed by ${[...new Set([...signers, myName()])].join(' & ')})`;
       say('Saving…');
       const blob = await signed(), month = new Date().toLocaleDateString('en-CA').slice(0, 7);
       try {
-        const done = await cloud('save=' + encodeURIComponent(`${month}/${base}.pdf`), blob);
-        say(`Saved to Google Drive › WOFL Signed › ${month} › ${done.name}`); await list();
+        const done = await cloud('save=' + encodeURIComponent(`${month}/${name}.pdf`), blob);
+        reset(); await list(); tab(1); say(`Saved: ${done.name}`);
       } catch (err) {
         // never lose the signed work: keep a copy on this device
-        download(blob, base + '.pdf'); say(`Not saved to Google Drive (${err.message}). A copy was saved on this device instead.`);
+        download(blob, name + '.pdf'); say(`Not saved to Google Drive (${err.message}). A copy was saved on this device instead.`);
       }
     }
 
@@ -188,24 +218,53 @@ window.WoflSign = (() => {
       const url = URL.createObjectURL(blob), a = h('a', { href: url, download: name });
       document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
     }
-    async function list() {
-      const { files } = await cloud('list=1');
-      const rows = h('div', {}), search = h('input', { type: 'text', placeholder: 'Search documents', ariaLabel: 'Search documents', oninput: () => show() });
-      const show = () => rows.replaceChildren(...files.filter(f => f.name.toLowerCase().includes(search.value.toLowerCase())).slice(0, 50).map(f =>
-        h('div', { className: 'bar' }, button('Download', async () => download(new Blob([await cloud('get=' + encodeURIComponent(f.id))], { type: 'application/pdf' }), f.name)),
-          h('span', {}, `${f.name} · ${new Date(f.day).toLocaleDateString('en-GB')}`))));
-      show();
-      saved.replaceChildren(h('div', { className: 'card' }, h('h3', {}, `Signed documents (${files.length})`), search, rows));
+    const fetchFile = async f => new Blob([await cloud('get=' + encodeURIComponent(f.id))], { type: 'application/pdf' });
+    async function preview(f) {
+      say('Opening…'); await libraries();
+      const doc = await pdfjsLib.getDocument({ data: new Uint8Array(await (await fetchFile(f)).arrayBuffer()) }).promise, holder = h('div', { className: 'sg-pages' });
+      overlay(f.name, holder); say(''); await render(doc, holder);
     }
 
-    const input = h('input', { type: 'file', accept: 'application/pdf,image/png,image/jpeg', hidden: true, onchange: safe(() => open(input.files[0])) });
-    const dropZone = h('div', { className: 'card sg-drop', ondragover: e => e.preventDefault(), ondrop: safe(e => { e.preventDefault(); return open(e.dataTransfer.files[0]); }) },
-      h('b', {}, 'Drop a PDF or picture here '), button('Choose document', () => input.click(), 'main'), input);
-    const zoomBy = step => { zoom = Math.min(160, Math.max(50, zoom + step)); for (const p of view.children) p.style.width = zoom + '%'; };
-    drawTools(); list().catch(err => say(`Google Drive is not connected: ${err.message}`));
-    return h('div', { className: 'sg' }, h('style', { textContent: CSS }), dropZone,
-      h('div', { className: 'card sg-top' }, fileName, button('−', () => zoomBy(-10)), button('+', () => zoomBy(10)), button('Refresh documents', list), button('Finish and save', finish, 'main')),
-      msg, h('div', { className: 'sg-work' }, h('div', { className: 'card sg-side' }, h('h3', {}, 'Fields'), person, h('p', {}), tools, selected, pad), view), saved);
+    const rows = h('div', {}), count = h('span', {});
+    const search = h('input', { type: 'search', className: 'sg-grow', placeholder: 'Search documents', ariaLabel: 'Search documents', oninput: () => show() });
+    const filters = ['All', 'Signed by me', 'Signed by others'].map(f => button(f, () => { who = f; show(); }));
+    function show() {
+      const me2 = myName().toLowerCase(), names = f => f.name.match(SIGNED)?.[1].split(' & ') || [], isMine = f => names(f).some(n => n.toLowerCase() === me2);
+      filters.forEach(b => { b.className = b.textContent === who ? 'main' : ''; });
+      const found = files.filter(f => f.name.toLowerCase().includes(search.value.toLowerCase()) && (who === 'All' || (who === 'Signed by me' ? isMine(f) : names(f).length && !isMine(f))));
+      rows.replaceChildren(...(found.length ? found.slice(0, 50).map(f => h('div', { className: 'sg-doc' },
+        h('div', { className: 'sg-grow' }, h('b', {}, f.name.replace(SIGNED, '').replace(/\.pdf$/i, '')),
+          h('small', {}, `${names(f).length ? 'Signed by ' + names(f).join(' and ') : 'Signer not recorded'}, ${new Date(f.day).toLocaleDateString('en-GB')}`)),
+        button('View', () => preview(f)), button('Add my signature', async () => open(new File([await fetchFile(f)], f.name, { type: 'application/pdf' }))),
+        button('Download', async () => download(await fetchFile(f), f.name)))) : [h('p', {}, files.length ? 'No documents match.' : 'No signed documents yet.')]));
+    }
+    async function list() { ({ files } = await cloud('list=1')); count.textContent = ` (${files.length})`; show(); }
+
+    const input = h('input', { type: 'file', accept: 'application/pdf,image/png,image/jpeg', hidden: true, onchange: safe(async () => { await open(input.files[0]); input.value = ''; }) });
+    const start = h('div', { className: 'sg-drop', ondragover: e => e.preventDefault(), ondrop: safe(e => { e.preventDefault(); return open(e.dataTransfer.files[0]); }) },
+      h('h3', {}, 'Sign a document'), h('p', {}, 'Drop a PDF or picture here, or choose one.'), button('Choose document', () => input.click(), 'main'), input);
+    const zoomBy = step => { zoom = Math.min(160, Math.max(50, zoom + step)); for (const p of pages.children) p.style.width = zoom + '%'; };
+    const work = h('div', { className: 'sg-view', hidden: true }, box(h('div', { className: 'sg-row' }, fileName, button('−', () => zoomBy(-10)), button('+', () => zoomBy(10)),
+      button('Close document', () => { if (discard()) reset(); }), button('Sign and save', finish, 'main')), selected), pages);
+    const signView = h('div', { className: 'sg-work' }, h('aside', { className: 'sg-side' },
+      box(h('h3', {}, 'Your signature'), h('small', {}, 'Private to your login on this device.'), mine), box(h('h3', {}, 'Other fields'), person, chips, note)), h('div', { className: 'sg-view' }, start, work));
+    const docs = box(h('div', { className: 'sg-row' }, search, ...filters, button('Refresh', list)), rows);
+    const tabs = [button('Sign', () => tab(0)), h('button', { type: 'button', onclick: () => tab(1) }, 'Signed documents', count)];
+    function tab(n) { signView.hidden = n !== 0; docs.hidden = n !== 1; tabs.forEach((b, i) => b.classList.toggle('on', i === n)); }
+
+    // each login has its own signature; the one saved before this change goes to whoever opens first
+    safe(async () => {
+      const user = (await sb.auth.getSession()).data.session?.user;
+      me = (user?.id || 'device') + '-';
+      for (const k of [...OWN, 'name']) {
+        if (!remembered(me + k) && remembered(k)) remember(me + k, remembered(k));
+        remember(k, null); ink[k] = remembered(me + k);
+      }
+      person.value = ink.name || (user?.email || '').split('@')[0];
+      drawMine();
+    })().then(list).catch(err => say(`Google Drive is not connected: ${err.message}`));
+    drawMine(); tab(0);
+    return h('div', { className: 'sg' }, h('style', { textContent: CSS }), h('div', { className: 'sg-row sg-tabs' }, ...tabs), msg, signView, docs);
   }
 
   return ui => [root ||= build(ui)];
