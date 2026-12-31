@@ -76,6 +76,10 @@ On 2026-12-31, `app36.sql` was applied to the same project. The procurement bill
 
 `cashdesk-db/app46.sql` adds payroll payment linking: after the accrual is posted, Payroll can select the exact bank outflow or cheque and post the payable-to-clearing journal. The `acct.payroll_payment_links` register and source uniqueness guard prevent duplicate settlement.
 
+`cashdesk-db/app47.sql` adds the repeat-safe legacy migration control plane. `fin.migrate_legacy_batch` posts legacy bank, sales, bill and cheque evidence to balanced ERP journals, registers source hashes and target journal IDs, and records summary-only aggregator statements as skipped. Administration shows the reconciliation status and exceptions. The Journal and ERP P&L reports now load the complete ledger history, including migrated legacy rows.
+
+On 2026-12-31, `app47.sql` was applied to production and run under an existing Finance Desk owner identity. 471 bank rows, 263 sales rows, 10 non-zero bill rows and 23 cheque rows were posted as 767 balanced legacy journals (AED 4,373,446.35 debit and credit totals). 27 zero-value bills, one zero-value sales row and 277 summary-only aggregator statements were explicitly marked skipped; no migration exceptions or pending rows remain. Original `public.cd_*` rows were retained unchanged.
+
 1. Export a Finance Desk JSON/data backup and confirm it can be read before applying SQL.
 2. Apply `app23.sql` to a staging project first.
 3. Confirm the migration creates the schemas/tables and that an existing admin can still open Finance Desk.

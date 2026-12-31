@@ -29,6 +29,7 @@ let oweOpen = '', owed, plan, dayPick = '', setup, sales, bank, suppliers, bills
 let drill = ''; // the Home figure that is opened
 let moved = null; // last drag on the Monthly tab, kept for Undo
 let erpCore = { loaded: false, error: '', company: null, branches: [], departments: [], roles: [], permissions: [], rolePermissions: [], userRoles: [], userBranches: [], approvalRules: [], approvalRequests: [], attachments: [], clientErrors: [] };
+let erpMigration = { loaded: false, error: '', summary: [], exceptions: [], lastRun: null };
 let erpLedger = { loaded: false, error: '', accounts: [], periods: [], postingRules: [], taxCodes: [], fixedAssets: [] };
 let finAlloc = { loaded: false, error: '', rows: [] };
 let erpJournal = { loaded: false, error: '', entries: [], lines: [], trial: [] };
@@ -2547,7 +2548,8 @@ function erpPostedPnl() {
     rows.set(a.id, row);
   }
   const out = [...rows.values()].sort((a, b) => a.name.localeCompare(b.name)).map(r => ({ c: [r.name, r.type, cents(r.revenue), cents(r.expense), cents(r.revenue - r.expense)] }));
-  return { head: ['Account', 'Type', 'Revenue', 'Expenses', 'Net'], rows: out, total: ['Total', '', columnTotal(out, 2), columnTotal(out, 3), columnTotal(out, 4)], note: erpJournal.loaded ? 'Posted ERP journals only. Legacy Cash Desk reports remain available separately.' : 'The ERP journal register is not connected yet.' };
+  const pending = (erpMigration.summary || []).reduce((n, r) => n + (+r.pending || 0), 0);
+  return { head: ['Account', 'Type', 'Revenue', 'Expenses', 'Net'], rows: out, total: ['Total', '', columnTotal(out, 2), columnTotal(out, 3), columnTotal(out, 4)], note: erpJournal.loaded ? (pending ? `Posted ERP journals, including migrated history. ${pending} legacy row(s) still need migration.` : 'Posted ERP journals, including the migrated legacy Cash Desk history.') : 'The ERP journal register is not connected yet.' };
 }
 function erpPostedBranchPnl() {
   const rows = new Map();
@@ -2559,7 +2561,8 @@ function erpPostedBranchPnl() {
     rows.set(id, row);
   }
   const out = [...rows.values()].sort((a, b) => a.branch.localeCompare(b.branch)).map(r => ({ c: [r.branch, cents(r.revenue), cents(r.expense), cents(r.revenue - r.expense)] }));
-  return { head: ['Branch', 'Revenue', 'Expenses', 'Net'], rows: out, total: totalRow(['Branch', 'Revenue', 'Expenses', 'Net'], out), note: erpJournal.loaded ? 'Posted revenue and expense journals grouped by line branch. Company-wide lines remain visible.' : 'The ERP journal register is not connected yet.' };
+  const pending = (erpMigration.summary || []).reduce((n, r) => n + (+r.pending || 0), 0);
+  return { head: ['Branch', 'Revenue', 'Expenses', 'Net'], rows: out, total: totalRow(['Branch', 'Revenue', 'Expenses', 'Net'], out), note: erpJournal.loaded ? (pending ? `Posted revenue and expense journals grouped by branch. ${pending} legacy row(s) still need migration.` : 'Posted revenue and expense journals grouped by branch, including migrated history.') : 'The ERP journal register is not connected yet.' };
 }
 function erpApAgeing() {
   if (!erpProcurement.loaded) return { head: ['Invoice', 'Vendor', 'Due', 'Branch', 'Bucket', 'Outstanding'], rows: [], note: erpProcurement.error || 'The ERP procurement register is not connected yet.' };
@@ -3106,15 +3109,30 @@ async function loadCore() {
       try { return await coreDb().from('client_error_events').select('id,occurred_at,user_id,route,message,stack,context,resolved_at,resolved_by').order('occurred_at', { ascending: false }).limit(200).then(ok); }
       catch (e) { if (/client_error_events|relation .* does not exist|schema cache/i.test(e.message || '')) return []; throw e; }
     };
-    const [company, branches, departments, roles, permissions, rolePermissions, userRoles, userBranches, approvalRules, approvalRequests, attachments, clientErrors] = await Promise.all([
+    const migration = async () => {
+      try {
+        const db = sb.schema('fin');
+        const [summary, exceptions, runs] = await Promise.all([
+          db.from('legacy_migration_summary').select('*').order('source_table').then(ok),
+          db.from('legacy_migration_exceptions').select('source_table,source_id,source_amount,error,updated_at').limit(100).then(ok),
+          db.from('legacy_migration_runs').select('*').order('started_at', { ascending: false }).limit(1).then(ok)
+        ]);
+        return { loaded: true, error: '', summary, exceptions, lastRun: runs[0] || null };
+      } catch (e) {
+        if (/legacy_migration|relation .* does not exist|schema cache/i.test(e.message || '')) return { loaded: false, error: '', summary: [], exceptions: [], lastRun: null };
+        throw e;
+      }
+    };
+    const [company, branches, departments, roles, permissions, rolePermissions, userRoles, userBranches, approvalRules, approvalRequests, attachments, clientErrors, migrationData] = await Promise.all([
       read('company', 'id'), read('branches', 'name'), read('departments', 'name'), read('roles', 'code'),
       read('permissions', 'code'), read('role_permissions', 'role_code'), read('user_roles', 'created_at'), read('user_branches', 'branch_id'),
       sb.schema('core').from('approval_rules').select('*').order('document_type').order('min_amount').then(ok),
       sb.schema('core').from('approval_requests').select('*').order('submitted_at', { ascending: false }).limit(250).then(ok),
       sb.schema('core').from('attachments').select('*').order('created_at', { ascending: false }).limit(500).then(ok),
-      optionalClientErrors()
+      optionalClientErrors(), migration()
     ]);
     erpCore = { loaded: true, error: '', company: company[0] || null, branches, departments, roles, permissions, rolePermissions, userRoles, userBranches, approvalRules, approvalRequests, attachments, clientErrors };
+    erpMigration = migrationData;
   } catch (e) {
     erpCore = { ...erpCore, loaded: false, error: e.message || String(e) };
   }
@@ -3144,9 +3162,16 @@ async function loadLedger() {
 async function loadJournal() {
   try {
     const db = sb.schema('acct');
+    const paged = async (table, select, order = 'id') => {
+      const out = [];
+      for (let from = 0; ; from += 1000) {
+        const rows = await db.from(table).select(select).order(order, { ascending: false }).range(from, from + 999).then(ok);
+        out.push(...rows); if (rows.length < 1000) return out;
+      }
+    };
     const [entries, lines, trial] = await Promise.all([
-      db.from('journal_entries').select('*').order('entry_date', { ascending: false }).order('created_at', { ascending: false }).limit(250).then(ok),
-      db.from('journal_lines').select('*').limit(2000).then(ok),
+      paged('journal_entries', '*', 'entry_date'),
+      paged('journal_lines', '*', 'id'),
       db.from('trial_balance').select('*').order('code').then(ok)
     ]);
     erpJournal = { loaded: true, error: '', entries, lines, trial };
@@ -3845,6 +3870,34 @@ function administrationMonitoringPanel() {
     rows.length ? table([['When', r => r.occurred], ['Route', r => r.route || '—'], ['Message', r => r.message], ['Status', r => r.state], ['', r => r.action]], rows) : h('p', { className: 'msg' }, 'No client errors have been recorded.'));
 }
 
+function administrationMigrationPanel() {
+  if (!erpMigration.loaded) return h('details', { className: 'card admin-panel' }, h('summary', {}, 'Legacy migration · not enabled'), h('p', { className: 'msg' }, 'Run the Finance Desk ERP migration SQL before starting the controlled legacy-to-ledger migration.'));
+  const summary = erpMigration.summary || [];
+  const pending = summary.reduce((n, r) => n + (+r.pending || 0), 0);
+  const exceptions = summary.reduce((n, r) => n + (+r.exceptions || 0), 0);
+  const runStatus = h('span', { className: 'msg', role: 'status' });
+  const migrate = h('button', { type: 'button', className: 'main', disabled: !pending, onclick: async () => {
+    if (!confirm(`Migrate up to 500 legacy rows into the ERP ledger? Existing rows are never deleted and already migrated rows are skipped.`)) return;
+    migrate.disabled = true; runStatus.textContent = 'Migrating…';
+    try {
+      const run = ok(await sb.schema('fin').rpc('migrate_legacy_batch', { p_limit: 500 }));
+      runStatus.textContent = `Completed: ${run.migrated_count || 0} migrated, ${run.skipped_count || 0} summaries retained, ${run.exception_count || 0} exception(s).`;
+      await loadCore(); draw();
+    } catch (e) { runStatus.textContent = e.message || String(e); migrate.disabled = false; }
+  } }, pending ? 'Migrate next 500 rows' : 'Legacy rows reconciled');
+  const last = erpMigration.lastRun;
+  const runNote = last ? `Last run ${last.finished_at ? new Date(last.finished_at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }) : 'in progress'} · ${last.migrated_count || 0} migrated · ${last.exception_count || 0} exceptions` : 'No migration run has been started.';
+  const rows = summary.map(r => ({ ...r, state: h('span', { className: 'status-badge ' + (+r.exceptions ? 'warn' : +r.pending ? 'muted' : 'good') }, +r.exceptions ? `${r.exceptions} exception(s)` : +r.pending ? `${r.pending} pending` : 'Complete') }));
+  const exceptionRows = (erpMigration.exceptions || []).map(r => ({ ...r, source: `${r.source_table} #${r.source_id}`, when: r.updated_at ? new Date(r.updated_at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }) : '—' }));
+  return h('details', { className: 'card admin-panel', open: pending > 0 || exceptions > 0 },
+    h('summary', {}, `Legacy migration & reconciliation · ${pending ? `${pending} pending` : 'complete'}${exceptions ? ` · ${exceptions} exceptions` : ''}`),
+    h('p', {}, 'This control plane posts legacy Cash Desk evidence into the ERP double-entry ledger exactly once. Original cd_* rows remain intact, every migrated row keeps a source reference and hash, and summary-only aggregator statements are explicitly retained as skipped to prevent double counting.'),
+    h('div', { className: 'bar' }, migrate, runStatus), h('p', { className: 'msg' }, runNote),
+    rows.length ? table([['Source', r => r.source_table], ['Rows', r => r.total, 1], ['Migrated', r => r.migrated, 1], ['Pending', r => r.pending, 1], ['Amount', r => money(r.source_amount), 1], ['State', r => r.state]], rows) : h('p', { className: 'msg' }, 'No legacy rows were found.'),
+    exceptionRows.length ? [h('h3', {}, 'Exceptions requiring review'), table([['Source', r => r.source], ['Amount', r => money(r.source_amount), 1], ['Error', r => r.error], ['Updated', r => r.when]], exceptionRows)] : ''
+  );
+}
+
 function administrationScreen() {
   const intro = h('section', { className: 'erp-hero' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Administration'), h('h2', {}, 'Roles, access and approvals'), h('p', {}, 'Control who can work in each area without turning the free-tier project into a second transaction database.')), h('div', { className: 'erp-hero-stat' }, h('b', {}, `${erpCore.userRoles.length}`), h('span', {}, 'assigned users')));
   if (!erpCore.loaded) return [intro, coreNotice()];
@@ -3890,7 +3943,7 @@ function administrationScreen() {
     h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Approval matrix'), h('h3', {}, 'Configured approval rules'), h('p', {}, 'Use amount bands and approver roles; source modules submit requests through the shared inbox.'))),
     rules.length ? table([['Document', r => documentName(r.document_type)], ['Scope', r => r.scope], ['Amount band', r => r.range], ['Approver', r => r.role], ['Step', r => r.sequence_no], ['Status', r => r.state], ['', r => r.action]], rules) : h('p', { className: 'msg' }, 'No approval rules configured yet.'));
   const inboxPanel = h('details', { className: 'card admin-panel', open: pending > 0 }, h('summary', {}, `Approval inbox · ${pending} pending request(s)`), ...approvalInbox());
-  return [intro, h('div', { className: 'grid kpi-grid' }, h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'ASSIGNMENTS'), h('div', { className: 'big' }, `${userRows.length}`), h('p', {}, 'Users with a primary role')), h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'PERMISSIONS'), h('div', { className: 'big' }, `${erpCore.permissions.length}`), h('p', {}, 'Database-enforced actions')), h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'APPROVALS'), h('div', { className: 'big' }, `${pending}`), h('p', {}, 'Pending decisions'))), h('div', { className: 'admin-stack' }, accessPanel, rulesPanel, inboxPanel, administrationBackupPanel(), administrationMonitoringPanel())];
+  return [intro, h('div', { className: 'grid kpi-grid' }, h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'ASSIGNMENTS'), h('div', { className: 'big' }, `${userRows.length}`), h('p', {}, 'Users with a primary role')), h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'PERMISSIONS'), h('div', { className: 'big' }, `${erpCore.permissions.length}`), h('p', {}, 'Database-enforced actions')), h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'APPROVALS'), h('div', { className: 'big' }, `${pending}`), h('p', {}, 'Pending decisions'))), h('div', { className: 'admin-stack' }, accessPanel, rulesPanel, inboxPanel, administrationMigrationPanel(), administrationBackupPanel(), administrationMonitoringPanel())];
 }
 
 const NAV_GROUPS = [
