@@ -10,6 +10,7 @@
 
 begin;
 
+create extension if not exists pgcrypto;
 create schema if not exists core;
 create schema if not exists procurement;
 
@@ -184,6 +185,9 @@ returns boolean language sql stable security invoker set search_path = core, pub
     where ur.user_id = (select auth.uid())
       and ur.active
       and (ur.role_code = 'owner' or rp.permission_code = p_permission)
+  ) or exists (
+    select 1 from public.cashdesk_admins a
+    where a.user_id = (select auth.uid())
   )
 $$;
 

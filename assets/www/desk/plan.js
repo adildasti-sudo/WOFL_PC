@@ -126,8 +126,8 @@
       totals.append(table());
       box.replaceChildren(section(`Cash plan for ${label}`, h('div', { className: 'pr-toolbar' }, button('Save plan', () => run(async () => { await save(); return 'Plan saved and sent to the cashflow.'; }), 'main'),
         button('Import from salary workbook', () => file.click()), file, state), h('div', { className: 'pr-toolbar' }, al), totals),
-        section('Who is paid in which batch', grid([['Employee', r => r.name], ['Salary (AED)', r => money(r.amount) + (r.estimate ? ' est.' : ''), 1], ['Batch', pick]], rows),
-          h('p', { className: 'pr-plan' }, '“est.” is the monthly package, used until the pay run exists. A new month starts with the last month’s batches.')));
+        section('Who is paid in which batch', grid([['Employee', r => r.name], ['Branch', r => staff.find(e => e.employee_code === r.code)?.branch || 'Unassigned'], ['Salary (AED)', r => money(r.amount) + (r.estimate ? ' est.' : ''), 1], ['Batch', pick]], rows),
+          h('p', { className: 'pr-plan' }, 'Branch is carried from the employee profile into the forecast and payroll export. Assign it before saving the batch plan so branch P&L and payroll costs stay attributable.')));
     })().catch(e => box.replaceChildren(h('p', { role: 'alert' }, e.message)));
     return box;
   }

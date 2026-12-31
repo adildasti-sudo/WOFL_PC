@@ -325,19 +325,23 @@
       const pair = bankPair(e.bank, e.routing_code, 'Bank routing code (9 digits)');
       const contact = of([['iban', 'IBAN or salary card number'], ['mol_id', 'MOHRE person ID (14 digits)'], ['phone', 'Phone', 'tel'], ['email', 'Email', 'email']]);
       const [ul, user] = field('App user (receives payslip)', '', []), [sl, state] = field('Status', '', ['Active', 'Inactive']);
+      const branches = desk?.setup?.()?.branches || [];
+      const [brl, branch] = field('Cost branch', '', ['', ...branches]);
       user.add(new Option('—', '')); users.forEach(u => user.add(new Option(u.email, u.user_id)));
       user.value = e.recipient || ''; state.value = e.active === false ? 'Inactive' : 'Active';
       const [fl, firm] = field('Employer (MOL ID)', '', []);
       firm.add(new Option('Not set', '')); employers.forEach(c => firm.add(new Option(`${c.name} (${c.employer_id})`, c.id)));
       firm.value = e.employer || '';
+      branch.value = e.branch || '';
       if (e.id) job[0][2].readOnly = true;
       job[2][2].setAttribute('list', 'pr-titles');
       const docs = of([...DOCS.flatMap(([no, expiry, label]) => [...(no ? [[no, `${label} number`]] : []), [expiry, `${label} expiry`, 'date']]), ['ticket_amount', 'Air ticket a year (estimate, AED)', 'number']]);
-      drawer(e.id ? 'Edit profile' : 'New employee', [titles(), group('Employment', [job.map(x => x[1]), employersReady ? fl : '', sl]), group('Documents and ticket', docs.map(x => x[1])), group('Monthly pay (AED)', pay.map(x => x[1])), group('Bank and contact', [pair.fields, contact.map(x => x[1]), ul])],
+      drawer(e.id ? 'Edit profile' : 'New employee', [titles(), group('Employment', [job.map(x => x[1]), employersReady ? fl : '', brl, sl]), group('Documents and ticket', docs.map(x => x[1])), group('Monthly pay (AED)', pay.map(x => x[1])), group('Bank and contact', [pair.fields, contact.map(x => x[1]), ul])],
         button('Save employee', () => run(async () => {
           const row = Object.fromEntries([...job, ...pay, ...contact, ...docs].map(([k, , i, t]) => [k, t === 'number' ? +i.value || 0 : i.value.trim() || null]));
           row.employee_code = (row.employee_code || '').toUpperCase(); row.recipient = user.value || null; row.active = state.value === 'Active';
           row.bank = pair.bank.value || null; row.routing_code = pair.code.value.trim() || null;
+          row.branch = branch.value || null;
           if (employersReady) row.employer = firm.value || null;
           if (!row.employee_code || !row.employee_name) throw new Error('Type the employee ID and name.');
           ok(await (e.id ? pc.from('pay_employees').update(row).eq('id', e.id) : pc.from('pay_employees').insert(row)));
@@ -507,7 +511,7 @@
       const createRun = async () => {
         const have = new Set(list.map(s => s.employee_code));
         const rows = staff.filter(e => e.active && !have.has(e.employee_code) && (!e.join_date || e.join_date <= `${month}-${days}`)).map(e => {
-          return { employee_code: e.employee_code, employee_name: e.employee_name, designation: e.designation, period,
+          return { employee_code: e.employee_code, employee_name: e.employee_name, designation: e.designation, branch: e.branch || null, period,
             pay_date: `${month}-${Math.min(27, days)}`, recipient: e.recipient,
             lop_days: e.join_date && e.join_date.startsWith(month) ? +e.join_date.slice(8) - 1 : 0,
             earnings: PAY.filter(([k]) => +e[k]).map(([k, label]) => ({ label, amount: +e[k] })),
@@ -521,9 +525,9 @@
       const exportList = async () => {
         await window.woflLoadXlsx();
         const rows = list.map(s => { const e = staff.find(x => x.employee_code === s.employee_code) || {};
-          return [s.employee_code, s.employee_name, employerOf(s.employer || e.employer)?.name || '', employerOf(s.employer || e.employer)?.employer_id || '', e.bank || '', e.iban || '', +s.gross, +s.total_deductions, +s.net, s.paid_at || '']; });
+          return [s.employee_code, s.employee_name, s.branch || e.branch || '', employerOf(s.employer || e.employer)?.name || '', employerOf(s.employer || e.employer)?.employer_id || '', e.bank || '', e.iban || '', +s.gross, +s.total_deductions, +s.net, s.paid_at || '']; });
         const book = XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['ID', 'Name', 'Employer', 'MOL ID', 'Bank', 'IBAN', 'Gross', 'Deductions', 'Net', 'Paid on'], ...rows]), 'Payroll');
+        XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['ID', 'Name', 'Branch', 'Employer', 'MOL ID', 'Bank', 'IBAN', 'Gross', 'Deductions', 'Net', 'Paid on'], ...rows]), 'Payroll');
         XLSX.writeFile(book, `WOFL-payroll-${month}${runType === 'Separate' ? '-separate' : ''}.xlsx`);
       };
       const shift = n => go(() => { const d = new Date(Date.UTC(+month.slice(0, 4), +month.slice(5) - 1 + n, 1)); month = d.toISOString().slice(0, 7); });
@@ -551,7 +555,7 @@
             ok(await pc.from('payslips').update({ paid_at: paidOn.value }).in('id', unpaid.map(s => s.id)));
           }, 'main')) : '',
         ...(batched && list.length ? window.WoflBatches.view({ h, ok, pc, field, money, today, button, confirmButton, section, grid, drawer, run, list, lines, slips, staff, employerOf, sifPanel, month, runType, editSlip, pay: PAY, isCash: window.WoflSif.isCash, desk }) : []),
-        list.length ? grid([['Employee', s => person(s.employee_name, s.employee_code)], ...PAY.map(([, label]) => [label, s => money(amount(s.earnings, label) || 0), 1]), ['Gross', s => money(s.gross), 1], ['Unpaid days', s => String(+s.lop_days || '—'), 1],
+        list.length ? grid([['Employee', s => person(s.employee_name, s.employee_code)], ['Branch', s => s.branch || staff.find(e => e.employee_code === s.employee_code)?.branch || 'Unassigned'], ...PAY.map(([, label]) => [label, s => money(amount(s.earnings, label) || 0), 1]), ['Gross', s => money(s.gross), 1], ['Unpaid days', s => String(+s.lop_days || '—'), 1],
           ['Deductions', s => money(s.total_deductions), 1], ['Net pay', s => h('b', {}, money(s.net)), 1], ['Balance', s => money(bal(s).balance), 1], ['Status', s => badge(s.paid_at ? 'Paid' : bal(s).paid ? 'Part paid' : s.published_at ? 'Sent' : 'Draft')]], list, editSlip,
           ['Total', ...PAY.map(([, label]) => money(sumOf(list.map(s => ({ n: amount(s.earnings, label) || 0 })), 'n'))), money(sumOf(list, 'gross')), '', money(sumOf(list, 'total_deductions')), money(sumOf(list, 'net')), money(sumOf(list.map(s => ({ n: bal(s).balance })), 'n')), ''])
           : empty(runType === 'Salary' ? `No pay run for ${monthName(month)} yet. Create one from your active employees.` : `Nothing in a separate run for ${monthName(month)}. Open a record under Leave and tickets and choose Pay in a separate run.`)];

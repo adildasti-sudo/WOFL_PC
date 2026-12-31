@@ -11,6 +11,8 @@ const sum = a => a.reduce((t, x) => t + (+x || 0), 0);
 let oweOpen = '', owed, plan, dayPick = '', setup, sales, bank, suppliers, bills, cheques, statements, month = '', channelPick = '', checkAccount = '', report = 'Profit and loss', budget, planMonth = '', planView = 'Summary', tab = 'Home';
 let drill = ''; // the Home figure that is opened
 let moved = null; // last drag on the Monthly tab, kept for Undo
+let erpCore = { loaded: false, error: '', company: null, branches: [], departments: [], roles: [], permissions: [], userRoles: [], approvalRules: [] };
+let coreRuleEdit = null;
 
 // Petty Cash project: reuses the admin sign-in made on the Admin page
 const pc = window.supabase.createClient(window.WOFL_CLOUD.url, window.WOFL_CLOUD.anonKey, { auth: { storageKey: 'wofl-petty-cash-auth', detectSessionInUrl: false } });
@@ -251,6 +253,16 @@ const accountField = label => {
   i.add(new Option('—', ''));
   for (const c of open) i.add(new Option(accountName(c), c));
   return [el, i];
+};
+const impactHint = (category, branch, direction) => {
+  const note = h('p', { className: 'erp-impact', role: 'status' });
+  const update = () => {
+    const account = category.value || 'Uncategorised';
+    const site = branch?.value || 'Company-wide';
+    note.textContent = `${direction?.value || 'Entry'} → ${account} · branch: ${site}. This choice changes the P&L / cashflow classification immediately.`;
+  };
+  [category, branch, direction].filter(Boolean).forEach(i => i.addEventListener('change', update)); update();
+  return note;
 };
 const accountTypes = () => [...new Set(['Expense', 'Cost of Goods Sold', 'Income', 'Bank', 'Other Current Asset', 'Fixed Asset', 'Other Asset', 'Accounts Payable', 'Other Current Liability', 'Equity', 'Non-Posting', ...Object.values(setup.account_info || {}).map(a => a.type).filter(Boolean)])];
 function chartOfAccounts(row) {
@@ -1421,6 +1433,8 @@ function vendorBills(vendor, row, po) {
 }
 
 const screens = {
+  Company: () => companyScreen(),
+  Administration: () => administrationScreen(),
   'Sign documents': () => window.WoflSign({ h, sb }),
   Payroll: () => window.WoflPayroll({ h, ok, field, table, money, today, pc, desk: { sb, saveSetup, reload, setup: () => setup,
     // the monthly cashflow's daily balances, with the payroll screen's unsaved lines applied
@@ -1868,7 +1882,10 @@ const screens = {
       day.value = !last ? today() : left || next > today() ? last : next;
       branch.value = left && last ? left : recent[0] || open[0] || '';
     }
-    const f = form([h('div', { className: 'grid', oninput: add }, dl, bl, inputs.map(x => x[1]), nl), total], async () => {
+    const impact = h('p', { className: 'erp-impact' });
+    const updateImpact = () => { impact.textContent = `Sales → revenue by channel; branch: ${branch.value || 'Company-wide'}. Commission rates are applied from Company setup.`; };
+    branch.addEventListener('change', updateImpact); updateImpact();
+    const f = form([h('p', { className: 'erp-transparency' }, 'Posting preview'), impact, h('div', { className: 'grid', oninput: add }, dl, bl, inputs.map(x => x[1]), nl), total], async () => {
       const amounts = Object.fromEntries(inputs.filter(x => +x[2].value).map(x => [x[0], +x[2].value]));
       if (!day.value || !branch.value || !Object.keys(amounts).length) throw new Error('Enter a date, a branch and at least one amount.');
       await write('cd_sales', { day: day.value, branch: branch.value, amounts, notes: notes.value || null }, row?.id);
@@ -1978,7 +1995,7 @@ const screens = {
       amount.value = row.money_in || row.money_out;
     } else day.value = today();
     direction(); if (row && way.disabled === false) way.value = row.money_in ? 'In' : 'Out';
-    const f = form(h('div', { className: 'grid' }, dl, al, tl, wl, ml, cl, sl, pl, rl, bl, nl, names), async () => {
+    const f = form(h('div', {}, h('p', { className: 'erp-transparency' }, 'Posting preview'), impactHint(category, site, way), h('div', { className: 'grid' }, dl, al, tl, wl, ml, cl, sl, pl, rl, bl, nl, names)), async () => {
       if (!day.value || !(+amount.value > 0)) throw new Error('Enter a date and an amount.');
       await write('cd_bank', { day: day.value, account: account.value, type: type.value, category: category.value || null, site: site.value || null, payee: payee.value || null,
         money_in: way.value === 'In' ? +amount.value : null, money_out: way.value === 'Out' ? +amount.value : null, stmt_date: stmt.value || null, ref: ref.value || null, notes: notes.value || null }, row?.id);
@@ -2679,13 +2696,126 @@ function healthCheck() {
     h('div', { className: 'bar' }, h('button', { type: 'button', className: 'main', onclick: keep }, 'Save copy'), copy ? h('button', { type: 'button', onclick: check }, 'Compare') : ''), result),
     ...replace, h('h3', {}, `${items.length} item(s) to tidy`), items.length ? table([['Area', x => x.area], ['Name', x => x.name], ['Problem', x => x.problem], ['', x => x.area === 'Branch' ? '' : fix(x)]], items) : h('p', {}, 'Everything is linked.')];
 }
+
+// ERP control-plane reads stay small and lazy. Existing Cash Desk tables remain
+// untouched, so this screen can be shipped before the ledger migration.
+const coreDb = () => sb.schema('core');
+async function loadCore() {
+  try {
+    const read = (table, order) => coreDb().from(table).select('*').order(order, { ascending: true });
+    const [company, branches, departments, roles, permissions, userRoles, approvalRules] = await Promise.all([
+      read('company', 'id'), read('branches', 'name'), read('departments', 'name'), read('roles', 'code'),
+      read('permissions', 'code'), read('user_roles', 'created_at'),
+      sb.schema('core').from('approval_rules').select('*').order('document_type').order('min_amount')
+    ]);
+    erpCore = { loaded: true, error: '', company: company[0] || null, branches, departments, roles, permissions, userRoles, approvalRules };
+  } catch (e) {
+    erpCore = { ...erpCore, loaded: false, error: e.message || String(e) };
+  }
+  return erpCore;
+}
+const coreForm = (body, save) => {
+  const msg = h('span', { className: 'msg', role: 'status' }), btn = h('button', { className: 'main' }, 'Save');
+  const f = h('form', { className: 'card' }, body, h('div', { className: 'bar' }, btn, msg));
+  f.onsubmit = async e => {
+    e.preventDefault(); btn.disabled = true; msg.textContent = 'Saving…';
+    try { await save(); await loadCore(); draw(); }
+    catch (err) { msg.textContent = err.message || String(err); btn.disabled = false; }
+  };
+  return f;
+};
+const coreSelect = (label, options) => {
+  const i = h('select', {}, options.map(([value, text]) => new Option(text, value)));
+  return [h('label', {}, label, i), i];
+};
+const coreNotice = () => h('div', { className: 'card erp-notice' },
+  h('b', {}, 'ERP foundation is not connected yet'),
+  h('p', {}, erpCore.error || 'Run app23.sql and app24.sql in the Finance Desk Supabase project, then expose the core and procurement schemas in the Data API.'),
+  h('p', { className: 'msg' }, 'Your existing Cash Desk records and sign-in remain available while this foundation is staged.'));
+const roleName = code => erpCore.roles.find(r => r.code === code)?.name || code;
+const branchName = id => erpCore.branches.find(b => b.id === id)?.name || 'All branches';
+const documentName = type => ({ bill: 'Bill', payment: 'Payment', purchase_request: 'Purchase request', purchase_order: 'Purchase order', journal: 'Journal', payroll: 'Payroll', petty_topup: 'Petty cash top-up', petty_claim: 'Petty cash claim' }[type] || type);
+
+function branchEditor(row) {
+  const [cl, code] = field('Branch code'), [nl, name] = field('Branch name'), [al, address] = field('Address'), [ol, opened] = field('Opened on', 'date');
+  setValues([[code, row?.code], [name, row?.name], [address, row?.address?.label || row?.address?.street || ''], [opened, row?.opened_on || '']]);
+  return coreForm([h('h3', {}, row ? 'Edit branch' : 'Add branch'), h('div', { className: 'grid' }, cl, nl, al, ol)], async () => {
+    const n = name.value.trim(), c = code.value.trim().toUpperCase();
+    if (!n || !c) throw new Error('Enter a branch code and name.');
+    const payload = { company_id: 1, code: c, name: n, address: address.value.trim() ? { label: address.value.trim() } : {}, opened_on: opened.value || null };
+    if (row) ok(await coreDb().from('branches').update(payload).eq('id', row.id));
+    else ok(await coreDb().from('branches').insert(payload));
+  });
+}
+
+function departmentEditor(row) {
+  const [cl, code] = field('Department code'), [nl, name] = field('Department name');
+  setValues([[code, row?.code], [name, row?.name]]);
+  return coreForm([h('h3', {}, row ? 'Edit department' : 'Add department'), h('div', { className: 'grid' }, cl, nl)], async () => {
+    const n = name.value.trim(), c = code.value.trim().toUpperCase();
+    if (!n || !c) throw new Error('Enter a department code and name.');
+    if (row) ok(await coreDb().from('departments').update({ code: c, name: n }).eq('id', row.id));
+    else ok(await coreDb().from('departments').insert({ company_id: 1, code: c, name: n }));
+  });
+}
+
+function companyScreen() {
+  const co = erpCore.company || {};
+  const intro = h('section', { className: 'erp-hero' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Company administration'), h('h2', {}, co.trade_name || setup.company?.name || 'WOFL ERP'), h('p', {}, 'One legal entity, multiple branches, and a single control plane for Finance Desk.')), h('div', { className: 'erp-hero-stat' }, h('b', {}, `${erpCore.branches.length}`), h('span', {}, 'branches')));
+  if (!erpCore.loaded) return [intro, coreNotice()];
+  const [ll, legal] = field('Legal name'), [tl, trade] = field('Trading name'), [cl, currency] = field('Currency'), [zl, timezone] = field('Timezone'), [fl, fy] = field('Financial year starts', 'date');
+  setValues([[legal, co.legal_name], [trade, co.trade_name], [currency, co.currency_code || 'AED'], [timezone, co.timezone || 'Asia/Dubai'], [fy, co.financial_year_start || `${new Date().getFullYear()}-01-01`]]);
+  const companyForm = coreForm([h('h3', {}, 'Legal entity settings'), h('p', { className: 'msg' }, 'These values are shared by reports, documents and the future ledger.'), h('div', { className: 'grid' }, ll, tl, cl, zl, fl)], async () => {
+    if (!legal.value.trim() || !trade.value.trim()) throw new Error('Enter both legal and trading names.');
+    ok(await coreDb().from('company').update({ legal_name: legal.value.trim(), trade_name: trade.value.trim(), currency_code: currency.value.trim().toUpperCase(), timezone: timezone.value.trim(), financial_year_start: fy.value || null }).eq('id', 1));
+  });
+  const branchRows = erpCore.branches.map(b => ({ ...b, state: h('span', { className: 'status-badge ' + (b.active ? 'good' : 'muted') }, b.active ? 'Active' : 'Inactive'), action: h('button', { type: 'button', onclick: () => { const card = document.getElementById('branch-editor'); card.replaceChildren(branchEditor(b)); card.scrollIntoView({ behavior: 'smooth', block: 'center' }); } }, 'Edit') }));
+  const branchTable = table([['Branch', r => r.name], ['Code', r => r.code], ['Status', r => r.state], ['Address', r => r.address?.label || '—'], ['', r => r.action]], branchRows);
+  const departments = erpCore.departments.map(d => ({ ...d, action: h('button', { type: 'button', onclick: () => { const card = document.getElementById('department-editor'); card.replaceChildren(departmentEditor(d)); card.scrollIntoView({ behavior: 'smooth', block: 'center' }); } }, 'Edit') }));
+  const branchHeading = h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Organisation'), h('h3', {}, 'Branches'), h('p', {}, 'Branch is optional on transactions; use it when operational ownership matters.')));
+  const departmentHeading = h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'People structure'), h('h3', {}, 'Departments'), h('p', {}, 'Keep department master data ready for approvals and reporting.')));
+  return [intro, companyForm, h('div', { className: 'admin-grid' }, h('section', {}, branchHeading, branchTable, h('div', { id: 'branch-editor' }, branchEditor()), departmentHeading, table([['Code', r => r.code], ['Department', r => r.name], ['', r => r.action]], departments), h('div', { id: 'department-editor' }, departmentEditor())))];
+}
+
+function approvalRuleEditor(row) {
+  const types = ['bill', 'payment', 'purchase_request', 'purchase_order', 'journal', 'payroll', 'petty_topup', 'petty_claim'];
+  const [dl, type] = coreSelect('Document type', types.map(x => [x, documentName(x)]));
+  const [bl, branch] = coreSelect('Branch scope', [['', 'All branches'], ...erpCore.branches.map(x => [x.id, x.name])]);
+  const [rl, role] = coreSelect('Approver role', erpCore.roles.filter(x => x.active).map(x => [x.code, x.name]));
+  const [minl, min] = field('Minimum amount', 'number'), [maxl, max] = field('Maximum amount (blank = no limit)', 'number'), [sl, sequence] = field('Approval step', 'number');
+  setValues([[type, row?.document_type || 'bill'], [branch, row?.branch_id || ''], [role, row?.approver_role || erpCore.roles[0]?.code], [min, row?.min_amount ?? 0], [max, row?.max_amount ?? ''], [sequence, row?.sequence_no || 1]]);
+  return coreForm([h('h3', {}, row ? 'Edit approval rule' : 'Add approval rule'), h('p', {}, 'Rules are configuration only in this phase. The posting engine will consume them before a document is approved.'), h('div', { className: 'grid' }, dl, bl, rl, minl, maxl, sl)], async () => {
+    const lo = +min.value || 0, hi = max.value === '' ? null : +max.value;
+    if (hi != null && hi < lo) throw new Error('Maximum amount must be greater than or equal to minimum amount.');
+    const payload = { document_type: type.value, branch_id: branch.value || null, approver_role: role.value, min_amount: lo, max_amount: hi, sequence_no: Math.max(1, +sequence.value || 1), active: true };
+    if (row) ok(await sb.schema('core').from('approval_rules').update(payload).eq('id', row.id));
+    else ok(await sb.schema('core').from('approval_rules').insert(payload));
+    coreRuleEdit = null;
+  });
+}
+
+function administrationScreen() {
+  const intro = h('section', { className: 'erp-hero' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Administration'), h('h2', {}, 'Roles, access and approvals'), h('p', {}, 'Control who can work in each area without turning the free-tier project into a second transaction database.')), h('div', { className: 'erp-hero-stat' }, h('b', {}, `${erpCore.userRoles.length}`), h('span', {}, 'assigned users')));
+  if (!erpCore.loaded) return [intro, coreNotice()];
+  const [ul, user] = field('User UUID'), [rl, role] = coreSelect('Role', erpCore.roles.filter(x => x.active).map(x => [x.code, x.name]));
+  const [al, activeState] = coreSelect('Access', [['true', 'Active'], ['false', 'Inactive']]);
+  const roleForm = coreForm([h('h3', {}, 'Assign a role'), h('p', {}, 'Paste the authenticated Supabase user UUID. Email lookup stays server-side and is not copied into the browser.'), h('div', { className: 'grid' }, ul, rl, al)], async () => {
+    if (!/^[0-9a-f-]{36}$/i.test(user.value.trim())) throw new Error('Enter a valid user UUID.');
+    ok(await coreDb().from('user_roles').upsert({ user_id: user.value.trim(), role_code: role.value, active: activeState.value === 'true', assigned_by: me || null }, { onConflict: 'user_id' }));
+  });
+  const userRows = erpCore.userRoles.map(u => ({ ...u, role: roleName(u.role_code), state: h('span', { className: 'status-badge ' + (u.active ? 'good' : 'muted') }, u.active ? 'Active' : 'Inactive') }));
+  const rules = erpCore.approvalRules.map(r => ({ ...r, scope: branchName(r.branch_id), role: roleName(r.approver_role), range: `${money(r.min_amount)} – ${r.max_amount == null ? 'No limit' : money(r.max_amount)}`, state: h('span', { className: 'status-badge ' + (r.active ? 'good' : 'muted') }, r.active ? 'Active' : 'Inactive'), action: h('div', { className: 'row-actions' }, h('button', { type: 'button', onclick: () => { coreRuleEdit = r.id; draw(); } }, 'Edit'), r.active ? h('button', { type: 'button', onclick: async () => { if (!confirm('Deactivate this approval rule?')) return; ok(await sb.schema('core').from('approval_rules').update({ active: false }).eq('id', r.id)); await loadCore(); draw(); } }, 'Deactivate') : '') }));
+  return [intro, h('div', { className: 'admin-grid' }, h('section', {}, roleForm, h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Access control'), h('h3', {}, 'Current role assignments'), h('p', {}, 'Owners and admins can maintain role assignments; transaction posting remains in the existing Finance Desk screens.')), table([['User UUID', r => r.user_id], ['Role', r => r.role], ['Status', r => r.state], ['Assigned', r => r.created_at ? nice(r.created_at.slice(0, 10)) : '—']], userRows))), h('section', {}, coreRuleEdit ? approvalRuleEditor(erpCore.approvalRules.find(r => r.id === coreRuleEdit)) : approvalRuleEditor(), h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Approval matrix'), h('h3', {}, 'Configured approval rules'), h('p', {}, 'Use amount bands and approver roles now; enforcement will be enabled with ledger posting.')), table([['Document', r => documentName(r.document_type)], ['Scope', r => r.scope], ['Amount band', r => r.range], ['Approver', r => r.role], ['Step', r => r.sequence_no], ['Status', r => r.state], ['', r => r.action]], rules))) )];
+}
+
 const NAV_GROUPS = [
   ['Workspace', ['Home']],
   ['Finance Desk', ['Sales', 'Deposit', 'Bank', 'Cheques', 'Aggregators']],
   ['Planning', ['Monthly', 'Plan']],
   ['Procurement', ['Vendors']],
   ['Accounting', ['Accounts', 'Payroll']],
-  ['Control', ['Reports', 'Changes', 'Sign documents']]
+  ['Company', ['Company']],
+  ['Control', ['Reports', 'Changes', 'Sign documents', 'Administration']]
 ];
 const NAV_META = {
   Home: ['Home', 'A clear view of today’s operating position'],
@@ -2699,11 +2829,13 @@ const NAV_META = {
   Vendors: ['Procurement', 'Vendors, bills and purchasing controls'],
   Accounts: ['Accounting', 'Statements, chart of accounts and controls'],
   Payroll: ['People & payroll', 'Payroll runs, wages and employee costs'],
+  Company: ['Company', 'Legal entity, branches and departments'],
   Reports: ['Reports', 'One reporting centre for the business'],
   Changes: ['Audit trail', 'Review changes and approvals'],
-  'Sign documents': ['Documents', 'Sign and track business documents']
+  'Sign documents': ['Documents', 'Sign and track business documents'],
+  Administration: ['Administration', 'Roles, permissions and approval rules']
 };
-const navIcon = name => ({ Home: '⌂', Sales: '↗', Deposit: '⇩', Bank: '▣', Cheques: '✓', Aggregators: '◌', Monthly: '▤', Plan: '◫', Vendors: '◇', Accounts: '◎', Payroll: '♙', Reports: '▥', Changes: '◒', 'Sign documents': '✎' }[name] || '•');
+const navIcon = name => ({ Home: '⌂', Sales: '↗', Deposit: '⇩', Bank: '▣', Cheques: '✓', Aggregators: '◌', Monthly: '▤', Plan: '◫', Vendors: '◇', Accounts: '◎', Payroll: '♙', Company: '⌘', Reports: '▥', Changes: '◒', 'Sign documents': '✎', Administration: '⚙' }[name] || '•');
 function draw(row) {
   if (row instanceof Event) row = undefined;
   cache = null;
@@ -2738,7 +2870,9 @@ async function open() {
   if (!session) return signIn('');
   if (!ok(await sb.from('cashdesk_admins').select('user_id')).length) { await sb.auth.signOut(); return signIn('This account has no Cash Desk access.'); }
   main.replaceChildren(h('p', { className: 'msg', role: 'status' }, 'Loading Finance Desk…'));
-  await reload(); draw();
+  await reload();
+  await loadCore();
+  draw();
 }
 function fail(e) {
   main.replaceChildren(h('p', { className: 'msg' }, 'Could not open: ' + e.message));
