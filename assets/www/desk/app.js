@@ -132,8 +132,9 @@ async function reload() {
     optional(/cd_(plan|owed)/, () => Promise.all([all('cd_plan'), all('cd_owed')]), [null, null]),
     optional(/cd_statements/, () => all('cd_statements'), null)
   ]);
-  [sales, bank] = salesBank;
-  [suppliers, bills, cheques] = vendorTables;
+  const activeRows = rows => (rows || []).filter(r => !r.voided_at);
+  [sales, bank] = salesBank.map(activeRows);
+  [suppliers, bills, cheques] = vendorTables.map(rows => rows && activeRows(rows));
   pos = posRows;
   budget = budgetRows;
   [plan, owed] = planning;
@@ -394,7 +395,7 @@ const table = (cols, rows, pick) => h('div', { className: 'card scroll' + (cols.
   }))));
 
 // shared save / delete bar: blocks double taps, shows database errors, redraws on success
-function form(body, save, remove) {
+function form(body, save, remove, removeLabel = 'Delete') {
   const msg = h('span', { className: 'msg', role: 'status' }), btn = h('button', { className: 'main' }, 'Save');
   const bar = h('div', { className: 'bar' }, btn, msg);
   const f = h('form', { className: 'card' }, body, bar);
@@ -405,8 +406,13 @@ function form(body, save, remove) {
   };
   f.onsubmit = e => { e.preventDefault(); run(save); };
   if (remove) bar.append(h('button', { type: 'button', onclick: () => draw() }, 'Cancel'),
-    h('button', { type: 'button', onclick: e => { if (e.target.textContent === 'Delete') e.target.textContent = 'Tap again to delete'; else run(remove); } }, 'Delete'));
+    h('button', { type: 'button', onclick: e => { if (e.target.textContent === removeLabel) e.target.textContent = `Tap again to ${removeLabel.toLowerCase()}`; else run(remove); } }, removeLabel));
   return f;
+}
+async function voidLegacyEntry(tableName, id) {
+  const reason = prompt('Reason for voiding this record:');
+  if (!reason?.trim()) return;
+  await sb.rpc('cd_void_entries', { p_table: tableName, p_ids: [id], p_reason: reason.trim() }).then(ok);
 }
 // many bank entries at once: a sheet that takes a block copied from Excel, starting at any cell
 function pasteBank() {
@@ -907,7 +913,7 @@ for (const type of ['dragover', 'drop']) addEventListener(type, e => {
 
 // a list with ticks to delete several entries at once
 const ticks = { cd_bank: new Set(), cd_sales: new Set() }, showAll = {};
-function tickList({ name, all: entries, latest, cols, totals, warning, locked = () => false, rowActions }) {
+function tickList({ name, all: entries, latest, cols, totals, warning, locked = () => false, rowActions, voidEntries = false }) {
   const rows = (showAll[name] ? [...entries] : entries.slice(-latest)).reverse(), open = rows.filter(r => !locked(r)), chosenIds = ticks[name], boxes = new Map();
   for (const id of chosenIds) if (!open.some(r => r.id === id)) chosenIds.delete(id);
   const info = h('span'), warn = h('p', { className: 'msg' }), msg = h('span', { className: 'msg', role: 'status' });
@@ -917,7 +923,7 @@ function tickList({ name, all: entries, latest, cols, totals, warning, locked = 
     info.textContent = chosen.length ? `${chosen.length} selected · ${totals(chosen)}` : '';
     warn.textContent = warning(chosen, rows);
     all.textContent = open.length && chosen.length === open.length ? 'Clear selection' : 'Select all shown';
-    del.textContent = 'Delete selected'; del.disabled = !chosen.length;
+  del.textContent = voidEntries ? 'Void selected' : 'Delete selected'; del.disabled = !chosen.length;
   };
   all.onclick = () => {
     const on = chosenIds.size < open.length;
@@ -925,11 +931,16 @@ function tickList({ name, all: entries, latest, cols, totals, warning, locked = 
     update();
   };
   del.onclick = async () => {
-    if (!del.textContent.startsWith('Tap again')) { del.textContent = `Tap again to delete ${chosenIds.size}`; return; }
-    del.disabled = true; msg.textContent = 'Deleting…';
+    if (!del.textContent.startsWith('Tap again')) { del.textContent = `Tap again to ${voidEntries ? 'void' : 'delete'} ${chosenIds.size}`; return; }
+    del.disabled = true; msg.textContent = voidEntries ? 'Voiding…' : 'Deleting…';
     try {
       const ids = [...chosenIds];
-      for (let from = 0; from < ids.length; from += 500) ok(await sb.from(name).delete().in('id', ids.slice(from, from + 500)));
+      const reason = voidEntries ? prompt('Reason for voiding the selected records:') : null;
+      if (voidEntries && !reason?.trim()) { del.disabled = false; del.textContent = `Void selected`; return; }
+      for (let from = 0; from < ids.length; from += 500) {
+        if (voidEntries) ok(await sb.rpc('cd_void_entries', { p_table: name, p_ids: ids.slice(from, from + 500), p_reason: reason.trim() }));
+        else ok(await sb.from(name).delete().in('id', ids.slice(from, from + 500)));
+      }
       chosenIds.clear(); await reload(); draw();
     } catch (e) { await reload(); draw(); alert(e.message); }
   };
@@ -1502,7 +1513,7 @@ function vendorBills(vendor, row, po) {
       if ([...bills, ...credits].some(b => b.invoice_no === inv.value.trim() && b.id !== row?.id)) throw new Error('This invoice number is already entered.');
       await write('cd_bills', { ...extra, po_no: po?.po_no || row?.po_no || null, day: day.value, invoice_no: inv.value.trim(), supplier: vendor.name, amount: +amount.value, due: due.value || null, branch: branch.value || null, notes: notes.value || null }, row?.id);
       mode = '';
-    }, row && (async () => { ok(await sb.from('cd_bills').delete().eq('id', row.id)); }));
+    }, row && (async () => { await voidLegacyEntry('cd_bills', row.id); } ), 'Void');
     if (row && owing(row) > 0) f.lastChild.append(h('button', { type: 'button', onclick: () => { tab = 'Bank'; draw({ day: today(), account: setup.accounts[0].name, type: 'Supplier payment',
       category: suppliers.find(s => s.name === row.supplier)?.category, site: row.branch, payee: row.supplier, ref: row.invoice_no, money_out: owing(row) }); } }, 'Pay ' + money(owing(row))));
     const list = bills.filter(x => x.supplier === vendor.name).sort((a, b) => (owing(a) <= 0) - (owing(b) <= 0) || dueDate(a).localeCompare(dueDate(b)));
@@ -2009,14 +2020,15 @@ const screens = {
       const amounts = Object.fromEntries(inputs.filter(x => +x[2].value).map(x => [x[0], +x[2].value]));
       if (!day.value || !branch.value || !Object.keys(amounts).length) throw new Error('Enter a date, a branch and at least one amount.');
       await write('cd_sales', { day: day.value, branch: branch.value, amounts, notes: notes.value || null }, row?.id);
-    }, row && (async () => { ok(await sb.from('cd_sales').delete().eq('id', row.id)); }));
+    }, row && (async () => { await voidLegacyEntry('cd_sales', row.id); } ), 'Void');
     day.onchange = branch.onchange = () => { const r = !row && sales.find(s => s.day === day.value && s.branch === branch.value); if (r) draw(r); };
     add();
     return [...importCard, f, ...[lines].flat(), ...tickList({ name: 'cd_sales', all: sales, latest: 120, locked: s => !!s.deposit_ref,
       totals: chosen => `Sales ${money(sum(chosen.map(gross)))}. Their imported checks are deleted too.`,
-      warning: (chosen, rows) => rows.some(s => s.deposit_ref) ? 'Banked entries cannot be ticked. Delete the deposit in Bank first.' : '',
+      warning: (chosen, rows) => rows.some(s => s.deposit_ref) ? 'Banked entries cannot be ticked. Void the deposit in Bank first.' : '',
       cols: [['Date', r => nice(r.day)], ['Branch', r => r.branch], ...setup.channels.filter(c => sales.some(s => s.amounts[c.name])).map(c => [c.name, r => r.amounts[c.name] ? money(r.amounts[c.name]) : '', 1]),
-      ['Total incl. VAT', r => money(gross(r)), 1], ['VAT 5%', r => money(vatOf(gross(r))), 1], ['Excl. VAT', r => money(exVat(gross(r))), 1], ['Deposit', r => r.deposit_ref || '']] })];
+      ['Total incl. VAT', r => money(gross(r)), 1], ['VAT 5%', r => money(vatOf(gross(r))), 1], ['Excl. VAT', r => money(exVat(gross(r))), 1], ['Deposit', r => r.deposit_ref || '']],
+      voidEntries: true })];
   },
   Deposit(row) {
     const rules = { limit: 5, days: 3, ...setup.deposit_rules }, edit = row?.id ? row : null;
@@ -2119,15 +2131,16 @@ const screens = {
       if (!day.value || !(+amount.value > 0)) throw new Error('Enter a date and an amount.');
       await write('cd_bank', { day: day.value, account: account.value, type: type.value, category: category.value || null, site: site.value || null, payee: payee.value || null,
         money_in: way.value === 'In' ? +amount.value : null, money_out: way.value === 'Out' ? +amount.value : null, stmt_date: stmt.value || null, ref: ref.value || null, notes: notes.value || null }, row?.id);
-    }, row?.id && (async () => { ok(await sb.from('cd_bank').delete().eq('id', row.id)); }));
+    }, row?.id && (async () => { await voidLegacyEntry('cd_bank', row.id); }), 'Void');
     const run = Object.fromEntries(setup.accounts.map(a => [a.name, +a.opening])), after = new Map();
     for (const b of bank) after.set(b.id, run[b.account] = (run[b.account] || 0) + (+b.money_in || 0) - (+b.money_out || 0));
     return [...(row ? [] : [...statementImport(), pasteBank()]), f, ...tickList({ name: 'cd_bank', all: bank, latest: 200,
       totals: chosen => `In ${money(sum(chosen.map(r => r.money_in)))} · Out ${money(sum(chosen.map(r => r.money_out)))}`,
-      warning: chosen => chosen.some(r => r.type === 'Cash deposit') ? 'Deleting a cash deposit puts its sales back to "not banked".' : '',
+      warning: chosen => chosen.some(r => r.type === 'Cash deposit') ? 'Voiding a cash deposit releases its sales back to "not banked".' : '',
       cols: [['Date', r => nice(r.day)], ['Account', r => r.account], ['Type', r => r.type], ['Channel', r => r.category], ['In', r => r.money_in && money(r.money_in), 1],
         ['Out', r => r.money_out && money(r.money_out), 1], ['Balance', r => money(after.get(r.id)), 1], ['Payee / notes', r => r.payee || r.notes]],
-      rowActions: r => h('button', { type: 'button', onclick: e => { e.stopPropagation(); openErpAttachments('public', 'cd_bank', r.id, `Documents · ${nice(r.day)} · ${r.payee || r.category || r.type}`); } }, 'Documents') })];
+      rowActions: r => h('button', { type: 'button', onclick: e => { e.stopPropagation(); openErpAttachments('public', 'cd_bank', r.id, `Documents · ${nice(r.day)} · ${r.payee || r.category || r.type}`); } }, 'Documents'),
+      voidEntries: true })];
   },
   Cheques(row) {
     const [dl, day] = field('Cheque date', 'date'), [no, num] = field('Cheque no.'), [pl, payee] = field('Payee'), [al, amount] = field('Amount', 'number');
@@ -2144,7 +2157,7 @@ const screens = {
       if (missing.length) throw new Error('Unknown invoice: ' + missing.join(', '));
       await write('cd_cheques', { lease_type: kind.value || null, expense_from: from.value || null, expense_to: upto.value || null, bill_refs: invs.value.trim() || null, day: day.value, cheque_no: num.value.trim() || null, payee: payee.value.trim(), amount: +amount.value, account: account.value, site: site.value || null,
         category: category.value || null, status: status.value, revised: revised.value || null, notes: notes.value || null }, row?.id);
-    }, row && (async () => { ok(await sb.from('cd_cheques').delete().eq('id', row.id)); }));
+    }, row && (async () => { await voidLegacyEntry('cd_cheques', row.id); }), 'Void');
     if (row && chequeStatus(row) === 'Pending') f.lastChild.append(row.cheque_no ? h('button', { type: 'button', onclick: () => { tab = 'Bank'; draw({ day: today(), account: row.account, type: 'Cheque cleared',
       category: row.category, site: row.site, payee: row.payee, ref: row.cheque_no, money_out: row.amount }); } }, 'Record as cleared') : h('span', {}, 'Save a cheque no. to record clearing'));
     const list = [...cheques].sort((a, b) => (chequeStatus(a) !== 'Pending') - (chequeStatus(b) !== 'Pending') || (a.revised || a.day).localeCompare(b.revised || b.day));
