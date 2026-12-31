@@ -13,6 +13,7 @@ let drill = ''; // the Home figure that is opened
 let moved = null; // last drag on the Monthly tab, kept for Undo
 let erpCore = { loaded: false, error: '', company: null, branches: [], departments: [], roles: [], permissions: [], userRoles: [], approvalRules: [] };
 let erpLedger = { loaded: false, error: '', accounts: [], periods: [] };
+let finAlloc = { loaded: false, error: '', rows: [] };
 let coreRuleEdit = null;
 
 // Petty Cash project: reuses the admin sign-in made on the Admin page
@@ -2125,6 +2126,7 @@ const screens = {
     if (channelPick) out.push(table([['Date', r => nice(r.day)], ['Branch', r => r.branch], ['Booked', r => money(r.booked), 1], ['Statement', r => r.st ? money(r.st.gross) : '', 1],
       ['Over / under', r => r.st ? money(diff(r.st)) : '', 1], ['Status', r => !r.st ? 'Waiting' : Math.abs(r.st.gross - r.booked) > 0.01 ? 'SALES DIFFER' : diff(r.st) > (setup.assumptions?.general.commTol ?? 0.5) ? 'OVERCHARGED' : 'OK']],
       lines.filter(l => l.channel === channelPick && inMonth(l.day)).reverse(), draw));
+    out.push(...settlementAllocationPanel());
     return out;
   },
   'Bank check'() {
@@ -2726,6 +2728,11 @@ async function loadLedger() {
   } catch (e) { erpLedger = { ...erpLedger, loaded: false, error: e.message || String(e) }; }
   return erpLedger;
 }
+async function loadFinAlloc() {
+  try { finAlloc = { loaded: true, error: '', rows: await sb.schema('fin').from('settlement_allocations').select('*').order('created_at', { ascending: false }) }; }
+  catch (e) { finAlloc = { loaded: false, error: e.message || String(e), rows: [] }; }
+  return finAlloc;
+}
 const coreForm = (body, save) => {
   const msg = h('span', { className: 'msg', role: 'status' }), btn = h('button', { className: 'main' }, 'Save');
   const f = h('form', { className: 'card' }, body, h('div', { className: 'bar' }, btn, msg));
@@ -2747,6 +2754,28 @@ const coreNotice = () => h('div', { className: 'card erp-notice' },
 const roleName = code => erpCore.roles.find(r => r.code === code)?.name || code;
 const branchName = id => erpCore.branches.find(b => b.id === id)?.name || 'All branches';
 const documentName = type => ({ bill: 'Bill', payment: 'Payment', purchase_request: 'Purchase request', purchase_order: 'Purchase order', journal: 'Journal', payroll: 'Payroll', petty_topup: 'Petty cash top-up', petty_claim: 'Petty cash claim' }[type] || type);
+function settlementAllocationPanel() {
+  const heading = h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Settlement bridge'), h('h3', {}, 'Match receipts to sales statements'), h('p', {}, 'Allocate each aggregator/card bank receipt to the statement days it covers. The preview shows the remaining unallocated amount before saving.')));
+  if (!finAlloc.loaded) return [heading, h('div', { className: 'card erp-notice' }, h('b', {}, 'Settlement allocation is not connected'), h('p', {}, finAlloc.error || 'Run cashdesk-db/app26.sql after app25.sql to enable receipt-to-statement allocation.'))];
+  const receipts = bank.filter(x => +x.money_in > 0 && /^(aggregator|card) settlement$/i.test(x.type));
+  const statementsById = new Map(statements.map(x => [String(x.id), x]));
+  const allocatedFor = id => sum(finAlloc.rows.filter(x => x.bank_id === id).map(x => x.allocated_amount));
+  const [bl, receipt] = coreSelect('Bank receipt', [['', 'Choose a receipt'], ...receipts.map(x => [String(x.id), `${nice(x.day)} · ${x.category || x.payee || x.type} · AED ${money(x.money_in)}${x.ref ? ` · ${x.ref}` : ''}`])]);
+  const [sl, statement] = coreSelect('Sales statement day', [['', 'Choose a statement'], ...statements.map(x => [String(x.id), `${nice(x.day)} · ${x.branch} · ${x.channel} · Net AED ${money(+x.gross - +x.commission - +x.other)}`])]);
+  const [al, amount] = field('Allocated amount', 'number'), [nl, notes] = field('Notes');
+  const preview = h('p', { className: 'erp-impact' });
+  const refresh = () => { const b = receipts.find(x => String(x.id) === receipt.value), s = statementsById.get(statement.value); amount.value = b && s ? Math.max(0, Math.min(+b.money_in - allocatedFor(b.id), +s.gross - +s.commission - +s.other)) : ''; preview.textContent = b ? `Receipt remaining: AED ${money(+b.money_in - allocatedFor(b.id))}${s ? ` · statement net: AED ${money(+s.gross - +s.commission - +s.other)}` : ''}` : 'Choose a receipt and statement to preview the allocation.'; };
+  receipt.onchange = statement.onchange = refresh; refresh();
+  const save = coreForm([h('h3', {}, 'Allocate receipt'), h('div', { className: 'grid' }, bl, sl, al, nl), preview], async () => {
+    const b = receipts.find(x => String(x.id) === receipt.value), s = statementsById.get(statement.value), v = +amount.value;
+    if (!b || !s || !(v > 0)) throw new Error('Choose a receipt, statement and positive amount.');
+    if (v > +b.money_in - allocatedFor(b.id) + 0.005) throw new Error('The allocation is greater than the receipt balance.');
+    ok(await sb.schema('fin').from('settlement_allocations').insert({ bank_id: b.id, statement_id: s.id, allocated_amount: v, notes: notes.value.trim(), created_by: me || null }));
+    await loadFinAlloc();
+  });
+  const rows = finAlloc.rows.map(x => { const b = bank.find(v => v.id === x.bank_id), s = statementsById.get(String(x.statement_id)); return { ...x, receipt: b ? `${nice(b.day)} · ${b.ref || b.category || b.type}` : x.bank_id, sales: s ? `${nice(s.day)} · ${s.branch} · ${s.channel}` : x.statement_id }; });
+  return [heading, save, rows.length ? table([['Receipt', r => r.receipt], ['Statement / sales', r => r.sales], ['Allocated', r => money(r.allocated_amount), 1], ['Notes', r => r.notes], ['', r => h('button', { type: 'button', onclick: async () => { if (!confirm('Remove this allocation?')) return; ok(await sb.schema('fin').from('settlement_allocations').delete().eq('id', r.id)); await loadFinAlloc(); draw(); } }, 'Remove')]], rows) : h('p', { className: 'msg' }, 'No receipt allocations yet.')];
+}
 
 function branchEditor(row) {
   const [cl, code] = field('Branch code'), [nl, name] = field('Branch name'), [al, address] = field('Address'), [ol, opened] = field('Opened on', 'date');
@@ -2885,6 +2914,7 @@ async function open() {
   await reload();
   await loadCore();
   await loadLedger();
+  await loadFinAlloc();
   draw();
 }
 function fail(e) {

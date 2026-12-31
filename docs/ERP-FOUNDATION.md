@@ -13,7 +13,7 @@ This phase establishes the control layer for Finance Desk without rewriting or d
 
 ## Migration
 
-Run `cashdesk-db/app23.sql`, `cashdesk-db/app24.sql`, and then `cashdesk-db/app25.sql` in the existing Finance Desk Supabase project after `cashdesk-db/app22.sql`.
+Run `cashdesk-db/app23.sql`, `cashdesk-db/app24.sql`, `cashdesk-db/app25.sql`, and then `cashdesk-db/app26.sql` in the existing Finance Desk Supabase project after `cashdesk-db/app22.sql`.
 
 The migration is additive and idempotent. It creates:
 
@@ -24,6 +24,7 @@ The migration is additive and idempotent. It creates:
 - `procurement.vendor_price_history`
 - `core.approval_rules` for amount-band and role-based configuration. The rule editor is live in Administration; enforcement is intentionally enabled with the ledger posting phase.
 - `acct.accounts`, `acct.fiscal_periods`, `acct.journal_entries`, `acct.journal_lines`, and `acct.posting_rules` for the double-entry migration path. Current Cash Desk reports remain unchanged until opening balances and posting date are approved.
+- `fin.settlement_allocations` for explicit bank-receipt-to-aggregator-statement allocation, with no duplicate sales copy.
 
 Existing Finance Desk admins are backfilled as `owner` in `core.user_roles`, and `core.has_permission` also recognises `public.cashdesk_admins` as super-admins, so current access is not cut off. The existing `public.cashdesk_admins` table remains the compatibility gate until role-aware screens are enabled.
 
