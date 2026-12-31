@@ -15,7 +15,7 @@ let erpCore = { loaded: false, error: '', company: null, branches: [], departmen
 let erpLedger = { loaded: false, error: '', accounts: [], periods: [] };
 let finAlloc = { loaded: false, error: '', rows: [] };
 let erpJournal = { loaded: false, error: '', entries: [], lines: [], trial: [] };
-let erpProcurement = { loaded: false, error: '', requests: [], lines: [], prices: [] };
+let erpProcurement = { loaded: false, error: '', requests: [], lines: [], prices: [], orders: [], orderLines: [], receipts: [], receiptLines: [], matches: [] };
 let coreRuleEdit = null;
 
 // Petty Cash project: reuses the admin sign-in made on the Admin page
@@ -2766,12 +2766,17 @@ async function loadFinAlloc() {
 async function loadProcurement() {
   try {
     const db = sb.schema('procurement');
-    const [requests, lines, prices] = await Promise.all([
+    const [requests, lines, prices, orders, orderLines, receipts, receiptLines, matches] = await Promise.all([
       db.from('purchase_requests').select('*').order('created_at', { ascending: false }).limit(250).then(ok),
       db.from('purchase_request_lines').select('*').limit(2000).then(ok),
-      db.from('vendor_price_history').select('*').order('valid_from', { ascending: false }).limit(500).then(ok)
+      db.from('vendor_price_history').select('*').order('valid_from', { ascending: false }).limit(500).then(ok),
+      db.from('purchase_orders').select('*').order('created_at', { ascending: false }).limit(250).then(ok),
+      db.from('purchase_order_lines').select('*').limit(2000).then(ok),
+      db.from('goods_receipts').select('*').order('received_on', { ascending: false }).limit(250).then(ok),
+      db.from('goods_receipt_lines').select('*').limit(2000).then(ok),
+      db.from('order_match_status').select('*').order('po_no').then(ok)
     ]);
-    erpProcurement = { loaded: true, error: '', requests, lines, prices };
+    erpProcurement = { loaded: true, error: '', requests, lines, prices, orders, orderLines, receipts, receiptLines, matches };
   } catch (e) { erpProcurement = { ...erpProcurement, loaded: false, error: e.message || String(e) }; }
   return erpProcurement;
 }
@@ -2962,7 +2967,13 @@ function departmentEditor(row) {
 
 function procurementScreen() {
   const requestLines = erpProcurement.lines || [];
+  const purchaseOrders = erpProcurement.orders || [];
+  const purchaseOrderLines = erpProcurement.orderLines || [];
+  const goodsReceipts = erpProcurement.receipts || [];
+  const goodsReceiptLines = erpProcurement.receiptLines || [];
+  const matchRows = erpProcurement.matches || [];
   const approvals = new Map((erpCore.approvalRequests || []).filter(x => x.document_type === 'purchase_request').map(x => [x.document_id, x]));
+  const orderApprovals = new Map((erpCore.approvalRequests || []).filter(x => x.document_type === 'purchase_order').map(x => [x.document_id, x]));
   const pending = erpProcurement.requests.filter(x => ['submitted', 'draft'].includes(x.status)).length;
   const total = sum(erpProcurement.requests.map(x => x.total_amount));
   const intro = h('section', { className: 'erp-hero' },
@@ -3020,13 +3031,38 @@ function procurementScreen() {
   };
 
   const vendorName = id => (suppliers || []).find(x => String(x.id) === String(id))?.name || (id ? `Vendor ${id}` : 'No vendor');
+  const orderForRequest = id => purchaseOrders.find(x => x.request_id === id && !['cancelled', 'rejected'].includes(x.status));
+  const matchForOrder = id => matchRows.find(x => x.purchase_order_id === id);
+  const receivedForLine = id => goodsReceiptLines.filter(x => x.purchase_order_line_id === id).reduce((n, x) => n + (+x.quantity_received || 0), 0);
   const requestStatus = r => { const a = approvals.get(r.id); return a?.status === 'pending' ? 'Awaiting approval' : r.status; };
-  const requestRows = erpProcurement.requests.map(r => ({ ...r, vendorName: vendorName(r.vendor_id), branch: branchName(r.branch_id), state: h('span', { className: 'status-badge ' + (requestStatus(r) === 'approved' ? 'good' : requestStatus(r) === 'rejected' || requestStatus(r) === 'cancelled' ? 'muted' : 'warn') }, requestStatus(r)), action: h('button', { type: 'button', onclick: () => { const box = main.querySelector('#procurement-request-detail'); const lines = requestLines.filter(x => x.request_id === r.id); box.replaceChildren(h('h3', {}, `${r.request_no} · request lines`), lines.length ? table([['Item', x => x.item_label], ['Description', x => x.description], ['Qty', x => x.quantity, 1], ['Unit', x => x.unit], ['Unit price', x => money(x.estimated_unit_price), 1], ['Net', x => money(x.net_amount), 1], ['VAT', x => money(x.vat_amount), 1]], lines) : h('p', { className: 'msg' }, 'No lines found.')); box.scrollIntoView({ behavior: 'smooth', block: 'center' }); } }, 'View lines') }));
+  const requestRows = erpProcurement.requests.map(r => {
+    const order = orderForRequest(r.id), state = requestStatus(r);
+    const actions = [h('button', { type: 'button', onclick: () => { const box = main.querySelector('#procurement-request-detail'); const lines = requestLines.filter(x => x.request_id === r.id); box.replaceChildren(h('h3', {}, `${r.request_no} · request lines`), lines.length ? table([['Item', x => x.item_label], ['Description', x => x.description], ['Qty', x => x.quantity, 1], ['Unit', x => x.unit], ['Unit price', x => money(x.estimated_unit_price), 1], ['Net', x => money(x.net_amount), 1], ['VAT', x => money(x.vat_amount), 1]], lines) : h('p', { className: 'msg' }, 'No lines found.')); box.scrollIntoView({ behavior: 'smooth', block: 'center' }); } }, 'View lines')];
+    if (state === 'approved' && !order) actions.push(h('button', { type: 'button', onclick: async () => { try { ok(await sb.schema('procurement').rpc('create_purchase_order_from_request', { p_request_id: r.id, p_ordered_on: today(), p_notes: r.notes || null })); await Promise.all([loadProcurement(), loadCore()]); draw(); } catch (e) { alert(e.message || String(e)); } } }, 'Create PO'));
+    return { ...r, vendorName: vendorName(r.vendor_id), branch: branchName(r.branch_id), state: h('span', { className: 'status-badge ' + (state === 'approved' ? 'good' : state === 'rejected' || state === 'cancelled' ? 'muted' : 'warn') }, state), orderNo: order?.po_no || '—', action: h('div', { className: 'row-actions' }, ...actions) };
+  });
   const priceRows = erpProcurement.prices.map(p => ({ ...p, vendorName: vendorName(p.vendor_id) }));
-  return [intro, h('div', { className: 'grid kpi-grid' }, h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'REQUESTS'), h('div', { className: 'big' }, `${erpProcurement.requests.length}`), h('p', {}, `${pending} awaiting approval`)), h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'ESTIMATED VALUE'), h('div', { className: 'big' }, `AED ${money(total)}`), h('p', {}, 'All recorded requests'))), requestForm,
+  const receiveBox = h('div', { id: 'procurement-receipt-editor', className: 'card' }, h('p', { className: 'msg' }, 'Select Receive on an approved purchase order to record goods received.'));
+  const openReceipt = order => {
+    if (order.status !== 'approved') return alert('The purchase order must be approved before goods can be received.');
+    const lines = purchaseOrderLines.filter(x => x.purchase_order_id === order.id).map(x => ({ row: x, outstanding: Math.max(0, (+x.quantity || 0) - receivedForLine(x.id)) })).filter(x => x.outstanding > 0);
+    if (!lines.length) return alert('This purchase order is already fully received.');
+    const [dl, receivedOn] = field('Received on', 'date'), [nl, notes] = field('Delivery note / comments');
+    receivedOn.value = today();
+    const fields = lines.map(({ row, outstanding }) => { const [l, input] = field(`${row.item_label} · outstanding ${outstanding} ${row.unit}`, 'number'); input.step = '0.001'; input.value = outstanding; return { row, input, field: l }; });
+    const msg = h('span', { className: 'msg', role: 'status' });
+    const f = h('form', { className: 'card' }, h('h3', {}, `Receive against ${order.po_no}`), h('p', {}, 'Only the quantity entered is received; the remaining quantity stays outstanding for a later delivery.'), h('div', { className: 'grid' }, dl, nl, ...fields.map(x => x.field)), h('div', { className: 'bar' }, h('button', { className: 'main' }, 'Confirm goods received'), msg));
+    f.onsubmit = async e => { e.preventDefault(); msg.textContent = 'Saving…'; f.querySelector('button.main').disabled = true; try { const linesPayload = fields.filter(x => +x.input.value > 0).map(x => ({ purchase_order_line_id: x.row.id, quantity_received: +x.input.value })); if (!linesPayload.length) throw new Error('Enter at least one received quantity.'); ok(await sb.schema('procurement').rpc('create_goods_receipt', { p_purchase_order_id: order.id, p_received_on: receivedOn.value || today(), p_notes: notes.value.trim(), p_lines: linesPayload })); await loadProcurement(); draw(); } catch (e2) { msg.textContent = e2.message || String(e2); f.querySelector('button.main').disabled = false; } };
+    receiveBox.replaceWith(f); f.id = 'procurement-receipt-editor'; f.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
+  const orderRows = purchaseOrders.map(o => { const match = matchForOrder(o.id), a = orderApprovals.get(o.id), state = a?.status === 'pending' ? 'Awaiting approval' : o.status; return { ...o, vendorName: vendorName(o.vendor_id), branch: branchName(o.branch_id), receiptState: match?.receipt_state || 'No lines', received: `${money(match?.received_qty || 0)} / ${money(match?.ordered_qty || 0)}`, state: h('span', { className: 'status-badge ' + (o.status === 'approved' ? 'good' : o.status === 'rejected' || o.status === 'cancelled' ? 'muted' : 'warn') }, state), action: o.status === 'approved' ? h('button', { type: 'button', onclick: () => openReceipt(o) }, 'Receive') : '' }; });
+  return [intro, h('div', { className: 'grid kpi-grid' }, h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'REQUESTS'), h('div', { className: 'big' }, `${erpProcurement.requests.length}`), h('p', {}, `${pending} awaiting approval`)), h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'ESTIMATED VALUE'), h('div', { className: 'big' }, `AED ${money(total)}`), h('p', {}, 'All recorded requests')), h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'PURCHASE ORDERS'), h('div', { className: 'big' }, `${purchaseOrders.length}`), h('p', {}, `${goodsReceipts.length} goods receipt(s)`))), requestForm,
     h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Control register'), h('h3', {}, 'Purchase requests'), h('p', {}, 'Every request remains traceable to its maker, branch, approval state and estimated cost.'))),
-    requestRows.length ? table([['Request', r => r.request_no], ['Vendor', r => r.vendorName], ['Branch', r => r.branch], ['Required by', r => r.required_by ? nice(r.required_by) : '—'], ['Total', r => money(r.total_amount), 1], ['Status', r => r.state], ['Maker', r => r.requested_by === me ? 'You' : r.requested_by], ['', r => r.action]], requestRows) : h('p', { className: 'msg' }, 'No purchase requests yet.'),
+    requestRows.length ? table([['Request', r => r.request_no], ['Vendor', r => r.vendorName], ['Branch', r => r.branch], ['Required by', r => r.required_by ? nice(r.required_by) : '—'], ['Total', r => money(r.total_amount), 1], ['PO', r => r.orderNo], ['Status', r => r.state], ['Maker', r => r.requested_by === me ? 'You' : r.requested_by], ['', r => r.action]], requestRows) : h('p', { className: 'msg' }, 'No purchase requests yet.'),
     h('div', { id: 'procurement-request-detail', className: 'card' }, h('p', { className: 'msg' }, 'Select View lines to inspect a request without leaving the register.')),
+    h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Order and receipt control'), h('h3', {}, 'Purchase orders'), h('p', {}, 'Approved orders are the source for goods receipts. Partial deliveries remain outstanding and are visible before a bill is matched.'))),
+    orderRows.length ? table([['PO', r => r.po_no], ['Vendor', r => r.vendorName], ['Branch', r => r.branch], ['Total', r => money(r.total_amount), 1], ['Received', r => r.received], ['Receipt state', r => r.receiptState], ['Status', r => r.state], ['', r => r.action]], orderRows) : h('p', { className: 'msg' }, 'No purchase orders yet. Approve a request, then create its PO.'),
+    receiveBox,
     priceForm, h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Price history'), h('h3', {}, 'Vendor price evidence'), h('p', {}, 'Compare the latest known price by vendor, item and effective date before approving a request.'))),
     priceRows.length ? table([['Vendor', r => r.vendorName], ['Item / service', r => r.item_label], ['Unit', r => r.unit], ['Unit price', r => money(r.unit_price), 1], ['Valid from', r => nice(r.valid_from)], ['Source', r => r.source_ref || '—']], priceRows) : h('p', { className: 'msg' }, 'No vendor price evidence yet.')];
 }
