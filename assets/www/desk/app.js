@@ -11,7 +11,7 @@ const sum = a => a.reduce((t, x) => t + (+x || 0), 0);
 let oweOpen = '', owed, plan, dayPick = '', setup, sales, bank, suppliers, bills, cheques, statements, month = '', channelPick = '', checkAccount = '', report = 'Profit and loss', budget, planMonth = '', planView = 'Summary', tab = 'Home';
 let drill = ''; // the Home figure that is opened
 let moved = null; // last drag on the Monthly tab, kept for Undo
-let erpCore = { loaded: false, error: '', company: null, branches: [], departments: [], roles: [], permissions: [], rolePermissions: [], userRoles: [], approvalRules: [], approvalRequests: [] };
+let erpCore = { loaded: false, error: '', company: null, branches: [], departments: [], roles: [], permissions: [], rolePermissions: [], userRoles: [], userBranches: [], approvalRules: [], approvalRequests: [] };
 let erpLedger = { loaded: false, error: '', accounts: [], periods: [] };
 let finAlloc = { loaded: false, error: '', rows: [] };
 let erpJournal = { loaded: false, error: '', entries: [], lines: [], trial: [] };
@@ -2723,13 +2723,13 @@ const coreDb = () => sb.schema('core');
 async function loadCore() {
   try {
     const read = (table, order) => coreDb().from(table).select('*').order(order, { ascending: true }).then(ok);
-    const [company, branches, departments, roles, permissions, rolePermissions, userRoles, approvalRules, approvalRequests] = await Promise.all([
+    const [company, branches, departments, roles, permissions, rolePermissions, userRoles, userBranches, approvalRules, approvalRequests] = await Promise.all([
       read('company', 'id'), read('branches', 'name'), read('departments', 'name'), read('roles', 'code'),
-      read('permissions', 'code'), read('role_permissions', 'role_code'), read('user_roles', 'created_at'),
+      read('permissions', 'code'), read('role_permissions', 'role_code'), read('user_roles', 'created_at'), read('user_branches', 'branch_id'),
       sb.schema('core').from('approval_rules').select('*').order('document_type').order('min_amount').then(ok),
       sb.schema('core').from('approval_requests').select('*').order('submitted_at', { ascending: false }).limit(250).then(ok)
     ]);
-    erpCore = { loaded: true, error: '', company: company[0] || null, branches, departments, roles, permissions, rolePermissions, userRoles, approvalRules, approvalRequests };
+    erpCore = { loaded: true, error: '', company: company[0] || null, branches, departments, roles, permissions, rolePermissions, userRoles, userBranches, approvalRules, approvalRequests };
   } catch (e) {
     erpCore = { ...erpCore, loaded: false, error: e.message || String(e) };
   }
@@ -3171,12 +3171,22 @@ function administrationScreen() {
     ok(await coreDb().from('user_roles').upsert({ user_id: user.value.trim(), role_code: role.value, active: activeState.value === 'true', assigned_by: me || null }, { onConflict: 'user_id' }));
   });
   const userRows = erpCore.userRoles.map(u => ({ ...u, role: roleName(u.role_code), state: h('span', { className: 'status-badge ' + (u.active ? 'good' : 'muted') }, u.active ? 'Active' : 'Inactive') }));
+  const [bul, branchUser] = field('User UUID'), [bll, branch] = coreSelect('Branch', erpCore.branches.filter(x => x.active).map(x => [x.id, x.name]));
+  const branchAssignmentForm = coreForm([h('h3', {}, 'Assign a branch'), h('p', {}, 'Branch access is optional. Add one row for each branch a user may operate; company-wide transactions remain available where the role permits.'), h('div', { className: 'grid' }, bul, bll)], async () => {
+    if (!/^[0-9a-f-]{36}$/i.test(branchUser.value.trim())) throw new Error('Enter a valid user UUID.');
+    if (!branch.value) throw new Error('Choose a branch.');
+    ok(await coreDb().from('user_branches').upsert({ user_id: branchUser.value.trim(), branch_id: branch.value }, { onConflict: 'user_id,branch_id' }));
+  });
+  const branchRows = (erpCore.userBranches || []).map(x => ({ ...x, branch: branchName(x.branch_id), action: h('button', { type: 'button', onclick: async () => { if (!confirm('Remove this branch assignment?')) return; try { ok(await coreDb().from('user_branches').delete().eq('user_id', x.user_id).eq('branch_id', x.branch_id)); await loadCore(); draw(); } catch (e) { alert(e.message || String(e)); } } }, 'Remove') }));
   const rolePermissionRows = erpCore.roles.map(r => ({ role: r.name, permissions: erpCore.rolePermissions.filter(x => x.role_code === r.code).map(x => x.permission_code).join(' · ') || 'No permissions configured' }));
   const rules = erpCore.approvalRules.map(r => ({ ...r, scope: branchName(r.branch_id), role: roleName(r.approver_role), range: `${money(r.min_amount)} – ${r.max_amount == null ? 'No limit' : money(r.max_amount)}`, state: h('span', { className: 'status-badge ' + (r.active ? 'good' : 'muted') }, r.active ? 'Active' : 'Inactive'), action: h('div', { className: 'row-actions' }, h('button', { type: 'button', onclick: () => { coreRuleEdit = r.id; draw(); } }, 'Edit'), r.active ? h('button', { type: 'button', onclick: async () => { if (!confirm('Deactivate this approval rule?')) return; ok(await sb.schema('core').from('approval_rules').update({ active: false }).eq('id', r.id)); await loadCore(); draw(); } }, 'Deactivate') : '') }));
   const pending = erpCore.approvalRequests.filter(r => r.status === 'pending').length;
   const accessPanel = h('details', { className: 'card admin-panel', open: true }, h('summary', {}, `Access control · ${userRows.length} role assignment(s)`), roleForm,
     h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Assignments'), h('h3', {}, 'Current role assignments'), h('p', {}, 'Assign one primary role per user. Existing Finance Desk super admins remain fully enabled.'))),
     userRows.length ? table([['User UUID', r => r.user_id], ['Role', r => r.role], ['Status', r => r.state], ['Assigned', r => r.created_at ? nice(r.created_at.slice(0, 10)) : '—']], userRows) : h('p', { className: 'msg' }, 'No role assignments yet.'),
+    branchAssignmentForm,
+    h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Branch scope'), h('h3', {}, 'User branch assignments'), h('p', {}, 'Use this to attribute operational work and approvals without forcing a branch on every transaction.'))),
+    branchRows.length ? table([['User UUID', r => r.user_id], ['Branch', r => r.branch], ['', r => r.action]], branchRows) : h('p', { className: 'msg' }, 'No branch assignments yet.'),
     h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Permissions'), h('h3', {}, 'Role permission matrix'), h('p', {}, 'Read-only summary of the permissions enforced by the database.'))),
     table([['Role', r => r.role], ['Granted permissions', r => r.permissions]], rolePermissionRows));
   const rulesPanel = h('details', { className: 'card admin-panel', open: !!coreRuleEdit }, h('summary', {}, `Approval rules · ${rules.length} configured`),
