@@ -67,23 +67,30 @@
       return { code: e.employee_code, name: e.employee_name, estimate: !slip,
         amount: slip ? +slip.net : ['basic', 'housing', 'transport', 'other'].reduce((t, k) => t + cents(e[k]), 0) / 100 };
     });
-    const branchEdits = {};
-    const branchOptions = [...new Set((desk.setup().branches || []).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+    const branchEdits = {}, branchIdEdits = {};
+    const erpBranches = (desk.branches?.() || []).filter(b => b.active !== false);
+    const branchOptions = erpBranches.length ? erpBranches.map(b => [b.id, b.name]) : [...new Set((desk.setup().branches || []).filter(Boolean))].sort((a, b) => a.localeCompare(b));
     (async () => {
       const { data, error } = await desk.sb.from('cd_setup').select('*').eq('key', 'salary_plan');
       if (error) throw error;
       const saved = data[0]?.value || {}, plan = forMonth(saved, month), totals = h('div', {});
-      const listed = () => rows.map(r => ({ ...r, branch: branchEdits[r.code] ?? (staff.find(e => e.employee_code === r.code)?.branch || ''), batch: plan.batch[r.code] || 0 }));
+      const listed = () => rows.map(r => {
+        const employee = staff.find(e => e.employee_code === r.code) || {};
+        const existingId = employee.erp_branch_id || erpBranches.find(b => String(b.name).trim().toLowerCase() === String(employee.branch || '').trim().toLowerCase())?.id || '';
+        const branchId = branchIdEdits[r.code] ?? existingId;
+        const branch = branchEdits[r.code] ?? (erpBranches.find(b => String(b.id) === String(branchId))?.name || employee.branch || '');
+        return { ...r, branch, branchId, batch: plan.batch[r.code] || 0 };
+      });
       const wanted = () => entries(month, label, plan.date, summary(listed()));
       const save = async () => {
         const list = listed(), unassigned = list.filter(r => r.batch && !r.branch);
         if (unassigned.length) throw new Error(`Assign a cost branch for: ${unassigned.map(r => r.name).join(', ')}.`);
         for (const r of list) {
           const employee = staff.find(e => e.employee_code === r.code);
-          if (pc && employee && (employee.branch || '') !== r.branch) {
-            const result = await pc.from('pay_employees').update({ branch: r.branch || null }).eq('id', employee.id);
+          if (pc && employee && ((employee.branch || '') !== r.branch || (employee.erp_branch_id || '') !== (r.branchId || ''))) {
+            const result = await pc.from('pay_employees').update({ branch: r.branch || null, erp_branch_id: r.branchId || null }).eq('id', employee.id);
             if (result.error) throw result.error;
-            employee.branch = r.branch || null;
+            employee.branch = r.branch || null; employee.erp_branch_id = r.branchId || null;
           }
         }
         saved.months = { ...saved.months, [month]: plan };
@@ -133,7 +140,7 @@
       const branchPick = r => {
         const s = h('select', { ariaLabel: `Cost branch for ${r.name}`, onchange: () => { branchEdits[r.code] = s.value; changed(); } },
           [['', 'Choose branch'], ...branchOptions].map(v => Array.isArray(v) ? new Option(v[1], v[0]) : new Option(v, v)));
-        s.value = r.branch || ''; return s;
+        s.value = r.branchId || (erpBranches.length ? '' : r.branch) || ''; s.onchange = () => { branchIdEdits[r.code] = s.value; branchEdits[r.code] = erpBranches.find(b => String(b.id) === String(s.value))?.name || s.value; changed(); }; return s;
       };
       const file = h('input', { type: 'file', accept: '.xlsx', hidden: true, ariaLabel: 'Import batches from the salary workbook', onchange: () => file.files[0] && run(async () => {
         await window.woflLoadXlsx();

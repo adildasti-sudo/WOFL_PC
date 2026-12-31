@@ -333,14 +333,15 @@
       const pair = bankPair(e.bank, e.routing_code, 'Bank routing code (9 digits)');
       const contact = of([['iban', 'IBAN or salary card number'], ['mol_id', 'MOHRE person ID (14 digits)'], ['phone', 'Phone', 'tel'], ['email', 'Email', 'email']]);
       const [ul, user] = field('App user (receives payslip)', '', []), [sl, state] = field('Status', '', ['Active', 'Inactive']);
-      const branches = desk?.setup?.()?.branches || [];
+      const erpBranches = (desk?.branches?.() || []).filter(b => b.active !== false);
+      const branches = erpBranches.length ? erpBranches.map(b => b.name) : (desk?.setup?.()?.branches || []);
       const [brl, branch] = field('Cost branch', '', ['', ...branches]);
       user.add(new Option('—', '')); users.forEach(u => user.add(new Option(u.email, u.user_id)));
       user.value = e.recipient || ''; state.value = e.active === false ? 'Inactive' : 'Active';
       const [fl, firm] = field('Employer (MOL ID)', '', []);
       firm.add(new Option('Not set', '')); employers.forEach(c => firm.add(new Option(`${c.name} (${c.employer_id})`, c.id)));
       firm.value = e.employer || '';
-      branch.value = e.branch || '';
+      branch.value = erpBranches.find(b => String(b.id) === String(e.erp_branch_id))?.name || e.branch || '';
       if (e.id) job[0][2].readOnly = true;
       job[2][2].setAttribute('list', 'pr-titles');
       const docs = of([...DOCS.flatMap(([no, expiry, label]) => [...(no ? [[no, `${label} number`]] : []), [expiry, `${label} expiry`, 'date']]), ['ticket_amount', 'Air ticket a year (estimate, AED)', 'number']]);
@@ -350,6 +351,7 @@
           row.employee_code = (row.employee_code || '').toUpperCase(); row.recipient = user.value || null; row.active = state.value === 'Active';
           row.bank = pair.bank.value || null; row.routing_code = pair.code.value.trim() || null;
           row.branch = branch.value || null;
+          row.erp_branch_id = erpBranches.find(b => String(b.name).trim().toLowerCase() === String(branch.value).trim().toLowerCase())?.id || null;
           if (employersReady) row.employer = firm.value || null;
           if (!row.employee_code || !row.employee_name) throw new Error('Type the employee ID and name.');
           ok(await (e.id ? pc.from('pay_employees').update(row).eq('id', e.id) : pc.from('pay_employees').insert(row)));
@@ -519,7 +521,7 @@
       const createRun = async () => {
         const have = new Set(list.map(s => s.employee_code));
         const rows = staff.filter(e => e.active && !have.has(e.employee_code) && (!e.join_date || e.join_date <= `${month}-${days}`)).map(e => {
-          return { employee_code: e.employee_code, employee_name: e.employee_name, designation: e.designation, branch: e.branch || null, period,
+          return { employee_code: e.employee_code, employee_name: e.employee_name, designation: e.designation, branch: e.branch || null, erp_branch_id: e.erp_branch_id || null, period,
             pay_date: `${month}-${Math.min(27, days)}`, recipient: e.recipient,
             lop_days: e.join_date && e.join_date.startsWith(month) ? +e.join_date.slice(8) - 1 : 0,
             earnings: PAY.filter(([k]) => +e[k]).map(([k, label]) => ({ label, amount: +e[k] })),
@@ -583,7 +585,43 @@
             msg.textContent = 'Draft payroll journal created. Open Journal to review and post it.'; form.querySelector('button.main').disabled = false;
           } catch (e) { msg.textContent = e.message || String(e); form.querySelector('button.main').disabled = false; }
         };
-        return h('details', { className: 'card', open: false }, h('summary', {}, 'Finance Desk ledger handoff'), form);
+        const openPaymentLink = async () => {
+          try {
+            const [accruals, accounts, banks, cheques, links] = await Promise.all([
+              desk.sb.schema('acct').from('journal_entries').select('id,entry_date,branch_id,description,source_id').eq('source_schema', 'payroll').eq('source_table', 'payslips').eq('status', 'posted').order('entry_date', { ascending: false }).limit(200),
+              desk.sb.schema('acct').from('accounts').select('id,code,name,account_type').in('account_type', ['liability', 'control']).eq('active', true).order('code'),
+              desk.sb.from('cd_bank').select('id,day,payee,ref,money_out').gt('money_out', 0).order('day', { ascending: false }).limit(1000),
+              desk.sb.from('cd_cheques').select('id,day,revised,payee,cheque_no,amount,status').not('status', 'in', '(Returned,Cancelled)').order('day', { ascending: false }).limit(1000),
+              desk.sb.schema('acct').from('payroll_payment_links').select('bank_id,cheque_id')
+            ]);
+            if (accruals.error) throw accruals.error; if (accounts.error) throw accounts.error; if (banks.error) throw banks.error; if (cheques.error) throw cheques.error; if (links.error) throw links.error;
+            const usedBank = new Set((links.data || []).map(x => String(x.bank_id)).filter(Boolean)), usedCheque = new Set((links.data || []).map(x => String(x.cheque_id)).filter(Boolean));
+            const sourceRows = [
+              ...(banks.data || []).filter(x => !usedBank.has(String(x.id))).map(x => ({ ...x, key: `b:${x.id}`, label: `Bank · ${nice(x.day)} · ${x.payee || x.ref || 'Outflow'} · AED ${money(x.money_out)}` })),
+              ...(cheques.data || []).filter(x => !usedCheque.has(String(x.id))).map(x => ({ ...x, key: `c:${x.id}`, label: `Cheque · ${nice(x.revised || x.day)} · ${x.payee || x.cheque_no || 'Cheque'} · AED ${money(x.amount)}` }))
+            ];
+            if (!accruals.data?.length) return alert('There are no posted payroll accruals to settle. Create and post the monthly accrual first.');
+            if (!sourceRows.length) return alert('There are no unmatched bank outflows or cheques available for payroll.');
+            const [al, accrual] = choice(h, 'Posted payroll accrual', (accruals.data || []).map(x => [x.id, `${nice(x.entry_date)} · ${x.description || x.source_id}`]));
+            const [sl, source] = choice(h, 'Bank outflow or cheque', sourceRows.map(x => [x.key, x.label]));
+            const [pl, payable] = choice(h, 'Payable account to settle', (accounts.data || []).map(x => [x.id, `${x.code} · ${x.name}`]));
+            const [ml, amountInput] = field('Amount (AED)', 'number'); amountInput.min = '0.01'; amountInput.step = '0.01'; amountInput.value = '';
+            const status = h('span', { className: 'msg', role: 'status' });
+            const form = h('form', { className: 'pr-action' }, h('p', {}, 'Select the posted payroll accrual and the exact bank or cheque evidence. The source cannot be linked twice.'), h('div', { className: 'grid' }, al, sl, pl, ml), status);
+            form.onsubmit = async event => {
+              event.preventDefault(); status.textContent = 'Posting payment…'; form.querySelector('button.main').disabled = true;
+              try {
+                const src = sourceRows.find(x => x.key === source.value); if (!src) throw new Error('Choose a payment source.');
+                const payload = { p_accrual_journal_id: accrual.value, p_bank_id: src.key.startsWith('b:') ? +src.id : null, p_cheque_id: src.key.startsWith('c:') ? +src.id : null, p_amount: +amountInput.value || null, p_payable_account_id: payable.value || null };
+                ok(await desk.sb.schema('acct').rpc('post_payroll_payment', payload));
+                status.textContent = 'Payroll payment posted and linked in the Journal.';
+                setTimeout(() => box.querySelector('.pr-shade')?.remove(), 700);
+              } catch (e) { status.textContent = e.message || String(e); form.querySelector('button.main').disabled = false; }
+            };
+            drawer('Link payroll payment', form, [button('Post payment', () => form.requestSubmit(), 'main'), button('Cancel', () => box.querySelector('.pr-shade')?.remove())]);
+          } catch (e) { alert(e.message || String(e)); }
+        };
+        return h('details', { className: 'card', open: false }, h('summary', {}, 'Finance Desk ledger handoff'), form, button('Link bank payment to posted payroll', openPaymentLink, 'secondary'));
       };
       return [
         h('div', { className: 'pr-toolbar' }, h('div', { className: 'pr-seg' }, ['Salary', 'Separate'].map(t => button(`${t} run`, () => go(() => { runType = t; }), t === runType ? 'sel' : ''))), h('div', { className: 'pr-month' }, button('‹', () => shift(-1)), pick, button('›', () => shift(1))), badge(state),

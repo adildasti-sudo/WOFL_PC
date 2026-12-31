@@ -10,6 +10,12 @@
 
   const now = new Date(), thisMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
   host.insertAdjacentHTML('beforeend', `
+    <div class="adm-card" data-payroll-access>
+      <h2>Payroll access</h2>
+      <p class="sub">Payroll data is separate from general Petty Cash administration. Super admins keep full access; grant payroll access only to the people who prepare or review salaries.</p>
+      <div class="adm-table-wrap"><table class="adm-table"><thead><tr><th>Account</th><th>Access</th><th>Active</th><th></th></tr></thead><tbody data-access-rows><tr><td colspan="4">Loading payroll access…</td></tr></tbody></table></div>
+      <p class="adm-log" role="status" data-access-status></p>
+    </div>
     <div class="adm-card ps-register">
       <div class="ps-head"><label class="adm-f"><span>Month</span><input type="month" data-month value="${thisMonth}"></label>
         <button type="button" class="btn btn-primary" data-act="new">New payslip</button></div>
@@ -45,6 +51,7 @@
     </form>`);
   const q = (s) => host.querySelector(s), form = q('[data-form]'), F = (n) => form.elements[n];
   const say = (t) => { q('[data-status]').textContent = t; };
+  const accessRows = q('[data-access-rows]'), accessSay = (t) => { q('[data-access-status]').textContent = t; };
   const period = () => `${q('[data-month]').value || thisMonth}-01`;
   const inMonth = () => all.filter((s) => s.period === period());
   // The most recent payslip of each employee: the source for suggestions and copying.
@@ -120,6 +127,40 @@
     const people = q('#psPeople'); people.textContent = '';
     latest(all).forEach((s) => people.append(new Option(s.employee_code, s.employee_name)));
     draw();
+    await loadAccess();
+  }
+
+  async function loadAccess() {
+    const [p, a] = await Promise.all([
+      sb.from('profiles').select('user_id,email,is_admin,approved').eq('approved', true).order('email'),
+      sb.from('payroll_access').select('user_id,access,active')
+    ]);
+    if (p.error || a.error) {
+      accessRows.innerHTML = '<tr><td colspan="4">Run supabase/phase32.sql to enable payroll-specific access.</td></tr>';
+      return;
+    }
+    const assigned = new Map((a.data || []).map((x) => [x.user_id, x]));
+    accessRows.textContent = '';
+    (p.data || []).filter((u) => !u.is_admin).forEach((u) => {
+      const current = assigned.get(u.user_id) || { access: 'viewer', active: false };
+      const tr = document.createElement('tr');
+      const who = document.createElement('td'); who.textContent = u.email || u.user_id; tr.append(who);
+      const level = document.createElement('select'); level.className = 'adm-select'; level.innerHTML = '<option value="viewer">Viewer</option><option value="manager">Manager</option>'; level.value = current.access;
+      const levelCell = document.createElement('td'); levelCell.append(level); tr.append(levelCell);
+      const active = document.createElement('input'); active.type = 'checkbox'; active.checked = !!current.active;
+      const activeCell = document.createElement('td'); activeCell.append(active); tr.append(activeCell);
+      const save = document.createElement('button'); save.type = 'button'; save.className = 'btn btn-small btn-primary'; save.textContent = 'Save';
+      save.onclick = async () => {
+        save.disabled = true;
+        const result = active.checked
+          ? await sb.from('payroll_access').upsert({ user_id: u.user_id, access: level.value, active: true })
+          : await sb.from('payroll_access').update({ active: false }).eq('user_id', u.user_id);
+        save.disabled = false;
+        accessSay(result.error ? result.error.message : `${u.email || 'User'} payroll access updated.`);
+      };
+      const actionCell = document.createElement('td'); actionCell.append(save); tr.append(actionCell); accessRows.append(tr);
+    });
+    if (!accessRows.children.length) accessRows.innerHTML = '<tr><td colspan="4">All approved accounts are super admins.</td></tr>';
   }
 
   // Choosing a known employee fills everything from their last payslip.

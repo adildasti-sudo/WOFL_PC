@@ -59,7 +59,7 @@ async function loadPetty() {
       for (let from = 0; ; from += 1000) { const rows = ok(await pc.from(name).select(cols).order('id').range(from, from + 999)); out.push(...rows); if (rows.length < 1000) return out; }
     };
     const { session } = ok(await pc.auth.getSession());
-    wageData = session && ok(await pc.rpc('is_admin')) ? { slips: await all('payslips', 'id,period,run,gross,total_deductions,net,paid_at,employee_name,employee_code,branch'), lines: await all('pay_lines', 'id,payslip_id,amount,paid_at') } : null;
+    wageData = session && ok(await pc.rpc('is_payroll_admin')) ? { slips: await all('payslips', 'id,period,run,gross,total_deductions,net,paid_at,employee_name,employee_code,branch,erp_branch_id'), lines: await all('pay_lines', 'id,payslip_id,amount,paid_at') } : null;
   } catch (_) { wageData = null; }
   try {
     pettyCashRows = await loadSpent();

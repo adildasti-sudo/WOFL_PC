@@ -1,0 +1,33 @@
+name: WOFL uptime check
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  health:
+    runs-on: ubuntu-24.04
+    env:
+      OPERATIONS_WEBHOOK_URL: ${{ secrets.OPERATIONS_WEBHOOK_URL }}
+    steps:
+      - name: Check published web app
+        env:
+          WEB_URL: https://wofl-pettycash.pages.dev
+        run: |
+          curl --fail --silent --show-error --max-time 20 "$WEB_URL/" > /dev/null
+          curl --fail --silent --show-error --max-time 20 "$WEB_URL/sw.js" > /dev/null
+      - name: Check Finance Desk API
+        env:
+          SUPABASE_URL: https://acckztsuuhgecmmwqqqg.supabase.co
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          test -n "$SUPABASE_ANON_KEY" || { echo 'Missing SUPABASE_ANON_KEY secret'; exit 1; }
+          curl --fail --silent --show-error --max-time 20 \
+            -H "apikey: $SUPABASE_ANON_KEY" \
+            "$SUPABASE_URL/rest/v1/cd_setup?select=key&limit=1" > /dev/null
+      - name: Notify optional operations webhook
+        if: ${{ failure() && env.OPERATIONS_WEBHOOK_URL != '' }}
+        run: curl --fail --silent --show-error -X POST -H 'Content-Type: application/json' \
+          --data '{"text":"WOFL uptime check failed: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"}' \
+          "$OPERATIONS_WEBHOOK_URL"

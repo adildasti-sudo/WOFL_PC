@@ -74,6 +74,8 @@ On 2026-12-31, `app36.sql` was applied to the same project. The procurement bill
 
 `cashdesk-db/app45.sql` adds the controlled payroll handoff: Finance Desk Payroll can create a balanced, branch-attributed draft accrual for a month, with separate net-salary and deductions payable credits. The draft is duplicate-safe by period and branch and remains reviewable in Journal before posting.
 
+`cashdesk-db/app46.sql` adds payroll payment linking: after the accrual is posted, Payroll can select the exact bank outflow or cheque and post the payable-to-clearing journal. The `acct.payroll_payment_links` register and source uniqueness guard prevent duplicate settlement.
+
 1. Export a Finance Desk JSON/data backup and confirm it can be read before applying SQL.
 2. Apply `app23.sql` to a staging project first.
 3. Confirm the migration creates the schemas/tables and that an existing admin can still open Finance Desk.
