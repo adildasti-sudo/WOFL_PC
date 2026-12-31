@@ -1556,9 +1556,9 @@ function vendorErpHistory(vendor) {
     ...orders.map(o => ({ day: o.ordered_on, type: 'Purchase order', ref: o.po_no, branch: branchName(o.branch_id), amount: +o.total_amount, state: o.status })),
     ...bills_.map(b => ({ day: b.invoice_date, type: 'ERP bill', ref: b.invoice_no, branch: branchName(b.branch_id), amount: +b.total_amount, state: b.status })),
     ...paymentRows.map(p => ({ day: p.paid_on, type: 'ERP payment', ref: p.invoice, branch: '—', amount: -Math.abs(+p.amount || 0), state: p.status })),
-    ...legacyBills.map(b => ({ day: b.day, type: 'Legacy bill', ref: b.invoice_no, branch: b.branch || '—', amount: +b.gross || +b.amount, state: billStatus(b) })),
+    ...legacyBills.map(b => ({ day: b.day, type: 'Historical bill', ref: b.invoice_no, branch: b.branch || '—', amount: +b.gross || +b.amount, state: billStatus(b) })),
     ...creditRows.map(c => ({ day: c.day, type: 'Credit note', ref: c.invoice_no, branch: c.branch || '—', amount: +c.amount || 0, state: 'Recorded' })),
-    ...legacyPayments.map(p => ({ day: p.day, type: 'Legacy payment', ref: p.ref || p.cheque_no || '—', branch: p.site || '—', amount: -Math.abs(+p.money_out || 0), state: 'Recorded' }))
+    ...legacyPayments.map(p => ({ day: p.day, type: 'Historical payment', ref: p.ref || p.cheque_no || '—', branch: p.site || '—', amount: -Math.abs(+p.money_out || 0), state: 'Recorded' }))
   ].filter(x => x.day).sort((a, b) => b.day.localeCompare(a.day) || a.type.localeCompare(b.type));
   const recordCredit = h('button', { type: 'button', onclick: () => { mode = 'Record Credit Note'; draw(); } }, 'Record credit note');
   return [h('details', { className: 'card vendor-panel', open: true }, h('summary', {}, `Vendor activity · ${activityRows.length}`), activityRows.length ? table([['Date', r => nice(r.day)], ['Type', r => r.type], ['Reference', r => r.ref], ['Branch', r => r.branch], ['Amount', r => money(r.amount), 1], ['Status', r => r.state]], activityRows) : h('p', { className: 'msg' }, 'No activity has been recorded for this vendor yet.')),
@@ -2278,12 +2278,12 @@ const screens = {
         h('div', { className: 'vendor-stat' }, h('span', {}, 'ERP purchase orders'), h('strong', {}, String(erpOrders.length))),
         h('div', { className: 'vendor-stat' }, h('span', {}, 'ERP bills'), h('strong', {}, String(erpBills.length))),
         h('div', { className: 'vendor-stat' }, h('span', {}, 'ERP outstanding'), h('strong', {}, money(erpOutstanding))),
-        h('div', { className: 'vendor-stat' }, h('span', {}, 'Legacy balance'), h('strong', {}, money(legacyOutstanding))),
+        h('div', { className: 'vendor-stat' }, h('span', {}, 'Historical balance'), h('strong', {}, money(legacyOutstanding))),
         h('div', { className: 'vendor-stat' }, h('span', {}, 'Credit notes'), h('strong', {}, String(creditCount))));
       const actionPanel = h('details', { className: 'card vendor-panel', open: !!mode }, h('summary', {}, mode ? `Vendor actions · ${mode}` : 'Vendor actions'), ...actions());
-      const legacyBillsPanel = h('details', { className: 'card vendor-panel' }, h('summary', {}, `Legacy bills · ${bills.filter(x => x.supplier === row.name).length}`), ...vendorBills(row, bill));
+      const legacyBillsPanel = h('details', { className: 'card vendor-panel' }, h('summary', {}, `Historical bills · ${bills.filter(x => x.supplier === row.name).length}`), ...vendorBills(row, bill));
       const detailsPanel = h('details', { className: 'card vendor-panel' }, h('summary', {}, 'Vendor details'), note2, f);
-      const statementPanel = h('details', { className: 'card vendor-panel' }, h('summary', {}, 'Legacy account statement'), ...statement(row));
+      const statementPanel = h('details', { className: 'card vendor-panel' }, h('summary', {}, 'Account statement'), ...statement(row));
       const pettyPanel = h('details', { className: 'card vendor-panel' }, h('summary', {}, 'Petty Cash purchases'), pettyPurchases(row));
       return [back, h('h3', {}, row.name), summary, ...note, actionPanel, ...(mode ? [] : [...vendorErpHistory(row), legacyBillsPanel, detailsPanel, statementPanel, pettyPanel, mergeBox(row)])];
     }
@@ -2302,7 +2302,7 @@ const screens = {
     const rowTable = table([['Vendor', r => h('div', {}, h('b', {}, r.name), h('small', { className: 'vendor-row-meta' }, r.active === false ? 'Archived' : 'Active'))],
       ['Account', r => !r.category ? 'NOT LINKED' : accountName(r.category) + (setup.categories.includes(r.category) ? '' : ' (deleted)')],
       ['ERP due', r => money(r.erpDue), 1], ['Open bills', r => r.openBills ? `${r.openBills}${r.late ? ` · ${r.late} overdue` : ''}` : '—'],
-      ['Billed', r => money(r.billed), 1], ['Paid', r => money(r.p), 1], ['Legacy balance', r => money(r.balance), 1],
+      ['Billed', r => money(r.billed), 1], ['Paid', r => money(r.p), 1], ['Historical balance', r => money(r.balance), 1],
       ['ERP activity', r => `${r.erpOrders} PO · ${r.erpBills} bills`]], filtered, r => { const { billed, p, balance, late, openBills, erpOrders, erpBills, erpDue, ...v } = r; draw(v); });
     const hero = h('section', { className: 'erp-hero vendor-hero' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Payables workspace'), h('h2', {}, 'Vendors & bills'), h('p', {}, 'Search vendors, review purchase activity, and open the complete bill-to-payment trail from one place.')), h('div', { className: 'erp-hero-stat' }, h('b', {}, `${rows.length}`), h('span', {}, 'vendors')));
     query.oninput = () => { vendorQuery = query.value.trim().toLowerCase(); rowTable.querySelectorAll('tbody tr').forEach(tr => { tr.hidden = !!vendorQuery && !tr.textContent.toLowerCase().includes(vendorQuery); }); };
@@ -2399,8 +2399,9 @@ const screens = {
     const flow = (label, get) => [label, ...at.map((t, i) => get(t) - get(i ? at[i - 1] : zero)), get(at.at(-1)) - get(zero)];
     const level = (label, get) => [label, ...at.map(get)];
     const grid = (rows, total) => table([['AED', r => r[0]], ...months.map((m, i) => [monthName(m), r => money(r[i + 1]), 1]), ...(total ? [['Total', r => money(r[months.length + 1]), 1]] : [])], rows);
+    const migrationPending = (erpMigration.summary || []).reduce((n, r) => n + (+r.pending || 0), 0), migrationExceptions = (erpMigration.summary || []).reduce((n, r) => n + (+r.exceptions || 0), 0);
     const ledgerCard = erpLedger.loaded
-      ? h('div', { className: 'card ledger-status' }, h('div', {}, h('b', {}, 'Double-entry ledger foundation'), h('p', {}, `${erpLedger.accounts.length} mapped accounts · ${erpLedger.periods.filter(p => p.status === 'open').length} open period(s). Existing Cash Desk figures remain the live report until posting is enabled.`)), h('div', { className: 'bar' }, h('span', { className: 'status-badge good' }, 'Ready for migration'), h('button', { type: 'button', onclick: () => { report = 'ERP account setup'; draw(); } }, 'Open ERP setup')))
+      ? h('div', { className: 'card ledger-status' }, h('div', {}, h('b', {}, 'Double-entry ledger'), h('p', {}, `${erpLedger.accounts.length} mapped accounts · ${erpLedger.periods.filter(p => p.status === 'open').length} open period(s). ${migrationPending || migrationExceptions ? 'Historical reconciliation still needs attention.' : 'Historical Cash Desk transactions are posted and new entries use ERP workflows.'}`)), h('div', { className: 'bar' }, h('span', { className: 'status-badge ' + (migrationPending || migrationExceptions ? 'warn' : 'good') }, migrationPending || migrationExceptions ? 'Reconciliation required' : 'ERP ledger active'), h('button', { type: 'button', onclick: () => { report = 'ERP account setup'; draw(); } }, 'Open ERP setup')))
       : h('div', { className: 'card erp-notice' }, h('b', {}, 'Ledger foundation pending'), h('p', {}, 'Run cashdesk-db/app25.sql to enable mapped accounts, fiscal periods, journal headers and balanced journal lines.'));
     const out = [ledgerCard, h('div', { className: 'card grid' }, vl)];
     if (erpLedger.loaded) out.push(...periodControlPanel());
@@ -2549,7 +2550,7 @@ function erpPostedPnl() {
   }
   const out = [...rows.values()].sort((a, b) => a.name.localeCompare(b.name)).map(r => ({ c: [r.name, r.type, cents(r.revenue), cents(r.expense), cents(r.revenue - r.expense)] }));
   const pending = (erpMigration.summary || []).reduce((n, r) => n + (+r.pending || 0), 0);
-  return { head: ['Account', 'Type', 'Revenue', 'Expenses', 'Net'], rows: out, total: ['Total', '', columnTotal(out, 2), columnTotal(out, 3), columnTotal(out, 4)], note: erpJournal.loaded ? (pending ? `Posted ERP journals, including migrated history. ${pending} legacy row(s) still need migration.` : 'Posted ERP journals, including the migrated legacy Cash Desk history.') : 'The ERP journal register is not connected yet.' };
+  return { head: ['Account', 'Type', 'Revenue', 'Expenses', 'Net'], rows: out, total: ['Total', '', columnTotal(out, 2), columnTotal(out, 3), columnTotal(out, 4)], note: erpJournal.loaded ? (pending ? `Posted ERP journals. ${pending} historical row(s) still need reconciliation.` : 'Posted ERP journals with complete historical coverage.') : 'The ERP journal register is not connected yet.' };
 }
 function erpPostedBranchPnl() {
   const rows = new Map();
@@ -2562,7 +2563,7 @@ function erpPostedBranchPnl() {
   }
   const out = [...rows.values()].sort((a, b) => a.branch.localeCompare(b.branch)).map(r => ({ c: [r.branch, cents(r.revenue), cents(r.expense), cents(r.revenue - r.expense)] }));
   const pending = (erpMigration.summary || []).reduce((n, r) => n + (+r.pending || 0), 0);
-  return { head: ['Branch', 'Revenue', 'Expenses', 'Net'], rows: out, total: totalRow(['Branch', 'Revenue', 'Expenses', 'Net'], out), note: erpJournal.loaded ? (pending ? `Posted revenue and expense journals grouped by branch. ${pending} legacy row(s) still need migration.` : 'Posted revenue and expense journals grouped by branch, including migrated history.') : 'The ERP journal register is not connected yet.' };
+  return { head: ['Branch', 'Revenue', 'Expenses', 'Net'], rows: out, total: totalRow(['Branch', 'Revenue', 'Expenses', 'Net'], out), note: erpJournal.loaded ? (pending ? `Posted revenue and expense journals grouped by branch. ${pending} historical row(s) still need reconciliation.` : 'Posted revenue and expense journals grouped by branch with complete historical coverage.') : 'The ERP journal register is not connected yet.' };
 }
 function erpApAgeing() {
   if (!erpProcurement.loaded) return { head: ['Invoice', 'Vendor', 'Due', 'Branch', 'Bucket', 'Outstanding'], rows: [], note: erpProcurement.error || 'The ERP procurement register is not connected yet.' };
@@ -3390,7 +3391,7 @@ function journalScreen() {
     const key = e.branch_id || 'company'; const row = pAndL.get(key) || { branch: branchOptions.find(x => String(x[0]) === String(key))?.[1] || 'Company-wide', revenue: 0, expense: 0 };
     row[a.account_type] += a.account_type === 'revenue' ? (+l.credit - +l.debit) : (+l.debit - +l.credit); pAndL.set(key, row);
   }
-  return [intro, ...openingBalanceForm(), form, h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Branch transparency'), h('h3', {}, 'Posted P&L impact by branch'), h('p', {}, 'Only posted revenue and expense accounts are included. This is separate from the legacy report until the migration month is approved.'))),
+  return [intro, ...openingBalanceForm(), form, h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Branch transparency'), h('h3', {}, 'Posted P&L impact by branch'), h('p', {}, 'Only posted revenue and expense accounts are included. Historical transactions are already represented in the ERP ledger.'))),
     pAndL.size ? table([['Branch', r => r.branch], ['Revenue', r => money(r.revenue), 1], ['Expenses', r => money(r.expense), 1], ['Net', r => money(r.revenue - r.expense), 1]], [...pAndL.values()]) : h('p', { className: 'msg' }, 'No posted revenue or expense journals yet.'),
     h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Journal register'), h('h3', {}, 'Recent entries'), h('p', {}, 'Drafts can be reviewed and posted. Posted entries can only be voided, never edited.'))),
     rows.length ? table([['No.', r => r.entry_no], ['Date', r => nice(r.entry_date)], ['Description', r => r.description], ['Branch', r => r.branchName], ['Debit', r => r.debit], ['Credit', r => r.credit], ['Status', r => r.statusBadge], ['', r => r.action]], rows) : h('p', { className: 'msg' }, 'No journals have been created.'),
@@ -3614,7 +3615,7 @@ function procurementScreen() {
   workspaceVendor.value = procVendorId || '';
   workspaceVendor.onchange = () => { procVendorId = workspaceVendor.value; draw(); };
   const selectedProcVendor = (suppliers || []).find(x => String(x.id) === String(procVendorId));
-  const vendorWorkspace = h('details', { className: 'card vendor-panel', open: !!selectedProcVendor }, h('summary', {}, selectedProcVendor ? `Vendor workspace · ${selectedProcVendor.name}` : 'Vendor workspace'), h('div', { className: 'grid' }, wvl), selectedProcVendor ? vendorErpHistory(selectedProcVendor) : h('p', { className: 'msg' }, 'Choose a vendor to see its complete PO, bill, payment, credit-note and legacy activity history here.'));
+  const vendorWorkspace = h('details', { className: 'card vendor-panel', open: !!selectedProcVendor }, h('summary', {}, selectedProcVendor ? `Vendor workspace · ${selectedProcVendor.name}` : 'Vendor workspace'), h('div', { className: 'grid' }, wvl), selectedProcVendor ? vendorErpHistory(selectedProcVendor) : h('p', { className: 'msg' }, 'Choose a vendor to see its complete PO, bill, payment, credit-note and historical activity history here.'));
   const orderTotal = sum(purchaseOrders.map(x => x.total_amount));
   const outstandingTotal = sum(paymentStatusRows.map(x => x.outstanding_amount));
   const kpis = h('div', { className: 'grid kpi-grid' },
