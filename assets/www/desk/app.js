@@ -631,7 +631,10 @@ function talabatImport() {
   const name = tal.source, channel = tal.channel || channels.find(c => c.toLowerCase() === name.toLowerCase()) || channels.find(c => c.toLowerCase().includes(name.toLowerCase())) || '';
   // Careem has no "not worked out yet" mark, so its last day is held back until confirmed complete
   const lastDay = tal.orders.map(o => o.day).sort().pop(), held = d => name === 'Careem' && d.day === lastDay && !tal.lastComplete;
-  const orders = tal.orders.map(o => ({ ...o, branch: branchOf(o.restaurant) }));
+  // Keep the source report date separate from the POS date. Matching around
+  // midnight may deliberately move the accounting day, but the reviewer must
+  // still see both dates before accepting the import.
+  const orders = tal.orders.map(o => ({ ...o, reportDay: o.day, branch: branchOf(o.restaurant) }));
   const choose = (label, value, options, set) => { const [el, i] = field(label, '', ['', ...options]); el.style.display = ''; i.value = value || ''; i.onchange = () => { set(i.value); draw(); }; return el; };
   const unknown = [...new Set(tal.orders.map(o => o.restaurant))].filter(n => name === 'Card' || tal.picks[n] || !branchOf(n)).map(n => choose(`Branch for "${n}"`, branchOf(n), branches, v => { tal.picks[n] = v; }));
   if (tal.channel || !channel) unknown.push(choose(`Sales channel for ${name}`, channel, channels, v => { tal.channel = v; }));
@@ -727,7 +730,7 @@ function talabatImport() {
     } catch (e) { msg.textContent = `Could not create the file: ${e.message}`; }
     exportMatch.disabled = false;
   } }, 'Export to Excel');
-  const orderCols = [['Date', o => nice(o.day)], ['Time', o => o.time], ['Branch', o => o.branch || o.restaurant], ['Order ID', o => o.id], ['Amount', o => money(o.subtotal), 1]];
+  const orderCols = [['Report date', o => nice(o.reportDay || o.day)], ['POS date', o => nice(o.day)], ['Time', o => o.time], ['Branch', o => o.branch || o.restaurant], ['Order ID', o => o.id], ['Aggregator', o => money(o.subtotal), 1]];
   const block = (title, rows, cols) => rows.length ? h('details', {}, h('summary', {}, `${title} (${rows.length})`), table(cols, rows)) : [];
   const count = orders.filter(o => !o.cancelled).length;
   // a branch day with no till sales at all cannot be matched: say so once, instead of listing every order as a difference
@@ -758,7 +761,7 @@ function talabatImport() {
         table([['Date', g => nice(g.orders[0].day)], ['Branch', g => g.orders[0].branch], ['Order ID', g => g.orders.map(o => o.id).join(', ')], ['Amount', g => money(sum(g.orders.map(o => o.subtotal))), 1], ['How it matched', g => farApart(g) > 30 ? h('span', {}, g.note, h('b', { className: 'recon-far' }, ` Sales are ${Math.floor(farApart(g) / 60)}h ${farApart(g) % 60}m apart: check the receipts.`)) : g.note],
           ['Your decision', g => h('div', { className: 'bar' }, ...[true, false].map(yes => h('button', { type: 'button', className: g.answer === yes ? 'main' : '', ariaPressed: String(g.answer === yes),
             onclick: () => { tal.answers[g.key] = yes; draw(); } }, yes ? 'Accept' : 'Reject')))]], reviews)) : [],
-      block('All matched orders', orders.filter(o => found.has(o)), [...orderCols, ['Transaction', o => found.get(o).txn_no], ['POS time', o => found.get(o).time]]),
+      h('details', { open: true }, h('summary', {}, `Matching evidence (${found.size + splitOf.size})`), table([...orderCols, ['POS transaction', o => found.get(o)?.txn_no || splitOf.get(o)?.txn_no || 'Split swipe'], ['POS amount', o => money(found.get(o)?.total || splitOf.get(o)?.total || 0), 1], ['POS time', o => found.get(o)?.time || splitOf.get(o)?.time || '']], orders.filter(o => found.has(o) || splitOf.has(o)))),
     ] : h('p', { className: 'msg' }, 'Choose the branch and channel to see the matching.'),
     name === 'Careem' ? h('label', { className: 'pick' }, h('input', { type: 'checkbox', checked: !!tal.lastComplete, onchange: e => { tal.lastComplete = e.target.checked; draw(); } }), `${nice(lastDay)} is complete: the report was downloaded after that day ended`) : [],
     h('div', { className: 'bar' }, go, ready ? exportMatch : [], close, msg))];
@@ -2798,12 +2801,17 @@ function settlementAllocationPanel() {
   if (!finAlloc.loaded) return [heading, h('div', { className: 'card erp-notice' }, h('b', {}, 'Settlement allocation is not connected'), h('p', {}, finAlloc.error || 'Run cashdesk-db/app26.sql after app25.sql to enable receipt-to-statement allocation.'))];
   const receipts = bank.filter(x => +x.money_in > 0 && /^(aggregator|card) settlement$/i.test(x.type));
   const statementsById = new Map(statements.map(x => [String(x.id), x]));
+  const salesFor = s => sales.find(x => x.day === s?.day && x.branch === s?.branch);
+  const salesSummary = s => {
+    const row = salesFor(s);
+    return row ? `POS ${money(gross(row))} · ${row.branch} · ${nice(row.day)}` : 'No saved POS day';
+  };
   const allocatedFor = id => sum(finAlloc.rows.filter(x => x.bank_id === id).map(x => x.allocated_amount));
   const [bl, receipt] = coreSelect('Bank receipt', [['', 'Choose a receipt'], ...receipts.map(x => [String(x.id), `${nice(x.day)} · ${x.category || x.payee || x.type} · AED ${money(x.money_in)}${x.ref ? ` · ${x.ref}` : ''}`])]);
   const [sl, statement] = coreSelect('Sales statement day', [['', 'Choose a statement'], ...statements.map(x => [String(x.id), `${nice(x.day)} · ${x.branch} · ${x.channel} · Net AED ${money(+x.gross - +x.commission - +x.other)}`])]);
   const [al, amount] = field('Allocated amount', 'number'), [nl, notes] = field('Notes');
   const preview = h('p', { className: 'erp-impact' });
-  const refresh = () => { const b = receipts.find(x => String(x.id) === receipt.value), s = statementsById.get(statement.value); amount.value = b && s ? Math.max(0, Math.min(+b.money_in - allocatedFor(b.id), +s.gross - +s.commission - +s.other)) : ''; preview.textContent = b ? `Receipt remaining: AED ${money(+b.money_in - allocatedFor(b.id))}${s ? ` · statement net: AED ${money(+s.gross - +s.commission - +s.other)}` : ''}` : 'Choose a receipt and statement to preview the allocation.'; };
+  const refresh = () => { const b = receipts.find(x => String(x.id) === receipt.value), s = statementsById.get(statement.value), pos = salesFor(s); amount.value = b && s ? Math.max(0, Math.min(+b.money_in - allocatedFor(b.id), +s.gross - +s.commission - +s.other)) : ''; preview.textContent = b ? `Receipt remaining: AED ${money(+b.money_in - allocatedFor(b.id))}${s ? ` · statement net: AED ${money(+s.gross - +s.commission - +s.other)} · ${salesSummary(s)}${pos ? ` · POS vs statement: AED ${money(gross(pos) - (+s.gross || 0))}` : ''}` : ''}` : 'Choose a receipt and statement to preview the allocation.'; };
   receipt.onchange = statement.onchange = refresh; refresh();
   const save = coreForm([h('h3', {}, 'Allocate receipt'), h('div', { className: 'grid' }, bl, sl, al, nl), preview], async () => {
     const b = receipts.find(x => String(x.id) === receipt.value), s = statementsById.get(statement.value), v = +amount.value;
@@ -2812,8 +2820,8 @@ function settlementAllocationPanel() {
     ok(await sb.schema('fin').from('settlement_allocations').insert({ bank_id: b.id, statement_id: s.id, allocated_amount: v, notes: notes.value.trim(), created_by: me || null }));
     await loadFinAlloc();
   });
-  const rows = finAlloc.rows.map(x => { const b = bank.find(v => v.id === x.bank_id), s = statementsById.get(String(x.statement_id)); return { ...x, receipt: b ? `${nice(b.day)} · ${b.ref || b.category || b.type}` : x.bank_id, sales: s ? `${nice(s.day)} · ${s.branch} · ${s.channel}` : x.statement_id }; });
-  return [heading, save, rows.length ? table([['Receipt', r => r.receipt], ['Statement / sales', r => r.sales], ['Allocated', r => money(r.allocated_amount), 1], ['Notes', r => r.notes], ['', r => h('button', { type: 'button', onclick: async () => { if (!confirm('Remove this allocation?')) return; ok(await sb.schema('fin').from('settlement_allocations').delete().eq('id', r.id)); await loadFinAlloc(); draw(); } }, 'Remove')]], rows) : h('p', { className: 'msg' }, 'No receipt allocations yet.')];
+  const rows = finAlloc.rows.map(x => { const b = bank.find(v => v.id === x.bank_id), s = statementsById.get(String(x.statement_id)), pos = salesFor(s); return { ...x, receipt: b ? `${nice(b.day)} · ${b.ref || b.category || b.type} · AED ${money(b.money_in)}` : x.bank_id, statement: s ? `${nice(s.day)} · ${s.branch} · ${s.channel} · AED ${money(s.gross - s.commission - s.other)}` : x.statement_id, pos: pos ? `${nice(pos.day)} · ${pos.branch} · AED ${money(gross(pos))}` : 'No saved POS day', variance: pos && s ? gross(pos) - (+s.gross || 0) : null }; });
+  return [heading, save, rows.length ? table([['Bank receipt', r => r.receipt], ['Aggregator statement', r => r.statement], ['Branch sales', r => r.pos], ['POS vs gross', r => r.variance == null ? '—' : money(r.variance), 1], ['Allocated', r => money(r.allocated_amount), 1], ['Notes', r => r.notes], ['', r => h('button', { type: 'button', onclick: async () => { if (!confirm('Remove this allocation?')) return; ok(await sb.schema('fin').from('settlement_allocations').delete().eq('id', r.id)); await loadFinAlloc(); draw(); } }, 'Remove')]], rows) : h('p', { className: 'msg' }, 'No receipt allocations yet.')];
 }
 
 function periodControlPanel() {
