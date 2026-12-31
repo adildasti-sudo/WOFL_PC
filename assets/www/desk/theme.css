@@ -110,4 +110,37 @@ details.card summary{cursor:pointer;font-weight:750;color:var(--ink);list-style:
 @media(max-width:700px){
   .procurement-workflow-shell{padding:14px;border-radius:16px}.procurement-master-workspace{padding:14px;border-radius:16px}.procurement-master-tabs{display:block}.procurement-master-tabs .procurement-switcher{margin-top:12px}.master-card-intro{display:block}.master-counts{justify-content:flex-start;margin-top:8px}.packing-heading{display:block}.packing-heading button{margin-top:8px;width:100%}.packing-size-row .grid{grid-template-columns:1fr}.procurement-line-head{display:block}.procurement-line-head .msg{display:block;margin-top:4px}.procurement-line-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.procurement-line-grid label:first-child{grid-column:1/-1}.procurement-line-actions button{width:100%}
 }
+
+/* Sales, deposits and the cash calendar: use the available width without hiding values. */
+.workspace-sales,.workspace-deposit,.workspace-monthly{min-width:0}
+.workspace-sales .scroll,.workspace-deposit .scroll,.workspace-monthly .scroll{max-width:100%;overflow:auto}
+.workspace-sales .scroll table,.workspace-deposit .scroll table,.workspace-monthly .scroll table{width:max-content;min-width:100%;table-layout:auto}
+.workspace-sales .scroll th,.workspace-sales .scroll td,
+.workspace-deposit .scroll th,.workspace-deposit .scroll td,
+.workspace-monthly .scroll th,.workspace-monthly .scroll td{white-space:normal;overflow-wrap:anywhere;word-break:normal;vertical-align:top}
+.workspace-sales .scroll th.n,.workspace-sales .scroll td.n,
+.workspace-deposit .scroll th.n,.workspace-deposit .scroll td.n,
+.workspace-monthly .scroll th.n,.workspace-monthly .scroll td.n{white-space:nowrap;overflow-wrap:normal;word-break:normal}
+.workspace-sales form .grid{grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}
+.workspace-sales .scroll{max-height:65vh}
+.workspace-deposit .dep{grid-template-columns:minmax(0,1.2fr) minmax(360px,.8fr)}
+.workspace-deposit .dep form .grid{grid-template-columns:repeat(auto-fit,minmax(165px,1fr))}
+.workspace-deposit .dep-cols{grid-template-columns:repeat(auto-fit,minmax(180px,1fr));max-height:52vh}
+.workspace-deposit .dep-cols .pick{white-space:normal;overflow-wrap:anywhere;align-items:flex-start}
+.workspace-monthly .month{gap:20px}
+.workspace-monthly .month .days{width:100%;max-width:100%;overflow:auto}
+.workspace-monthly .month .days table{width:max-content;min-width:100%;table-layout:auto}
+.workspace-monthly .days .chip{max-width:none;overflow:visible;text-overflow:clip;white-space:normal;overflow-wrap:anywhere}
+.workspace-monthly .days .items{min-width:240px;max-width:none}
+.workspace-monthly .month .days th,.workspace-monthly .month .days td{white-space:normal;overflow-wrap:anywhere}
+.workspace-monthly .month .days th.n,.workspace-monthly .month .days td.n{white-space:nowrap}
+
+@media(max-width:700px){
+  .workspace-sales .scroll,.workspace-deposit .scroll,.workspace-monthly .scroll{border-radius:12px}
+  .workspace-sales .scroll table,.workspace-deposit .scroll table,.workspace-monthly .scroll table{min-width:max-content}
+  .workspace-monthly .days th,.workspace-monthly .days td{display:table-cell!important}
+  .workspace-monthly .days .items{min-width:220px;flex-wrap:wrap}
+  .workspace-monthly .days .items .chip{max-width:none}
+  .workspace-deposit .dep{grid-template-columns:minmax(0,1fr)}
+}
 @media print{nav,.topbar,#menu{display:none!important}main,body.side main{margin:0;padding:0}.page-content{padding:0}.card{box-shadow:none}}

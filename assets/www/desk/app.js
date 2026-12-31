@@ -4019,7 +4019,8 @@ function draw(row) {
     body = [h('div', { className: 'card erp-notice' }, h('b', {}, `Could not open ${title}`), h('p', {}, message), h('button', { type: 'button', onclick: () => open().catch(fail) }, 'Reload workspace'))];
     console.error(`WOFL ERP failed to render ${tab}`, error);
   }
-  const content = h('div', { className: 'page-content' }, ...(Array.isArray(body) ? body : [body]));
+  const workspaceClass = `workspace-${String(tab).toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+  const content = h('div', { className: `page-content ${workspaceClass}` }, ...(Array.isArray(body) ? body : [body]));
   main.replaceChildren(nav, top, content);
   if (row && tab !== 'Monthly') scrollTo(0, 0);
   if (tab === 'Monthly') main.querySelectorAll('.scroll').forEach((e, i) => { e.scrollTop = kept[i] || 0; });
