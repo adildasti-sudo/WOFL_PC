@@ -13,7 +13,7 @@ This phase establishes the control layer for Finance Desk without rewriting or d
 
 ## Migration
 
-Run `cashdesk-db/app23.sql`, `cashdesk-db/app24.sql`, `cashdesk-db/app25.sql`, `cashdesk-db/app26.sql`, `cashdesk-db/app27.sql`, and then `cashdesk-db/app28.sql` in the existing Finance Desk Supabase project after `cashdesk-db/app22.sql`.
+Run `cashdesk-db/app23.sql`, `cashdesk-db/app24.sql`, `cashdesk-db/app25.sql`, `cashdesk-db/app26.sql`, `cashdesk-db/app27.sql`, `cashdesk-db/app28.sql`, and then `cashdesk-db/app29.sql` in the existing Finance Desk Supabase project after `cashdesk-db/app22.sql`.
 
 The migration is additive and idempotent. It creates:
 
@@ -27,6 +27,8 @@ The migration is additive and idempotent. It creates:
 - `fin.settlement_allocations` for explicit bank-receipt-to-aggregator-statement allocation, with no duplicate sales copy.
 - `acct.create_simple_journal`, `acct.post_journal`, `acct.void_journal`, and `acct.trial_balance` for controlled balanced posting, immutable posted entries, void history, and a server-side trial balance.
 - `core.approval_requests` plus submit/decide/cancel functions for a maker-checker inbox with self-approval prevention and central audit entries.
+- `procurement.purchase_requests` and `procurement.purchase_request_lines` for branch-attributed, non-stock purchase requests with estimated VAT and account references.
+- `procurement.submit_purchase_request` for atomic request creation plus approval submission, and an approval trigger that keeps the request status synchronized with the shared inbox.
 
 Existing Finance Desk admins are backfilled as `owner` in `core.user_roles`, and `core.has_permission` also recognises `public.cashdesk_admins` as super-admins, so current access is not cut off. The existing `public.cashdesk_admins` table remains the compatibility gate until role-aware screens are enabled.
 
@@ -44,4 +46,4 @@ There was no separate staging project available in the authenticated Supabase ac
 4. Add users and branch assignments in the future Administration screen.
 5. Only after that test passes should the migration be applied to production.
 
-This phase does not post journals, alter balances, or move Petty Cash records. Ledger posting begins in the next controlled phase after opening balances and the migration date are agreed.
+This phase does not post journals, alter balances, or move Petty Cash records. Purchase requests are approval-controlled evidence; vendor bills and ledger posting remain the next controlled step after opening balances and the migration date are agreed.

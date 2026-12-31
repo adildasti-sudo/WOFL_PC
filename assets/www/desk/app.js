@@ -15,6 +15,7 @@ let erpCore = { loaded: false, error: '', company: null, branches: [], departmen
 let erpLedger = { loaded: false, error: '', accounts: [], periods: [] };
 let finAlloc = { loaded: false, error: '', rows: [] };
 let erpJournal = { loaded: false, error: '', entries: [], lines: [], trial: [] };
+let erpProcurement = { loaded: false, error: '', requests: [], lines: [], prices: [] };
 let coreRuleEdit = null;
 
 // Petty Cash project: reuses the admin sign-in made on the Admin page
@@ -1441,6 +1442,7 @@ function vendorBills(vendor, row, po) {
 const screens = {
   Company: () => companyScreen(),
   Administration: () => administrationScreen(),
+  Procurement: () => procurementScreen(),
   'Sign documents': () => window.WoflSign({ h, sb }),
   Payroll: () => window.WoflPayroll({ h, ok, field, table, money, today, pc, desk: { sb, saveSetup, reload, setup: () => setup,
     // the monthly cashflow's daily balances, with the payroll screen's unsaved lines applied
@@ -2754,6 +2756,18 @@ async function loadFinAlloc() {
   catch (e) { finAlloc = { loaded: false, error: e.message || String(e), rows: [] }; }
   return finAlloc;
 }
+async function loadProcurement() {
+  try {
+    const db = sb.schema('procurement');
+    const [requests, lines, prices] = await Promise.all([
+      db.from('purchase_requests').select('*').order('created_at', { ascending: false }).limit(250),
+      db.from('purchase_request_lines').select('*').limit(2000),
+      db.from('vendor_price_history').select('*').order('valid_from', { ascending: false }).limit(500)
+    ]);
+    erpProcurement = { loaded: true, error: '', requests, lines, prices };
+  } catch (e) { erpProcurement = { ...erpProcurement, loaded: false, error: e.message || String(e) }; }
+  return erpProcurement;
+}
 const coreForm = (body, save) => {
   const msg = h('span', { className: 'msg', role: 'status' }), btn = h('button', { className: 'main' }, 'Save');
   const f = h('form', { className: 'card' }, body, h('div', { className: 'bar' }, btn, msg));
@@ -2877,6 +2891,77 @@ function departmentEditor(row) {
   });
 }
 
+function procurementScreen() {
+  const requestLines = erpProcurement.lines || [];
+  const approvals = new Map((erpCore.approvalRequests || []).filter(x => x.document_type === 'purchase_request').map(x => [x.document_id, x]));
+  const pending = erpProcurement.requests.filter(x => ['submitted', 'draft'].includes(x.status)).length;
+  const total = sum(erpProcurement.requests.map(x => x.total_amount));
+  const intro = h('section', { className: 'erp-hero' },
+    h('div', {}, h('span', { className: 'eyebrow' }, 'Procurement control'), h('h2', {}, 'Requests and price evidence'),
+      h('p', {}, 'Capture expected cost by branch, send it through the shared maker-checker inbox, and keep vendor price changes visible without maintaining stock quantities.')),
+    h('div', { className: 'erp-hero-stat' }, h('b', {}, `${pending}`), h('span', {}, 'awaiting approval')));
+  if (!erpProcurement.loaded) return [intro, h('div', { className: 'card erp-notice' }, h('b', {}, 'Procurement workflow is not connected'), h('p', {}, erpProcurement.error || 'Run cashdesk-db/app29.sql in the Finance Desk Supabase project, then expose the procurement schema in the Data API.'))];
+
+  const vendorOptions = [['', 'No vendor selected yet'], ...(suppliers || []).filter(x => x.active !== false).sort((a, b) => a.name.localeCompare(b.name)).map(x => [String(x.id), x.name])];
+  const branchOptions = [['', 'Company-wide'], ...erpCore.branches.filter(x => x.active).map(x => [x.id, x.name])];
+  const accountOptions = [['', 'Choose posting account later'], ...erpLedger.accounts.filter(x => x.active && ['expense', 'asset', 'control'].includes(x.account_type)).map(x => [x.id, `${x.code} · ${x.name}`])];
+  const [vl, vendor] = coreSelect('Vendor (optional)', vendorOptions), [bl, branch] = coreSelect('Branch attribution', branchOptions), [rl, required] = field('Required by', 'date'), [nl, notes] = field('Request notes');
+  required.value = today();
+  const linesBox = h('div', {}), totalBox = h('p', { className: 'erp-impact' }), lineRows = [];
+  const recalc = () => {
+    const sub = sum(lineRows.map(x => (+x.qty.value || 0) * (+x.price.value || 0)));
+    const vat = sum(lineRows.map(x => (+x.qty.value || 0) * (+x.price.value || 0) * (+x.vat.value || 0) / 100));
+    totalBox.textContent = `Estimated subtotal AED ${money(sub)} · VAT AED ${money(vat)} · Total AED ${money(sub + vat)}`;
+  };
+  const addLine = seed => {
+    const [il, item] = field('Item / service'), [dl, description] = field('Description'), [ql, qty] = field('Quantity', 'number'), [ul, unit] = field('Unit'), [pl, price] = field('Estimated unit price', 'number'), [tl, vat] = coreSelect('VAT %', [['5', '5%'], ['0', '0%']]), [al, account] = coreSelect('Account (optional)', accountOptions);
+    setValues([[item, seed?.item], [description, seed?.description], [qty, seed?.qty || 1], [unit, seed?.unit || 'each'], [price, seed?.price], [vat, String(seed?.vat ?? 5)], [account, seed?.account || '']]);
+    const line = { item, description, qty, unit, price, vat, account };
+    lineRows.push(line);
+    const remove = h('button', { type: 'button', className: 'chip', onclick: () => { lineRows.splice(lineRows.indexOf(line), 1); card.remove(); recalc(); } }, 'Remove line');
+    const card = h('div', { className: 'card' }, h('div', { className: 'grid' }, il, dl, ql, ul, pl, tl, al), remove);
+    [qty, price, vat].forEach(x => { x.oninput = recalc; x.onchange = recalc; });
+    linesBox.append(card); recalc();
+  };
+  addLine();
+  const requestMsg = h('span', { className: 'msg', role: 'status' });
+  const requestForm = h('form', { className: 'card' }, h('h3', {}, 'New purchase request'), h('p', {}, 'Use an estimated price when a quote is not final. Approval status is linked to the central Administration inbox.'), h('div', { className: 'grid' }, vl, bl, rl, nl), linesBox,
+    h('button', { type: 'button', onclick: () => addLine() }, '+ Add line'), totalBox, h('div', { className: 'bar' }, h('button', { className: 'main' }, 'Submit for approval'), requestMsg));
+  requestForm.onsubmit = async e => {
+    e.preventDefault(); requestMsg.textContent = 'Submitting…'; requestForm.querySelector('button.main').disabled = true;
+    try {
+      const lines = lineRows.map(x => ({ item_label: x.item.value.trim(), description: x.description.value.trim(), quantity: +x.qty.value, unit: x.unit.value.trim() || 'each', unit_price: +x.price.value, vat_rate: +x.vat.value, account_id: x.account.value || null }));
+      if (!lines.length || lines.some(x => !x.item_label || !(x.quantity > 0) || !(x.unit_price >= 0))) throw new Error('Every line needs an item, positive quantity and a non-negative estimated unit price.');
+      ok(await sb.schema('procurement').rpc('submit_purchase_request', { p_vendor_id: vendor.value ? +vendor.value : null, p_branch_id: branch.value || null, p_required_by: required.value || null, p_notes: notes.value.trim(), p_lines: lines }));
+      requestMsg.textContent = 'Request submitted for approval.'; await Promise.all([loadProcurement(), loadCore()]); draw();
+    } catch (e) { requestMsg.textContent = e.message || String(e); requestForm.querySelector('button.main').disabled = false; }
+  };
+
+  const [pvl, priceVendor] = coreSelect('Vendor', vendorOptions.filter(x => x[0])), [pil, priceItem] = field('Item / service'), [pul, priceUnit] = field('Unit'), [ppl, priceValue] = field('Unit price', 'number'), [pdl, validFrom] = field('Valid from', 'date'), [psl, sourceRef] = field('Quote / source reference');
+  validFrom.value = today(); priceUnit.value = 'each';
+  const priceMsg = h('span', { className: 'msg', role: 'status' });
+  const priceForm = h('form', { className: 'card' }, h('h3', {}, 'Record vendor price'), h('p', {}, 'Keep historical quotes and negotiated rates. These records do not create inventory.'), h('div', { className: 'grid' }, pvl, pil, pul, ppl, pdl, psl), h('div', { className: 'bar' }, h('button', { className: 'main' }, 'Save price evidence'), priceMsg));
+  priceForm.onsubmit = async e => {
+    e.preventDefault(); priceMsg.textContent = 'Saving…'; priceForm.querySelector('button.main').disabled = true;
+    try {
+      if (!priceVendor.value || !priceItem.value.trim() || !(+priceValue.value >= 0)) throw new Error('Choose a vendor, item and non-negative unit price.');
+      ok(await sb.schema('procurement').from('vendor_price_history').insert({ vendor_id: +priceVendor.value, item_label: priceItem.value.trim(), unit: priceUnit.value.trim() || 'each', unit_price: +priceValue.value, valid_from: validFrom.value || today(), quoted_on: today(), source_ref: sourceRef.value.trim() || null, created_by: me || null }));
+      priceMsg.textContent = 'Price evidence saved.'; await loadProcurement(); draw();
+    } catch (e) { priceMsg.textContent = e.message || String(e); priceForm.querySelector('button.main').disabled = false; }
+  };
+
+  const vendorName = id => (suppliers || []).find(x => String(x.id) === String(id))?.name || (id ? `Vendor ${id}` : 'No vendor');
+  const requestStatus = r => { const a = approvals.get(r.id); return a?.status === 'pending' ? 'Awaiting approval' : r.status; };
+  const requestRows = erpProcurement.requests.map(r => ({ ...r, vendorName: vendorName(r.vendor_id), branch: branchName(r.branch_id), state: h('span', { className: 'status-badge ' + (requestStatus(r) === 'approved' ? 'good' : requestStatus(r) === 'rejected' || requestStatus(r) === 'cancelled' ? 'muted' : 'warn') }, requestStatus(r)), action: h('button', { type: 'button', onclick: () => { const box = main.querySelector('#procurement-request-detail'); const lines = requestLines.filter(x => x.request_id === r.id); box.replaceChildren(h('h3', {}, `${r.request_no} · request lines`), lines.length ? table([['Item', x => x.item_label], ['Description', x => x.description], ['Qty', x => x.quantity, 1], ['Unit', x => x.unit], ['Unit price', x => money(x.estimated_unit_price), 1], ['Net', x => money(x.net_amount), 1], ['VAT', x => money(x.vat_amount), 1]], lines) : h('p', { className: 'msg' }, 'No lines found.')); box.scrollIntoView({ behavior: 'smooth', block: 'center' }); } }, 'View lines') }));
+  const priceRows = erpProcurement.prices.map(p => ({ ...p, vendorName: vendorName(p.vendor_id) }));
+  return [intro, h('div', { className: 'grid kpi-grid' }, h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'REQUESTS'), h('div', { className: 'big' }, `${erpProcurement.requests.length}`), h('p', {}, `${pending} awaiting approval`)), h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'ESTIMATED VALUE'), h('div', { className: 'big' }, `AED ${money(total)}`), h('p', {}, 'All recorded requests'))), requestForm,
+    h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Control register'), h('h3', {}, 'Purchase requests'), h('p', {}, 'Every request remains traceable to its maker, branch, approval state and estimated cost.'))),
+    requestRows.length ? table([['Request', r => r.request_no], ['Vendor', r => r.vendorName], ['Branch', r => r.branch], ['Required by', r => r.required_by ? nice(r.required_by) : '—'], ['Total', r => money(r.total_amount), 1], ['Status', r => r.state], ['Maker', r => r.requested_by === me ? 'You' : r.requested_by], ['', r => r.action]], requestRows) : h('p', { className: 'msg' }, 'No purchase requests yet.'),
+    h('div', { id: 'procurement-request-detail', className: 'card' }, h('p', { className: 'msg' }, 'Select View lines to inspect a request without leaving the register.')),
+    priceForm, h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Price history'), h('h3', {}, 'Vendor price evidence'), h('p', {}, 'Compare the latest known price by vendor, item and effective date before approving a request.'))),
+    priceRows.length ? table([['Vendor', r => r.vendorName], ['Item / service', r => r.item_label], ['Unit', r => r.unit], ['Unit price', r => money(r.unit_price), 1], ['Valid from', r => nice(r.valid_from)], ['Source', r => r.source_ref || '—']], priceRows) : h('p', { className: 'msg' }, 'No vendor price evidence yet.')];
+}
+
 function companyScreen() {
   const co = erpCore.company || {};
   const intro = h('section', { className: 'erp-hero' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Company administration'), h('h2', {}, co.trade_name || setup.company?.name || 'WOFL ERP'), h('p', {}, 'One legal entity, multiple branches, and a single control plane for Finance Desk.')), h('div', { className: 'erp-hero-stat' }, h('b', {}, `${erpCore.branches.length}`), h('span', {}, 'branches')));
@@ -2942,7 +3027,7 @@ const NAV_GROUPS = [
   ['Workspace', ['Home']],
   ['Finance Desk', ['Sales', 'Deposit', 'Bank', 'Cheques', 'Settlements']],
   ['Planning', ['Monthly', 'Plan']],
-  ['Procurement', ['Vendors']],
+  ['Procurement', ['Procurement', 'Vendors']],
   ['Accounting', ['Accounts', 'Journal', 'Payroll']],
   ['Company', ['Company']],
   ['Control', ['Reports', 'Changes', 'Sign documents', 'Administration']]
@@ -2958,6 +3043,7 @@ const NAV_META = {
   Monthly: ['Cash calendar', 'Plan payments and monitor live cash'],
   Plan: ['Planning', 'Budget, forecast and scenario controls'],
   Vendors: ['Procurement', 'Vendors, bills and purchasing controls'],
+  Procurement: ['Procurement', 'Requests, price history and purchasing controls'],
   Accounts: ['Accounting', 'Statements, chart of accounts and controls'],
   Journal: ['Journal', 'Balanced entries, posting and trial balance'],
   Payroll: ['People & payroll', 'Payroll runs, wages and employee costs'],
@@ -2967,7 +3053,7 @@ const NAV_META = {
   'Sign documents': ['Documents', 'Sign and track business documents'],
   Administration: ['Administration', 'Roles, permissions and approval rules']
 };
-const navIcon = name => ({ Home: '⌂', Sales: '↗', Deposit: '⇩', Bank: '▣', Cheques: '✓', Aggregators: '◌', Settlements: '◌', Monthly: '▤', Plan: '◫', Vendors: '◇', Accounts: '◎', Journal: '≡', Payroll: '♙', Company: '⌘', Reports: '▥', Changes: '◒', 'Sign documents': '✎', Administration: '⚙' }[name] || '•');
+const navIcon = name => ({ Home: '⌂', Sales: '↗', Deposit: '⇩', Bank: '▣', Cheques: '✓', Aggregators: '◌', Settlements: '◌', Monthly: '▤', Plan: '◫', Vendors: '◇', Procurement: '◇', Accounts: '◎', Journal: '≡', Payroll: '♙', Company: '⌘', Reports: '▥', Changes: '◒', 'Sign documents': '✎', Administration: '⚙' }[name] || '•');
 const NAV_GROUP_DEFAULTS = { Workspace: 'Home', 'Finance Desk': 'Sales', Planning: 'Monthly', Procurement: 'Vendors', Accounting: 'Accounts', Company: 'Company', Control: 'Reports' };
 function draw(row) {
   if (row instanceof Event) row = undefined;
@@ -3023,6 +3109,7 @@ async function open() {
   await loadLedger();
   await loadJournal();
   await loadFinAlloc();
+  await loadProcurement();
   draw();
 }
 function fail(e) {
