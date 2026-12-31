@@ -20,7 +20,7 @@ begin
   perform t.ok('paying the balance marks it paid', (select paid_at='2026-11-29' from public.payslips where id=s.id));
   update public.pay_lines set paid_at=null where payslip_id=s.id and batch=n;
   perform t.ok('undoing a batch makes it unpaid again', (select paid_at is null from public.payslips where id=s.id));
-  perform t.fails('a payslip in a batch cannot be deleted', format('delete from public.payslips where id=%L', s.id), 'foreign key');
+  perform t.fails('a payslip in a batch cannot be deleted', format('delete from public.payslips where id=%L', s.id), 'payment evidence');
   perform t.login(t.S());
   perform t.ok('staff see no batches', (select count(*) from public.pay_lines)=0);
   perform t.su();
