@@ -1432,7 +1432,8 @@ const screens = {
     const day = row ? row.day : dayPick.startsWith(m) ? dayPick : today().startsWith(m) ? today() : m + '-01', d = r.days.find(x => x.day === day);
     const glance = [['Opening balance', 'opening'], ['Sales receipts', 'receipts'], ['Other money in', 'other'], ['Total money in', 'inflows'], ['Payments and bills', 'pay'], ['Cheques', 'chq'], ['Commission', 'fee'], ['Total money out', 'outflows'], ['Closing balance', 'closing']];
     const low = r.days.reduce((a, x) => x.live < a.live ? x : a);
-    const todayDue = sum(plan.filter(p => p.day === today() && p.day.startsWith(m) && p.kind !== 'in' && p.status === 'Scheduled').map(p => p.amount));
+    const outs_ = plan.filter(p => p.kind !== 'in' && p.status === 'Scheduled'), stillDue = books.remaining(outs_, bank, p => p.ref || 'P' + p.id);
+    const todayDue = sum(outs_.filter(p => p.day === today() && p.day.startsWith(m)).map(p => stillDue.get(p)));
     const show = v => v ? money(v) : '';
     const chip = (text, go) => h('button', { type: 'button', className: 'chip', onclick: e => { e.stopPropagation(); go(); } }, text);
     // drag a chip to another day (mouse only, so touch scrolling is not disturbed); clicking still opens it
@@ -1447,7 +1448,8 @@ const screens = {
     };
     // only payments with nothing paid yet can be dragged; receipts and cheques are changed by clicking
     const remarks = x => [...x.planned.filter(p => p.status === 'Scheduled').map(p => {
-      const el = chip(`${money(p.amount)} ${p.payee}`, () => draw(p));
+      const left = p.kind === 'in' ? p.amount : stillDue.get(p);
+      const el = chip(`${money(p.amount)} ${p.payee}` + (left <= 0.005 ? ' · Paid' : left < p.amount - 0.005 ? ` · ${money(left)} left` : ''), () => draw(p));
       return p.kind !== 'in' && unpaidNow.get(p) >= p.amount - 0.005 ? drag(el, { id: p.id, from: x.day, was: p.day, text: `${p.payee} ${money(p.amount)}` }) : el;
     }), ...x.cheques.map(c => chip(`${money(c.amount)} Cheque ${c.payee}`, () => { tab = 'Cheques'; draw(c); }))];
     const drop = async (item, to) => {

@@ -564,8 +564,13 @@ books.remaining = (items, bank, key) => {
   for (const b of bank) if (b.plan_id) linked.set(b.plan_id, n(linked.get(b.plan_id)) + n(b.money_out));
   // a line can name several entries ("P4, P7"): it fills what each still needs, in the order written
   const shared = [], need = new Map();
+  // salary money that names no scheduled entry: it settles the planned salaries around its date
+  const named = new Set(items.map(p => low(key(p)))), wages = [];
+  const isWage = b => /payroll|wps|salar/.test(low(b.type));
+  const isWagePlan = p => p.kind === 'out' && low(p.category) === 'payroll & staff' && /salar|payroll|wps/.test(low(p.payee));
   for (const p of items) need.set(low(key(p)), n(need.get(low(key(p)))) + Math.max(0, n(p.amount) - (p.kind ? n(linked.get(p.id)) : 0)));
   for (const b of bank) if (!b.plan_id && n(b.money_out) && b.ref && !['cheque cleared', 'inter-account transfer'].includes(low(b.type))) {
+    if (isWage(b) && !refs(b.ref).some(k => named.has(k))) continue;
     if (refs(b.ref).length > 1) shared.push(b); else pot.set(low(b.ref), n(pot.get(low(b.ref))) + n(b.money_out));
   }
   for (const b of shared) {
@@ -576,6 +581,14 @@ books.remaining = (items, bank, key) => {
     // typed balances have no kind, so hand matches apply to planned entries only
     const k = low(key(p)), own = p.kind ? n(linked.get(p.id)) : 0, rest = Math.max(0, n(p.amount) - own), x = Math.min(n(pot.get(k)), rest); pot.set(k, n(pot.get(k)) - x); out.set(p, Math.round((rest - x) * 100) / 100);
   }
+  for (const b of bank) if (!b.plan_id && n(b.money_out) && isWage(b) && !refs(b.ref).some(k => named.has(k))) wages.push({ day: b.day, amount: n(b.money_out) });
+  // same month, or within a week across a month end; oldest planned entry first
+  const around = (a, b) => a.slice(0, 7) === b.slice(0, 7) || Math.abs(Date.parse(a) - Date.parse(b)) <= 7 * DAY;
+  for (const p of [...items].filter(isWagePlan).sort((a, b) => a.day.localeCompare(b.day) || a.id - b.id))
+    for (const w of wages) {
+      const x = around(w.day, p.day) ? Math.min(w.amount, out.get(p)) : 0;
+      w.amount -= x; out.set(p, Math.round((out.get(p) - x) * 100) / 100);
+    }
   return out;
 };
 // expected receipts: what is still to come after matched or referenced money in
