@@ -21,7 +21,7 @@ let erpAccountEdit = null, erpPostingRuleEdit = null;
 
 // Petty Cash project: reuses the admin sign-in made on the Admin page
 const pc = window.supabase.createClient(window.WOFL_CLOUD.url, window.WOFL_CLOUD.anonKey, { auth: { storageKey: 'wofl-petty-cash-auth', detectSessionInUrl: false } });
-let petty = null, pettyAll = [], pItems = [], uoms = [], pettySpent = null, pettyCashRows = null, pettyProfiles = [], wageData = null, itemEdit = null;
+let petty = null, pettyAll = [], pItems = [], uoms = [], pettySpent = null, pettyCashRows = null, pettyProfiles = [], wageData = null, itemEdit = null, uomEdit = null, procurementMasterMode = 'items';
 const same = (a, b) => String(a || '').trim().replace(/\s+/g, ' ').toLowerCase() === String(b || '').trim().replace(/\s+/g, ' ').toLowerCase();
 const linked = s => (petty || []).find(v => s.petty_id ? v.id === s.petty_id : same(v.name, s.name));
 // petty cash expenses, for the accounts. Only an admin sees everyone's, so anyone else gets none rather than part.
@@ -1209,15 +1209,47 @@ function unitsOf(x) {
   return [pack(base, 1), ...(size !== 1 ? [pack('Pack', size, x.price)] : []), ...(x.units || []).map(u => pack(u.name, u.factor, u.price))];
 }
 const uomList = () => ['', ...uoms.filter(u => u.status === 'approved').map(u => u.name)];
-function uomBox() {
-  const [l, i] = field('New unit (kg, carton, bag)'), msg = h('span', { className: 'msg' });
-  const add = h('button', { type: 'button', onclick: async () => {
-    const n = i.value.trim();
-    if (!n || uoms.some(u => same(u.name, n))) { msg.textContent = n ? 'Already in the list.' : ''; return; }
-    try { ok(await pc.from('uoms').insert({ name: n, status: 'approved' })); await reload(); draw(); } catch (e) { msg.textContent = e.message; }
-  } }, 'Add unit');
-  return h('details', { className: 'card' }, h('summary', {}, 'Units of measure'), h('p', {}, uoms.filter(u => u.status === 'approved').map(u => u.name).join(', ')), l, h('div', { className: 'bar' }, add, msg));
+function uomLabel(u) {
+  if (!u) return '';
+  const base = u.base_id ? uomName(u.base_id) : '';
+  return base ? `${u.name} · ${u.factor || 1} ${base}` : `${u.name} · base unit`;
 }
+function uomMasterScreen() {
+  if (!petty) return [h('div', { className: 'card erp-notice' }, h('b', {}, 'Item and UOM masters need an Admin sign-in'), h('p', {}, 'Sign in on the Admin page to create, edit or deactivate procurement master data.'))];
+  const edit = uomEdit ? uoms.find(x => x.id === uomEdit) : null;
+  const activeBases = uoms.filter(x => x.status === 'approved' && !x.base_id && x.id !== edit?.id).sort((a, b) => a.name.localeCompare(b.name));
+  const [nl, name] = field('Unit name', 'text'), [bl, base] = coreSelect('Converts to base unit', [['', 'Base unit (no conversion)'], ...activeBases.map(x => [x.id, x.name])]), [fl, factor] = field('Packing size / conversion factor', 'number'), [sl, state] = coreSelect('Status', [['approved', 'Active'], ['rejected', 'Inactive']]);
+  factor.step = '0.001'; factor.min = '0.001';
+  setValues([[name, edit?.name], [base, edit?.base_id || ''], [factor, edit?.factor || 1], [state, edit?.status === 'rejected' ? 'rejected' : 'approved']]);
+  const explain = h('p', { className: 'erp-impact' });
+  const refresh = () => { const b = activeBases.find(x => String(x.id) === String(base.value)); factor.disabled = !b; if (!b) factor.value = 1; explain.textContent = b ? `1 ${name.value.trim() || 'new unit'} = ${factor.value || 1} ${b.name}` : 'This is a base unit. Use packing sizes on the Item Master to assign item-specific packs.'; };
+  base.onchange = refresh; name.oninput = refresh; factor.oninput = refresh; refresh();
+  const f = form([h('div', { className: 'master-form-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'UOM master'), h('h3', {}, edit ? 'Edit unit of measure' : 'Create unit of measure'), h('p', {}, 'Keep base units simple and use a conversion factor for cartons, cases, bags or other standard packs.'))), h('div', { className: 'grid master-form-grid' }, nl, bl, fl, sl), explain], async () => {
+    const n = name.value.trim(), b = base.value || null, q = +factor.value || 1;
+    if (!n) throw new Error('Enter a unit name.');
+    if (uoms.some(x => x.id !== edit?.id && same(x.name, n) && x.status !== 'rejected')) throw new Error('A unit with this name already exists.');
+    if (b && !(q > 0)) throw new Error('Enter a packing size above zero.');
+    if (b && !activeBases.some(x => x.id === b)) throw new Error('Choose an active base unit.');
+    const payload = { name: n, base_id: b, factor: b ? q : 1, status: state.value };
+    if (edit) ok(await pc.from('uoms').update(payload).eq('id', edit.id));
+    else ok(await pc.from('uoms').insert({ ...payload, created_by: null }));
+    uomEdit = null;
+  });
+  const rows = [...uoms].sort((a, b) => a.name.localeCompare(b.name)).map(u => {
+    const usage = pItems.filter(x => x.uom_id === u.id || (x.units || []).some(v => same(v.name, u.name))).length;
+    const inactive = u.status === 'rejected';
+    const remove = h('button', { type: 'button', onclick: async () => {
+      if (usage) return alert('This UOM is assigned to an item. Deactivate it instead of deleting it so historical documents remain readable.');
+      if (!confirm(`Delete ${u.name}?`)) return;
+      try { const result = ok(await pc.from('uoms').delete().eq('id', u.id).select('id')); if (!result || !result.length) throw new Error('Delete is not enabled for this database role.'); await reload(); draw(); }
+      catch (e) { try { ok(await pc.from('uoms').update({ status: 'rejected' }).eq('id', u.id)); await reload(); draw(); } catch (_) { alert(e.message || String(e)); } }
+    } }, 'Delete');
+    const action = h('div', { className: 'row-actions' }, h('button', { type: 'button', onclick: () => { uomEdit = u.id; procurementMasterMode = 'uoms'; draw(); } }, 'Edit'), inactive ? h('button', { type: 'button', onclick: () => { uomEdit = u.id; draw(); } }, 'Reactivate') : remove);
+    return { ...u, conversion: uomLabel(u), usage: usage ? `${usage} item${usage === 1 ? '' : 's'}` : 'Unused', state: h('span', { className: 'status-badge ' + (inactive ? 'muted' : 'good') }, inactive ? 'Inactive' : 'Active'), action };
+  });
+  return [h('div', { className: 'master-card-intro' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Master data'), h('h3', {}, 'Units of measure'), h('p', {}, 'Create, edit, deactivate and remove units. The packing size is the conversion to the selected base unit.')), h('span', { className: 'status-badge good' }, `${uoms.filter(x => x.status === 'approved').length} active`)), f, rows.length ? table([['Unit', r => r.name], ['Conversion', r => r.conversion], ['Items using it', r => r.usage], ['Status', r => r.state], ['', r => r.action]], rows) : h('p', { className: 'msg' }, 'No units yet. Create a base unit such as Each, Kg or Carton.')];
+}
+function uomBox() { return uomMasterScreen(); }
 // many items at once from an Excel or CSV file
 const ITEM_COLS = ['Item name', 'Description', 'Base unit', 'Pack size', 'Price per pack', 'Status'];
 // rows as read from the sheet; the header row is found by name, so column order does not matter
@@ -1311,34 +1343,36 @@ function pasteItems() {
   return panel('paste items', 'Paste from Excel (many entries)', f);
 }
 function itemScreen() {
-  if (!petty) return [h('p', { className: 'msg' }, 'Sign in on the Admin page to manage items.')];
-  const it = itemEdit;
-  const [nl, name] = field('Item name'), [dl, desc] = field('Description'), [ul, unit] = field('Base unit', '', uomList()), [sl, size] = field('Pack size', 'number'), [pl, price] = field('Price per pack', 'number'), [al, state] = field('Status', '', ['Active', 'Inactive']);
-  size.step = '0.001';
-  if (it) setValues([[name, it.name], [desc, it.description], [unit, uomName(it.uom_id)], [size, it.pack_size], [state, it.active ? 'Active' : 'Inactive']]);
-  price.value = it ? it.price : ''; size.value ||= 1;
-  const packs = [], box = h('div', {});
+  if (!petty) return [h('div', { className: 'card erp-notice' }, h('b', {}, 'Item Master needs an Admin sign-in'), h('p', {}, 'Sign in on the Admin page to create, edit or deactivate items.'))];
+  const it = itemEdit, approved = uoms.filter(x => x.status === 'approved').sort((a, b) => a.name.localeCompare(b.name));
+  const [nl, name] = field('Item name'), [dl, desc] = field('Description'), [ul, unit] = coreSelect('Base unit', [['', 'Choose the item base unit'], ...approved.map(x => [x.id, x.name])]), [sl, size] = field('Pack size', 'number'), [pl, price] = field('Price per pack', 'number'), [al, state] = coreSelect('Status', [['true', 'Active'], ['false', 'Inactive']]);
+  size.step = '0.001'; size.min = '0.001'; price.min = '0'; price.step = '0.01';
+  setValues([[name, it?.name], [desc, it?.description], [unit, it?.uom_id || ''], [size, it?.pack_size || 1], [price, it?.price || ''], [state, String(it?.active !== false)]]);
+  const packs = [], box = h('div', { className: 'packing-size-list' });
   const addPack = (p = {}) => {
-    const f = [field('Packing unit', '', uomList()), field('Holds how many base units', 'number'), field('Price (blank = worked out)', 'number')];
-    setValues(f.map(([, i], n) => [i, [p.name, p.factor, p.price || ''][n]]));
-    f[1][1].step = '0.001'; packs.push(f.map(x => x[1])); box.append(h('div', { className: 'grid' }, f.map(x => x[0])));
+    const [pl, pack] = coreSelect('Packing UOM', [['', 'Choose a packing UOM'], ...approved.map(x => [x.id, x.name])]), [fl, factor] = field('Holds base units', 'number'), [prl, packPrice] = field('Price for this pack', 'number');
+    factor.step = '0.001'; factor.min = '0.001'; packPrice.step = '0.01'; packPrice.min = '0';
+    const selected = approved.find(x => x.id === p.uom_id || same(x.name, p.name));
+    setValues([[pack, selected?.id || ''], [factor, p.factor || selected?.factor || ''], [packPrice, p.price || '']]);
+    const row = h('div', { className: 'packing-size-row' }, h('div', { className: 'packing-size-row-head' }, h('strong', {}, 'Alternate pack'), h('button', { type: 'button', className: 'chip', onclick: () => { packs.splice(packs.indexOf(record), 1); row.remove(); } }, 'Remove')), h('div', { className: 'grid' }, pl, fl, prl));
+    const record = { pack, factor, packPrice, row }; packs.push(record); box.append(row);
+    pack.onchange = () => { const selectedUom = approved.find(x => x.id === pack.value); if (selectedUom && !factor.value) factor.value = selectedUom.factor || ''; };
   };
   (it?.units || []).forEach(addPack);
-  const f = form(h('div', {}, h('div', { className: 'grid' }, nl, dl, ul, sl, pl, al), h('h3', {}, 'Other packing sizes'), box, h('button', { type: 'button', onclick: () => addPack() }, '+ Add packing size')), async () => {
-    const units = packs.map(([n, q, p]) => ({ name: n.value.trim(), factor: +q.value, price: +p.value || 0 })).filter(p => p.name);
-    if (packs.some(([n, q]) => !n.value && +q.value > 0)) throw new Error('Choose the unit for every packing size.');
-    if (units.some(p => !(p.factor > 0))) throw new Error('Enter how many base units each packing holds.');
-    const u = unit.value.trim();
-    if (!name.value.trim() || !u || !(+size.value > 0)) throw new Error('Enter the item name, unit and pack size.');
-    const uom = uoms.find(x => same(x.name, u) && x.status === 'approved');
-    if (!uom) throw new Error('Choose a unit from the list. Add it under Units of measure first.');
-    const rec = { units, name: name.value.trim(), description: desc.value.trim() || null, uom_id: uom.id, pack_size: +size.value, price: +price.value || 0, status: 'approved', active: state.value === 'Active' };
+  const formBody = h('div', {}, h('div', { className: 'master-form-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Item master'), h('h3', {}, it ? 'Edit item' : 'Create item'), h('p', {}, 'Assign the base UOM, pack size and price. Add alternate packing UOMs when the same item is bought in cartons, cases or other packs.'))), h('div', { className: 'grid master-form-grid' }, nl, dl, ul, sl, pl, al), h('div', { className: 'packing-heading' }, h('div', {}, h('h4', {}, 'Packing sizes and UOM assignments'), h('p', { className: 'msg' }, 'The base UOM is used for the default price. Each alternate row is a conversion and its own price.')), h('button', { type: 'button', onclick: () => addPack() }, '+ Add packing UOM')), box);
+  const f = form(formBody, async () => {
+    const n = name.value.trim(), u = approved.find(x => x.id === unit.value), units = packs.map(x => { const chosen = approved.find(y => y.id === x.pack.value); return { name: chosen?.name || '', uom_id: chosen?.id || null, factor: +x.factor.value, price: +x.packPrice.value || 0 }; }).filter(x => x.name);
+    if (!n || !u || !(+size.value > 0)) throw new Error('Enter the item name, choose a base UOM and enter a pack size above zero.');
+    if (pItems.some(x => x.id !== it?.id && x.status === 'approved' && same(x.name, n))) throw new Error('An active item with this name already exists.');
+    if (packs.some(x => !x.pack.value || !(+x.factor.value > 0))) throw new Error('Choose a packing UOM and enter its conversion factor on every row.');
+    const rec = { units, name: n, description: desc.value.trim() || null, uom_id: u.id, pack_size: +size.value, price: +price.value || 0, status: 'approved', active: state.value === 'true' };
     const res = ok(await (it ? pc.from('items').update(rec).eq('id', it.id) : pc.from('items').insert(rec)).select('id'));
     if (!res.length) throw new Error('Not saved. Sign in on the Admin page as admin.');
     itemEdit = null;
   });
-  return [uomBox(), ...(it ? [] : [pasteItems()]), h('h3', {}, it ? 'Edit item' : 'New item'), f, table([['Item', x => x.name], ['Description', x => x.description], ['Unit', x => unitsOf(x).map(u => u.label).join(', ')], ['Pack price', x => money(x.price), 1], ['Status', x => x.active ? 'Active' : 'Inactive']],
-    pItems.filter(x => x.status === 'approved'), x => { itemEdit = x; draw(); scrollTo(0, 0); })];
+  const activeCount = pItems.filter(x => x.status === 'approved' && x.active !== false).length, inactiveCount = pItems.filter(x => x.status === 'approved' && x.active === false).length;
+  const rows = pItems.filter(x => x.status === 'approved').sort((a, b) => a.name.localeCompare(b.name)).map(x => ({ ...x, base: uomName(x.uom_id) || '—', packs: unitsOf(x).map(y => y.label).join(' · '), state: h('span', { className: 'status-badge ' + (x.active !== false ? 'good' : 'muted') }, x.active !== false ? 'Active' : 'Inactive'), action: h('div', { className: 'row-actions' }, h('button', { type: 'button', onclick: () => { itemEdit = x; procurementMasterMode = 'items'; draw(); scrollTo(0, 0); } }, 'Edit'), h('button', { type: 'button', onclick: async () => { try { ok(await pc.from('items').update({ active: x.active === false }).eq('id', x.id)); await reload(); draw(); } catch (e) { alert(e.message || String(e)); } } }, x.active !== false ? 'Deactivate' : 'Reactivate')) }));
+  return [h('div', { className: 'master-card-intro' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Master data'), h('h3', {}, 'Items'), h('p', {}, 'Create and edit items, assign base and alternate UOMs, set purchase pricing and deactivate items without deleting history.')), h('div', { className: 'master-counts' }, h('span', { className: 'status-badge good' }, `${activeCount} active`), h('span', { className: 'status-badge muted' }, `${inactiveCount} inactive`))), f, !it ? pasteItems() : '', rows.length ? table([['Item', r => r.name], ['Base UOM', r => r.base], ['Packing sizes', r => r.packs], ['Pack price', r => money(r.price), 1], ['Status', r => r.state], ['', r => r.action]], rows) : h('p', { className: 'msg' }, 'No items yet. Create the first item above.')];
 }
 // every order, newest first (only the open vendor's on a vendor page)
 function poList() {
@@ -3219,20 +3253,27 @@ function procurementScreen() {
   const accountOptions = [['', 'Choose posting account later'], ...erpLedger.accounts.filter(x => x.active && ['expense', 'asset', 'control'].includes(x.account_type)).map(x => [x.id, `${x.code} · ${x.name}`])];
   const activeItems = (pItems || []).filter(x => x.status === 'approved' && x.active !== false);
   const approvedUoms = (uoms || []).filter(x => x.status === 'approved');
-  const itemListId = 'procurement-item-master-list', uomListId = 'procurement-uom-master-list';
-  const itemList = h('datalist', { id: itemListId }, activeItems.map(x => h('option', { value: x.name }, x.description || '')));
-  const uomList = h('datalist', { id: uomListId }, [...new Set(['each', ...approvedUoms.map(x => x.name)])].map(x => h('option', { value: x })));
+  const masterItemOptions = [['', 'Choose an item from Item Master'], ...activeItems.map(x => [x.id, `${x.name} · ${uomName(x.uom_id) || 'no base UOM'}`])];
+  const masterUnitOptions = [['', 'Choose a UOM'], ...approvedUoms.map(x => [x.name, uomLabel(x)])];
   const itemField = (label, unit, price) => {
-    const [il, item] = field(label); item.setAttribute('list', itemListId); item.autocomplete = 'off';
-    item.addEventListener('change', () => {
-      const found = activeItems.find(x => String(x.name).trim().toLowerCase() === item.value.trim().toLowerCase());
+    const [il, item] = field(label), picker = h('select', {}, masterItemOptions.map(([value, text]) => new Option(text, value)));
+    picker.className = 'master-picker'; item.className = 'line-text-input'; item.placeholder = 'Or type a custom service / item';
+    il.prepend(picker); item.masterPicker = picker;
+    picker.onchange = () => {
+      const found = activeItems.find(x => String(x.id) === String(picker.value));
       if (!found) return;
+      item.value = found.name;
       const base = uomName(found.uom_id); if (base && (!unit.value || unit.value === 'each')) unit.value = base;
       if (price && !price.value) price.value = cents((+found.price || 0) / (+found.pack_size || 1));
-    });
+    };
     return [il, item];
   };
-  const unitField = () => { const [ul, unit] = field('Unit'); unit.setAttribute('list', uomListId); unit.value = 'each'; return [ul, unit]; };
+  const unitField = () => {
+    const [ul, unit] = field('Unit / packing'), picker = h('select', {}, masterUnitOptions.map(([value, text]) => new Option(text, value)));
+    picker.className = 'master-picker'; unit.className = 'line-text-input'; unit.placeholder = 'Or type a custom unit'; unit.value = 'each'; ul.prepend(picker); unit.masterPicker = picker;
+    picker.onchange = () => { if (picker.value) unit.value = picker.value; };
+    return [ul, unit];
+  };
   const [vl, vendor] = coreSelect('Vendor', vendorOptions), [bl, branch] = coreSelect('Branch attribution', branchOptions), [rl, required] = field('Required by', 'date'), [nl, notes] = field('PO notes');
   required.value = today();
   const linesBox = h('div', {}), totalBox = h('p', { className: 'erp-impact' }), lineRows = [];
@@ -3244,10 +3285,12 @@ function procurementScreen() {
   const addLine = seed => {
     const [ql, qty] = field('Quantity', 'number'), [ul, unit] = unitField(), [pl, price] = field('Estimated unit price', 'number'), [il, item] = itemField('Item / service', unit, price), [dl, description] = field('Description'), [tl, vat] = coreSelect('VAT %', [['5', '5%'], ['0', '0%']]), [al, account] = coreSelect('Account (optional)', accountOptions);
     setValues([[item, seed?.item], [description, seed?.description], [qty, seed?.qty || 1], [unit, seed?.unit || 'each'], [price, seed?.price], [vat, String(seed?.vat ?? 5)], [account, seed?.account || '']]);
+    const found = activeItems.find(x => same(x.name, item.value)); if (found && item.masterPicker) item.masterPicker.value = found.id;
+    const foundUnit = approvedUoms.find(x => same(x.name, unit.value)); if (foundUnit && unit.masterPicker) unit.masterPicker.value = foundUnit.name;
     const line = { item, description, qty, unit, price, vat, account };
     lineRows.push(line);
-    const remove = h('button', { type: 'button', className: 'chip', onclick: () => { lineRows.splice(lineRows.indexOf(line), 1); card.remove(); recalc(); } }, 'Remove line');
-    const card = h('div', { className: 'card' }, h('div', { className: 'grid' }, il, dl, ql, ul, pl, tl, al), remove);
+    const remove = h('button', { type: 'button', className: 'chip danger-chip', onclick: () => { lineRows.splice(lineRows.indexOf(line), 1); card.remove(); recalc(); } }, 'Remove line');
+    const card = h('div', { className: 'procurement-line-card' }, h('div', { className: 'procurement-line-head' }, h('strong', {}, 'Purchase line'), h('span', { className: 'msg' }, 'Choose a master item to prefill UOM and price, or enter a custom service.')), h('div', { className: 'grid procurement-line-grid' }, il, dl, ql, ul, pl, tl, al), h('div', { className: 'procurement-line-actions' }, remove));
     [qty, price, vat].forEach(x => { x.oninput = recalc; x.onchange = recalc; });
     linesBox.append(card); recalc();
   };
@@ -3276,8 +3319,11 @@ function procurementScreen() {
   const addDirectBillLine = seed => {
     const [ql, qty] = field('Quantity', 'number'), [ul, unit] = unitField(), [pl, price] = field('Unit price', 'number'), [il, item] = itemField('Item / service', unit, price), [dl, description] = field('Description'), [tl, vat] = coreSelect('VAT %', [['5', '5%'], ['0', '0%']]), [al, account] = coreSelect('Posting account', accountOptions);
     setValues([[item, seed?.item], [description, seed?.description], [qty, seed?.qty || 1], [unit, seed?.unit || 'each'], [price, seed?.price], [vat, String(seed?.vat ?? 5)], [account, seed?.account || '']]);
+    const found = activeItems.find(x => same(x.name, item.value)); if (found && item.masterPicker) item.masterPicker.value = found.id;
+    const foundUnit = approvedUoms.find(x => same(x.name, unit.value)); if (foundUnit && unit.masterPicker) unit.masterPicker.value = foundUnit.name;
     const line = { item, description, qty, unit, price, vat, account }, remove = h('button', { type: 'button', className: 'chip', onclick: () => { directBillLineRows.splice(directBillLineRows.indexOf(line), 1); card.remove(); recalcDirectBill(); } }, 'Remove line');
-    const card = h('div', { className: 'card' }, h('div', { className: 'grid' }, il, dl, ql, ul, pl, tl, al), remove);
+    remove.classList.add('danger-chip');
+    const card = h('div', { className: 'procurement-line-card' }, h('div', { className: 'procurement-line-head' }, h('strong', {}, 'Bill line'), h('span', { className: 'msg' }, 'Use Item Master for a controlled item, or type a custom service for a direct expense.')), h('div', { className: 'grid procurement-line-grid' }, il, dl, ql, ul, pl, tl, al), h('div', { className: 'procurement-line-actions' }, remove));
     [qty, price, vat].forEach(x => { x.oninput = recalcDirectBill; x.onchange = recalcDirectBill; });
     directBillLineRows.push(line); directBillLinesBox.append(card); recalcDirectBill();
   };
@@ -3368,10 +3414,12 @@ function procurementScreen() {
     h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'GOODS RECEIPTS'), h('div', { className: 'big' }, `${goodsReceipts.length}`), h('p', {}, 'Confirmed deliveries')),
     h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'VENDOR BILLS'), h('div', { className: 'big' }, `${vendorBills.length}`), h('p', {}, 'Direct and PO-linked')),
     h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'OUTSTANDING'), h('div', { className: 'big' }, `AED ${money(outstandingTotal)}`), h('p', {}, 'Posted bills still payable')));
-  const itemMasterPanel = h('details', { className: 'card vendor-panel procurement-master', open: !!itemEdit },
-    h('summary', {}, `Shared item master & units · ${activeItems.length} active item(s) · ${approvedUoms.length} unit(s)`),
-    h('p', { className: 'msg' }, 'The item and unit master is shared with Petty Cash so costing, purchase prices and operational cash records use the same names. It does not track stock quantities.'),
-    itemList, uomList, ...itemScreen());
+  const masterTabs = h('div', { className: 'procurement-master-tabs' },
+    h('div', {}, h('span', { className: 'eyebrow' }, 'Master data'), h('h3', {}, 'Items and units'), h('p', { className: 'msg' }, 'Shared with Petty Cash. This controls costing, packing and naming; it does not track stock quantities.')),
+    h('div', { className: 'procurement-switcher' },
+      h('button', { type: 'button', className: procurementMasterMode === 'items' ? 'on' : '', onclick: () => { procurementMasterMode = 'items'; uomEdit = null; draw(); } }, `Item Master · ${activeItems.length}`),
+      h('button', { type: 'button', className: procurementMasterMode === 'uoms' ? 'on' : '', onclick: () => { procurementMasterMode = 'uoms'; itemEdit = null; draw(); } }, `UOM Master · ${approvedUoms.length}`)));
+  const itemMasterPanel = h('section', { className: 'procurement-master-workspace' }, masterTabs, ...(procurementMasterMode === 'uoms' ? uomMasterScreen() : itemScreen()));
   const reportLinks = h('div', { className: 'card procurement-report-links' },
     h('div', {}, h('span', { className: 'eyebrow' }, 'Procurement reporting'), h('h3', {}, 'See the full purchasing picture'), h('p', {}, 'Open a filtered report for vendor spend, item consumption, account coding, payables, ageing or purchase-order commitments.')),
     h('div', { className: 'bar' }, ...[['erpprocvendor', 'Spend by vendor'], ['erpprocitem', 'Spend by item'], ['erpprocaccount', 'Spend by account'], ['erpprocpayables', 'Payables'], ['erpap', 'Ageing'], ['erpprocpo', 'PO register']].map(([id, label]) => h('button', { type: 'button', onclick: () => { repId = id; tab = 'Reports'; draw(); } }, label))));
