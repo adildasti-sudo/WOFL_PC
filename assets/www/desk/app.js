@@ -2350,40 +2350,6 @@ function statementReport(title, make) {
 }
 const openingCash = () => sum(setup.accounts.map(a => a.opening));
 const line = (...keys) => keys.map(k => k.startsWith('-') ? [k.slice(1), -1] : [k, 1]);
-Object.assign(builders, window.WoflMgmt.reports({
-  from: () => repFrom, to: () => repTo, ledger, entries, nice, money, dayBefore,
-  sales: () => sales, bank: () => bank, budget: () => budget || [], accounts: () => setup.accounts, openingDue: () => +setup.opening?.receivables || 0,
-  forecast: () => books.forecast(bookData(), budget || [], today()), wages: () => wageData, petty: () => pettySpent && pettyShares(),
-  other: (id, title) => ({ ...builders[id](), title })
-}));
-// every management report on one page, to read, print or save as PDF, and as one Excel workbook
-function fullPack(period) {
-  const list = window.WoflMgmt.LIST.map(([id, title]) => ({ title, model: builders[id]() }));
-  const excel = async () => {
-    await window.woflLoadXlsx();
-    const book = XLSX.utils.book_new();
-    for (const { title, model } of list) {
-      const rows = [[`${title} · ${period}`], model.head, ...model.rows.map(r => r.c), ...(model.total ? [model.total] : [])];
-      XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(rows), title.slice(0, 31));
-      // the detail behind each drill-down, on its own sheet
-      if (title === 'Payroll register' || title === 'Petty cash analysis') {
-        const detail = model.rows.flatMap(r => Object.values(r.d || {}).slice(0, 1).flatMap(open => { const m = open(); return [[m.title], m.head, ...m.rows.map(x => x.c), []]; }));
-        if (detail.length) XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(detail), `${title} detail`.slice(0, 31));
-      }
-    }
-    const lines = builders.spend().rows.flatMap(r => { const m = r.d[1](); return m.rows.map(x => [m.title, ...x.c]); });
-    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Category', ...builders.spend().rows[0] ? builders.spend().rows[0].d[1]().head : []], ...lines]), 'Cost detail');
-    XLSX.writeFile(book, `WOFL-management-pack-${repFrom}-to-${repTo}.xlsx`);
-  };
-  const panel = h('div', { className: 'over rep', role: 'dialog' }, h('div', {},
-    h('div', { className: 'bar noprint' }, h('b', { className: 'big' }, 'Management pack'), h('button', { type: 'button', className: 'main', onclick: () => excel().catch(e => alert(e.message)) }, 'Excel'),
-      window.Android ? '' : h('button', { type: 'button', onclick: () => print() }, 'Print / save as PDF'), h('button', { type: 'button', onclick: () => panel.remove() }, 'Close')),
-    h('p', { className: 'paper' }, `${setup.company?.name || 'WOFL Cash Desk'} · ${period}`), ...pettyWarning(),
-    ...list.flatMap(({ title, model }) => [h('h3', {}, title), model.rows.length ? reportTable(model) : h('p', {}, model.note || 'Nothing in these dates.')])));
-  main.querySelector('.over')?.remove();
-  main.append(panel);
-}
-
 const builders = {
   pl: () => statementReport('Profit and loss', b => {
     const last = b.at(repTo).t, costs = Object.keys(last.costs).sort(), income = Object.keys(last.income).sort();
@@ -2542,6 +2508,41 @@ const builders = {
     return { head, rows, total: totalRow(head, rows) };
   },
 };
+// after builders exists: these add to it
+Object.assign(builders, window.WoflMgmt.reports({
+  from: () => repFrom, to: () => repTo, ledger, entries, nice, money, dayBefore,
+  sales: () => sales, bank: () => bank, budget: () => budget || [], accounts: () => setup.accounts, openingDue: () => +setup.opening?.receivables || 0,
+  forecast: () => books.forecast(bookData(), budget || [], today()), wages: () => wageData, petty: () => pettySpent && pettyShares(),
+  other: (id, title) => ({ ...builders[id](), title })
+}));
+// every management report on one page, to read, print or save as PDF, and as one Excel workbook
+function fullPack(period) {
+  const list = window.WoflMgmt.LIST.map(([id, title]) => ({ title, model: builders[id]() }));
+  const excel = async () => {
+    await window.woflLoadXlsx();
+    const book = XLSX.utils.book_new();
+    for (const { title, model } of list) {
+      const rows = [[`${title} · ${period}`], model.head, ...model.rows.map(r => r.c), ...(model.total ? [model.total] : [])];
+      XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(rows), title.slice(0, 31));
+      // the detail behind each drill-down, on its own sheet
+      if (title === 'Payroll register' || title === 'Petty cash analysis') {
+        const detail = model.rows.flatMap(r => Object.values(r.d || {}).slice(0, 1).flatMap(open => { const m = open(); return [[m.title], m.head, ...m.rows.map(x => x.c), []]; }));
+        if (detail.length) XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(detail), `${title} detail`.slice(0, 31));
+      }
+    }
+    const lines = builders.spend().rows.flatMap(r => { const m = r.d[1](); return m.rows.map(x => [m.title, ...x.c]); });
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Category', ...builders.spend().rows[0] ? builders.spend().rows[0].d[1]().head : []], ...lines]), 'Cost detail');
+    XLSX.writeFile(book, `WOFL-management-pack-${repFrom}-to-${repTo}.xlsx`);
+  };
+  const panel = h('div', { className: 'over rep', role: 'dialog' }, h('div', {},
+    h('div', { className: 'bar noprint' }, h('b', { className: 'big' }, 'Management pack'), h('button', { type: 'button', className: 'main', onclick: () => excel().catch(e => alert(e.message)) }, 'Excel'),
+      window.Android ? '' : h('button', { type: 'button', onclick: () => print() }, 'Print / save as PDF'), h('button', { type: 'button', onclick: () => panel.remove() }, 'Close')),
+    h('p', { className: 'paper' }, `${setup.company?.name || 'WOFL Cash Desk'} · ${period}`), ...pettyWarning(),
+    ...list.flatMap(({ title, model }) => [h('h3', {}, title), model.rows.length ? reportTable(model) : h('p', {}, model.note || 'Nothing in these dates.')])));
+  main.querySelector('.over')?.remove();
+  main.append(panel);
+}
+
 // commission as the accounts count it: the aggregator statement if there is one, otherwise the channel rate
 const feeFor = (s, channel) => {
   const st = (statements || []).find(x => x.day === s.day && x.branch === s.branch && x.channel === channel);
