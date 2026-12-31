@@ -34,7 +34,7 @@ async function loadPetty() {
       for (let from = 0; ; from += 1000) { const rows = ok(await pc.from(name).select(cols).order('id').range(from, from + 999)); out.push(...rows); if (rows.length < 1000) return out; }
     };
     const { session } = ok(await pc.auth.getSession());
-    wageData = session && ok(await pc.rpc('is_admin')) ? { slips: await all('payslips', 'id,period,net,paid_at,employee_name'), lines: await all('pay_lines', 'id,payslip_id,amount,paid_at') } : null;
+    wageData = session && ok(await pc.rpc('is_admin')) ? { slips: await all('payslips', 'id,period,run,gross,total_deductions,net,paid_at,employee_name'), lines: await all('pay_lines', 'id,payslip_id,amount,paid_at') } : null;
   } catch (_) { wageData = null; }
   try { pettySpent = await loadSpent(); } catch (_) { pettySpent = null; }
   try {
@@ -2258,6 +2258,7 @@ function statement(s) {
 let repId = 'pl', repFrom = '', repTo = '', repAccount = '';
 window.woflClient = () => sb; // export.js prints who made the file
 const REPORTS = [
+  ['Management', window.WoflMgmt.LIST],
   ['Financial statements', [['pl', 'Profit and loss'], ['bs', 'Balance sheet'], ['cf', 'Cash flow'], ['branch', 'Profit by branch']]],
   ['Sales', [['sday', 'Sales by day'], ['sbranch', 'Sales by branch'], ['schannel', 'Sales by channel'], ['svat', 'VAT on sales']]],
   ['Vendors and bills', [['ageing', 'Amounts owed (ageing)'], ['bills', 'Bills'], ['vpay', 'Payments to vendors'], ['cheques', 'Cheques']]],
@@ -2349,6 +2350,39 @@ function statementReport(title, make) {
 }
 const openingCash = () => sum(setup.accounts.map(a => a.opening));
 const line = (...keys) => keys.map(k => k.startsWith('-') ? [k.slice(1), -1] : [k, 1]);
+Object.assign(builders, window.WoflMgmt.reports({
+  from: () => repFrom, to: () => repTo, ledger, entries, nice, money, dayBefore,
+  sales: () => sales, bank: () => bank, budget: () => budget || [], accounts: () => setup.accounts, openingDue: () => +setup.opening?.receivables || 0,
+  forecast: () => books.forecast(bookData(), budget || [], today()), wages: () => wageData, petty: () => pettySpent && pettyShares(),
+  other: (id, title) => ({ ...builders[id](), title })
+}));
+// every management report on one page, to read, print or save as PDF, and as one Excel workbook
+function fullPack(period) {
+  const list = window.WoflMgmt.LIST.map(([id, title]) => ({ title, model: builders[id]() }));
+  const excel = async () => {
+    await window.woflLoadXlsx();
+    const book = XLSX.utils.book_new();
+    for (const { title, model } of list) {
+      const rows = [[`${title} · ${period}`], model.head, ...model.rows.map(r => r.c), ...(model.total ? [model.total] : [])];
+      XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(rows), title.slice(0, 31));
+      // the detail behind each drill-down, on its own sheet
+      if (title === 'Payroll register' || title === 'Petty cash analysis') {
+        const detail = model.rows.flatMap(r => Object.values(r.d || {}).slice(0, 1).flatMap(open => { const m = open(); return [[m.title], m.head, ...m.rows.map(x => x.c), []]; }));
+        if (detail.length) XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(detail), `${title} detail`.slice(0, 31));
+      }
+    }
+    const lines = builders.spend().rows.flatMap(r => { const m = r.d[1](); return m.rows.map(x => [m.title, ...x.c]); });
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Category', ...builders.spend().rows[0] ? builders.spend().rows[0].d[1]().head : []], ...lines]), 'Cost detail');
+    XLSX.writeFile(book, `WOFL-management-pack-${repFrom}-to-${repTo}.xlsx`);
+  };
+  const panel = h('div', { className: 'over rep', role: 'dialog' }, h('div', {},
+    h('div', { className: 'bar noprint' }, h('b', { className: 'big' }, 'Management pack'), h('button', { type: 'button', className: 'main', onclick: () => excel().catch(e => alert(e.message)) }, 'Excel'),
+      window.Android ? '' : h('button', { type: 'button', onclick: () => print() }, 'Print / save as PDF'), h('button', { type: 'button', onclick: () => panel.remove() }, 'Close')),
+    h('p', { className: 'paper' }, `${setup.company?.name || 'WOFL Cash Desk'} · ${period}`), ...pettyWarning(),
+    ...list.flatMap(({ title, model }) => [h('h3', {}, title), model.rows.length ? reportTable(model) : h('p', {}, model.note || 'Nothing in these dates.')])));
+  main.querySelector('.over')?.remove();
+  main.append(panel);
+}
 
 const builders = {
   pl: () => statementReport('Profit and loss', b => {
@@ -2545,7 +2579,7 @@ function drillInto(model) {
   const panel = h('div', { className: 'over rep', role: 'dialog' }, h('div', {},
     h('div', { className: 'bar' }, h('b', { className: 'big' }, model.title), h('button', { type: 'button', className: 'filters', onclick: () => panel.remove() }, 'Close')),
     tools(model, model.title, period),
-    h('p', {}, `${model.rows.length} ${model.rows.length === 1 ? 'entry' : 'entries'} · total ${money(model.total[3])}. Tap an entry to open it.`),
+    model.head[3] !== 'AED' || !model.total ? (model.note ? h('p', {}, model.note) : '') : h('p', {}, `${model.rows.length} ${model.rows.length === 1 ? 'entry' : 'entries'} · total ${money(model.total[3])}. Tap an entry to open it.`),
     reportTable(model)));
   main.querySelector('.over')?.remove();
   main.append(panel);
@@ -2582,7 +2616,7 @@ function reportsScreen() {
   const model = builders[repId](), heading = model.title || title, period = `${nice(repFrom)} to ${nice(repTo)}`;
   return [h('div', { className: 'report' }, top, h('h3', {}, heading), h('p', { className: 'paper' }, `${setup.company?.name || 'WOFL Cash Desk'} · ${period}`),
     ...(['pl', 'bs', 'cf', 'branch'].includes(repId) ? pettyWarning() : []),
-    tools(model, heading, period), model.note ? h('p', {}, model.note) : '',
+    tools(model, heading, period), window.WoflMgmt.LIST.some(x => x[0] === repId) ? h('div', { className: 'bar' }, h('button', { type: 'button', className: 'main', onclick: () => fullPack(period) }, 'Full management pack')) : '', model.note ? h('p', {}, model.note) : '',
     model.rows.length ? reportTable(model) : h('p', {}, 'Nothing in these dates.'))];
 }
 
