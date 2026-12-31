@@ -410,10 +410,19 @@ function matchReport(name, orders, found, missing, extra, date, split = []) {
   return { ...sheet('Summary', head, summary, 2, head.length - 1, [2, 4, 6]), sheets };
 }
 
-function books({ setup, sales, bank, bills, cheques, statements }, to, log) {
+// the chart of accounts line a petty cash expense belongs to: the chosen link, else an account of the same name
+function pettyAccount(links, category, subcategory, accounts) {
+  const cat = category || 'Other', both = subcategory ? `${cat} / ${subcategory}` : cat;
+  const named = x => x && (accounts || []).find(a => low(a) === low(x));
+  return links?.[both] || links?.[cat] || named(subcategory) || named(cat) || `Petty cash: ${cat}`;
+}
+books.pettyAccount = pettyAccount;
+
+// petty (optional) = petty cash expenses [{ day, amount, account }]. Without it, the bank money sent to petty cash is the cost.
+function books({ setup, sales, bank, bills, cheques, statements, petty }, to, log) {
   const note = (key, item, v) => { if (log && v) log.push([key, item, v]); };
   const start = setup.opening?.start || '2026-10-01', prepaidOpening = n(setup.opening?.prepayments);
-  const t = { revenue: 0, commission: 0, costs: {}, sites: {}, receipts: 0, funding: 0, tax: 0, paid: 0, capexPaid: 0, assets: 0, prepaid: 0, payables: 0, preStart: 0, transfers: 0, other: 0, billsDue: 0, holdings: 0, liabilities: 0, equity: 0, income: {}, otherReceipts: 0, moved: 0 };
+  const t = { revenue: 0, commission: 0, costs: {}, sites: {}, receipts: 0, funding: 0, tax: 0, paid: 0, capexPaid: 0, assets: 0, prepaid: 0, payables: 0, preStart: 0, transfers: 0, other: 0, billsDue: 0, holdings: 0, liabilities: 0, equity: 0, income: {}, otherReceipts: 0, moved: 0, pettyDue: 0 };
   const kind = cat => /^capex/i.test(cat) ? 'assets' : CLASS[low(setup.account_info?.[cat]?.type)];
   // which cash flow line a payment (or, when negative, a receipt) belongs to
   const flow = (cat, amount, item) => { const k = kind(cat), key = k === 'assets' ? 'capexPaid' : k && k !== 'income' ? 'moved' : 'paid'; t[key] += amount; note(key, item, amount); };
@@ -435,6 +444,8 @@ function books({ setup, sales, bank, bills, cheques, statements }, to, log) {
     note('revenue', s, v); note('commission', s, fee); note('site:' + (s.branch || 'Shared') + ':revenue', s, v); note('site:' + (s.branch || 'Shared') + ':commission', s, fee);
   }
   const moves = bank.filter(b => b.day <= to);
+  const forPetty = b => !!petty && b.day >= start && (b.category === 'CASH' || b.category === 'Petty Cash & Misc') && !kind('Petty Cash & Misc');
+  const owePetty = (item, amount) => { t.pettyDue += amount; note('pettyDue', item, amount); };
   const alloc = allocate(moves, bills, cheques, setup.suppliers), linked = alloc.paid;
   for (const b of moves) {
     const out = n(b.money_out), into = n(b.money_in), type = low(b.type);
@@ -442,6 +453,7 @@ function books({ setup, sales, bank, bills, cheques, statements }, to, log) {
     if (type === 'inter-account transfer') { t.transfers += into - out; note('transfers', b, into - out); continue; }
     if (into) {
       if (/settlement$|^cash deposit$/.test(type)) { t.receipts += into; note('receipts', b, into); }
+      else if (type.startsWith('petty cash') && forPetty(b)) { owePetty(b, into); t.paid -= into; note('paid', b, -into); }
       else if (type.startsWith('petty cash')) { cost(b.category === 'CASH' ? 'Petty Cash & Misc' : b.category, b.site, -into, b); t.paid -= into; note('paid', b, -into); }
       else if (kind(b.category)) { cost(b.category, b.site, -into, b); if (kind(b.category) === 'income') { t.otherReceipts += into; note('otherReceipts', b, into); } else flow(b.category, -into, b); }
       else if (balanceSheetOnly(b) && !/loan/i.test(type + b.category)) { t.other -= into; note('other', b, -into); }
@@ -453,6 +465,7 @@ function books({ setup, sales, bank, bills, cheques, statements }, to, log) {
     if (low(b.category) === 'vat & taxes') { t.tax += out; note('tax', b, out); continue; }
     const cat = type === 'cheque cleared' ? 'Rent & Lease' : b.category === 'CASH' ? 'Petty Cash & Misc' : b.category;
     flow(cat, out, b);
+    if (type !== 'cheque cleared' && forPetty(b)) { owePetty(b, -out); continue; }
     cost(cat, b.site, out, b);
   }
   const settle = (item, recognised, cat, parts) => {
@@ -513,6 +526,7 @@ function books({ setup, sales, bank, bills, cheques, statements }, to, log) {
     const item = { day: r.day, notes: `Loan recovered, ${r.name}`, amount: n(r.amount) };
     cost('Payroll & Staff', '', n(r.amount), item); cost('Employee loans', '', -n(r.amount), item);
   }
+  for (const e of petty || []) if (e.day >= start && e.day <= to) { cost(e.account, e.branch || '', n(e.amount), e); owePetty(e, n(e.amount)); }
   const openingCash = setup.accounts.reduce((a, x) => a + n(x.opening), 0);
   t.costTotal = Object.values(t.costs).reduce((a, v) => a + v, 0);
   t.incomeTotal = Object.values(t.income).reduce((a, v) => a + v, 0);
@@ -524,7 +538,7 @@ function books({ setup, sales, bank, bills, cheques, statements }, to, log) {
   t.vat = -t.tax;
   t.capital = openingCash + openingDue + prepaidOpening - t.preStart + t.funding + t.transfers;
   t.totalAssets = t.cash + t.receivables + t.prepayments + t.assets + t.other + t.holdings;
-  t.totalFunds = t.payables + t.vat + t.capital + t.profit + t.liabilities + t.equity;
+  t.totalFunds = t.payables + t.vat + t.capital + t.profit + t.liabilities + t.equity + t.pettyDue;
   return t;
 }
 // month-by-month cash forecast: cash today, then dated cheques and bills plus the budget for everything else

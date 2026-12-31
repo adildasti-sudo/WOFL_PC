@@ -313,3 +313,35 @@ test('a cash and card bill is split, and saved transactions are recognised', () 
   assert.equal(books.sameTxns(parts, parts.map(p => ({ ...p, total: p.total.toFixed(2) }))), true);
   assert.equal(books.sameTxns(parts, [t]), false);
 });
+
+test('petty cash expenses are the cost, and the bank money repays them once', () => {
+  const d = { petty: [{ day: '2026-10-03', amount: 300, account: 'Fuel' }, { day: '2026-09-28', amount: 999, account: 'Fuel' }],
+    bank: [{ day: '2026-10-05', type: 'Expense', category: 'Petty Cash & Misc', money_out: 200 }] };
+  const t = run(d);
+  assert.equal(t.costs.Fuel, 300);
+  assert.equal(t.costs['Petty Cash & Misc'], undefined);
+  assert.equal(t.profit, -300);
+  assert.equal(t.pettyDue, 100);
+  assert.equal(t.cash, 99800);
+  assert.equal(t.paid, 200);
+  balanced(t);
+  // without petty cash data the bank money stays the cost
+  const old = run({ bank: d.bank });
+  assert.equal(old.costs['Petty Cash & Misc'], 200);
+  assert.equal(old.pettyDue, 0);
+  balanced(old);
+});
+test('petty cash returned to the bank, older bank money and other costs', () => {
+  const t = run({ petty: [], bank: [{ day: '2026-10-05', type: 'Expense', category: 'CASH', money_out: 500 },
+    { day: '2026-10-06', type: 'Petty cash return', category: 'CASH', money_in: 50 }, { day: '2026-10-07', type: 'Expense', money_out: 40 }] });
+  assert.equal(t.pettyDue, -450);
+  assert.equal(t.costTotal, 40);
+  balanced(t);
+});
+test('a petty category finds its account', () => {
+  const list = ['Fuel', 'Utilities'];
+  assert.equal(books.pettyAccount({}, 'Drivers', 'Fuel', list), 'Fuel');
+  assert.equal(books.pettyAccount({ Drivers: 'Utilities' }, 'Drivers', 'Fuel', list), 'Utilities');
+  assert.equal(books.pettyAccount({ Drivers: 'Utilities', 'Drivers / Fuel': 'Fuel' }, 'Drivers', 'Fuel', list), 'Fuel');
+  assert.equal(books.pettyAccount(undefined, 'PRO', '', list), 'Petty cash: PRO');
+});

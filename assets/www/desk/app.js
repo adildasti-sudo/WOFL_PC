@@ -14,10 +14,21 @@ let moved = null; // last drag on the Monthly tab, kept for Undo
 
 // Petty Cash project: reuses the admin sign-in made on the Admin page
 const pc = window.supabase.createClient(window.WOFL_CLOUD.url, window.WOFL_CLOUD.anonKey, { auth: { storageKey: 'wofl-petty-cash-auth', detectSessionInUrl: false } });
-let petty = null, pettyAll = [], pItems = [], uoms = [], itemEdit = null;
+let petty = null, pettyAll = [], pItems = [], uoms = [], pettySpent = null, itemEdit = null;
 const same = (a, b) => String(a || '').trim().replace(/\s+/g, ' ').toLowerCase() === String(b || '').trim().replace(/\s+/g, ' ').toLowerCase();
 const linked = s => (petty || []).find(v => s.petty_id ? v.id === s.petty_id : same(v.name, s.name));
+// petty cash expenses, for the accounts. Only an admin sees everyone's, so anyone else gets none rather than part.
+async function loadSpent() {
+  const { session } = ok(await pc.auth.getSession());
+  if (!session || !ok(await pc.rpc('is_admin'))) return null;
+  const out = [];
+  for (let from = 0; ; from += 1000) {
+    const rows = ok(await pc.from('transactions').select('*').eq('type', 'expense').is('deleted_at', null).order('txn_date').order('uid').range(from, from + 999));
+    out.push(...rows); if (rows.length < 1000) return out;
+  }
+}
 async function loadPetty() {
+  try { pettySpent = await loadSpent(); } catch (_) { pettySpent = null; }
   try {
     const { session } = ok(await pc.auth.getSession());
     if (!session) { petty = null; pettyAll = []; pItems = []; uoms = []; return; }
@@ -52,6 +63,13 @@ async function readVendors() {
     Object.assign(s, details(v), { petty_id: v.id });
   }
 }
+// a mixed invoice counts under each of its categories
+const pettyShares = () => (pettySpent || []).flatMap(t => window.woflSplit(t).map(p => ({ ...p, t })));
+const pettyRows = () => pettySpent && pettyShares().map(({ category, subcategory, amount, t }) => ({ petty: true, day: t.txn_date, amount,
+  account: books.pettyAccount(setup.petty_accounts, category, subcategory, setup.categories),
+  notes: [t.employee_name, subcategory || category, t.notes].filter(Boolean).join(' · ') }));
+const bookData = () => ({ setup: { ...setup, suppliers }, sales, bank, bills, cheques, statements, petty: pettyRows() });
+const pettyWarning = () => pettySpent ? '' : h('p', { className: 'msg' }, 'Petty cash expenses are not included. Sign in on the Admin page as admin, then reload. Until then, money sent to petty cash counts as the cost.');
 function sync(s) {
   if (!petty) return '?';
   const v = linked(s);
@@ -264,6 +282,33 @@ function chartOfAccounts(row) {
   const vendors = a => (suppliers || []).filter(v => v.category === a.name).map(v => v.name).join(', ');
   return [f, table([['Account', a => accountName(a.name)], ['Type', a => info[a.name]?.type], ['Vendors', vendors], ['Status', a => off.includes(a.name) ? 'Inactive' : 'Active']],
     setup.categories.map(name => ({ name })).sort((a, b) => accountName(a.name).localeCompare(accountName(b.name))), draw)];
+}
+
+function pettyLinks() {
+  if (!pettySpent) return [pettyWarning()];
+  const used = new Map();
+  for (const p of pettyShares()) {
+    const key = p.subcategory ? `${p.category} / ${p.subcategory}` : p.category;
+    const row = used.get(key) || used.set(key, { key, category: p.category, subcategory: p.subcategory, total: 0 }).get(key);
+    row.total += p.amount;
+  }
+  if (!used.size) return [];
+  const links = setup.petty_accounts || {};
+  const rows = [...used.values()].sort((a, b) => a.key.localeCompare(b.key)).map(r => {
+    const auto = books.pettyAccount({ ...links, [r.key]: '' }, r.category, r.subcategory, setup.categories);
+    const pick = h('select', { ariaLabel: `Account for ${r.key}` }, new Option(`Automatic: ${accountName(auto)}`, ''),
+      setup.categories.map(c => new Option(accountName(c), c)));
+    pick.value = links[r.key] || '';
+    return { ...r, pick };
+  });
+  // links for categories not used yet are kept
+  const save = async () => {
+    const next = { ...links };
+    for (const r of rows) if (r.pick.value) next[r.key] = r.pick.value; else delete next[r.key];
+    await saveSetup('petty_accounts', next);
+  };
+  return [form([h('b', {}, 'Petty cash categories'), h('p', {}, 'Choose the account each petty cash category counts under.'),
+    table([['Petty cash category', r => r.key], ['Spent', r => money(r.total), 1], ['Account', r => r.pick]], rows)], save)];
 }
 
 const field = (label, type = 'text', options) => {
@@ -2072,7 +2117,7 @@ const screens = {
     return [f];
   },
   Accounts(row) {
-    const data = { setup: { ...setup, suppliers }, sales, bank, bills, cheques, statements };
+    const data = bookData();
     const first = (setup.opening?.start || '2026-10-01').slice(0, 7), months = [];
     for (let d = new Date(first + '-15T00:00:00Z'); d.toISOString().slice(0, 7) <= today().slice(0, 7); d.setUTCMonth(d.getUTCMonth() + 1)) months.push(d.toISOString().slice(0, 7));
     const end = m => { const e = new Date(Date.UTC(+m.slice(0, 4), +m.slice(5), 0)).toISOString().slice(0, 10); return e > today() ? today() : e; };
@@ -2085,13 +2130,14 @@ const screens = {
     const level = (label, get) => [label, ...at.map(get)];
     const grid = (rows, total) => table([['AED', r => r[0]], ...months.map((m, i) => [monthName(m), r => money(r[i + 1]), 1]), ...(total ? [['Total', r => money(r[months.length + 1]), 1]] : [])], rows);
     const out = [h('div', { className: 'card grid' }, vl)];
-    if (report === 'Chart of accounts') return [...out, ...chartOfAccounts(row)];
+    if (report === 'Chart of accounts') return [...out, ...chartOfAccounts(row), ...pettyLinks()];
+    out.push(pettyWarning());
     if (!setup.opening) out.push(h('p', { className: 'msg' }, 'Opening balances are not loaded yet. Run the opening-balances file in Supabase.'));
     if (report === 'Profit and loss') out.push(grid([flow('Sales', t => t.revenue), flow('Commission', t => t.commission),
       ...Object.keys(at.at(-1).costs).sort().map(c => flow(c, t => t.costs[c] || 0)), flow('Total costs', t => t.costTotal),
       ...Object.keys(at.at(-1).income).sort().map(c => flow('Other income: ' + c, t => t.income[c] || 0)), flow('NET PROFIT', t => t.profit)], true));
     else if (report === 'Balance sheet') out.push(grid([level('Cash and bank', t => t.cash), level('Owed to you (incl. cash not banked)', t => t.receivables), level('Prepayments and deposits', t => t.prepayments),
-      level('Equipment and fit-out', t => t.assets), level('Loans, drawings and deposits paid', t => t.other), level('Other assets', t => t.holdings), level('TOTAL ASSETS', t => t.totalAssets), level('Bills and accruals unpaid', t => t.payables), level('VAT / tax (minus = paid ahead)', t => t.vat),
+      level('Equipment and fit-out', t => t.assets), level('Loans, drawings and deposits paid', t => t.other), level('Other assets', t => t.holdings), level('TOTAL ASSETS', t => t.totalAssets), level('Bills and accruals unpaid', t => t.payables), level('Owed for petty cash (minus = cash still held)', t => t.pettyDue), level('VAT / tax (minus = paid ahead)', t => t.vat),
       level('Owner capital and funding', t => t.capital), level('Profit to date', t => t.profit), level('Other liabilities', t => t.liabilities), level('Equity accounts', t => t.equity), level('TOTAL LIABILITIES AND EQUITY', t => t.totalFunds), level('Difference (should be 0)', t => Math.round((t.totalAssets - t.totalFunds) * 100) / 100 || 0)]));
     else if (report === 'Cash flow') out.push(grid([flow('Received from sales and other income', t => t.receipts + t.otherReceipts), flow('Paid to run the business', t => -(t.paid + t.tax)), flow('Equipment and fit-out', t => -t.capexPaid),
       flow('Loans, drawings and deposits paid', t => -t.other), flow('Asset, liability and equity accounts', t => -t.moved),
@@ -2110,10 +2156,10 @@ const screens = {
     return out;
   },
   Plan() {
-    const data = { setup: { ...setup, suppliers }, sales, bank, bills, cheques, statements };
+    const data = bookData();
     const [vl, view] = field('Report', '', ['Summary', 'Budget vs actual', 'Edit budget', 'Health check', 'Settings']);
     view.value = planView; view.onchange = () => { planView = view.value; draw(); };
-    const head = h('div', { className: 'card grid' }, vl), out = [head];
+    const head = h('div', { className: 'card grid' }, vl), out = [head, pettyWarning()];
     const now = today().slice(0, 7), months = [...new Set(budget.map(b => b.day.slice(0, 7)))].sort();
     if (planView === 'Cash forecast') planView = 'Summary';
     if (planView === 'Health check') return [...out, ...healthCheck()];
@@ -2213,6 +2259,7 @@ const totalRow = (head, rows, from = 1) => ['Total', ...head.slice(1).map((_, i)
 // one line of an entry list, whatever kind of record it is
 function describe(x) {
   if (!x) return { day: '', kind: 'Opening balance', text: '' };
+  if (x.petty) return { day: x.day, kind: 'Petty cash', text: x.notes };
   if (sales.includes(x)) return { day: x.day, kind: 'Sale', text: x.branch || '', open: () => { tab = 'Sales'; draw(x); } };
   if (bank.includes(x)) return { day: x.day, kind: x.type || 'Bank', text: [x.payee || x.category, x.ref].filter(Boolean).join(' · '), open: () => { tab = 'Bank'; draw(x); } };
   if (bills.includes(x)) return { day: x.day, kind: 'Bill', text: `${x.supplier} · ${x.invoice_no}`, open: () => { tab = 'Vendors'; openVendor = x.supplier; mode = ''; draw(x); } };
@@ -2228,7 +2275,7 @@ function entries(title, pairs) {
 
 // accounting totals on a date, with what each entry added to them
 function ledger() {
-  const data = { setup: { ...setup, suppliers }, sales, bank, bills, cheques, statements };
+  const data = bookData();
   const start = setup.opening?.start || '2026-10-01', seen = new Map();
   const at = date => {
     if (!seen.has(date)) {
@@ -2304,7 +2351,7 @@ const builders = {
       'Prepayments and deposits': [opening(pre), ...line('prepaid')], 'Equipment and fit-out': line('assets'), 'Loans, drawings and deposits paid': line('other'), 'Other assets': line('holdings'),
     };
     const funds = {
-      'Bills and accruals unpaid': line('payables'), 'VAT / tax (minus = paid ahead)': line('-tax'), 'Owner capital and funding': [opening(cash + due + pre), ...line('-preStart', 'funding', 'transfers')],
+      'Bills and accruals unpaid': line('payables'), 'Owed for petty cash (minus = cash still held)': line('pettyDue'), 'VAT / tax (minus = paid ahead)': line('-tax'), 'Owner capital and funding': [opening(cash + due + pre), ...line('-preStart', 'funding', 'transfers')],
       'Profit to date': profit, 'Other liabilities': line('liabilities'), 'Equity accounts': line('equity'),
     };
     const level = ([label, parts]) => [label, parts, 'level'];
@@ -2519,6 +2566,7 @@ function reportsScreen() {
   if (['pl', 'bs', 'cf'].includes(repId) && Date.parse(repTo) - Date.parse(repFrom) > 3660 * 864e5) return [top, h('p', { className: 'msg' }, 'Choose a shorter period.')];
   const model = builders[repId](), heading = model.title || title, period = `${nice(repFrom)} to ${nice(repTo)}`;
   return [h('div', { className: 'report' }, top, h('h3', {}, heading), h('p', { className: 'paper' }, `${setup.company?.name || 'WOFL Cash Desk'} · ${period}`),
+    ['pl', 'bs', 'cf', 'branch'].includes(repId) ? pettyWarning() : '',
     tools(model, heading, period), model.note ? h('p', {}, model.note) : '',
     model.rows.length ? reportTable(model) : h('p', {}, 'Nothing in these dates.'))];
 }
