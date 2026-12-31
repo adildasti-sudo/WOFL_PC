@@ -370,17 +370,26 @@ function pasteBank() {
 }
 
 // POS transaction reports dropped on Sales: checked and shown first, saved only on Import
-let imp = null; // { reports, picks: { branches, channels }, done }
+let imp = null; // { reports, picks: { branches, channels }, cash, saved, done }
 const cents2 = n => Math.round(n * 100) / 100;
 async function readReports(files) {
   await window.woflLoadXlsx();
-  imp = { reports: [], picks: { branches: {}, channels: {} } };
+  imp = { reports: [], picks: { branches: {}, channels: {} }, cash: {}, saved: [] };
   for (const file of files) {
     try {
       const book = XLSX.read(await file.arrayBuffer(), { type: 'array' });
       imp.reports.push({ file: file.name, ...books.salesReport(XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]], { header: 1 })) });
     } catch (e) { imp.reports.push({ file: file.name, error: e.message }); }
   }
+  // the transactions already saved for these days, so they are not entered twice
+  const days = imp.reports.flatMap(r => r.txns?.map(t => t.day) || []).sort();
+  try {
+    for (let from = 0; days.length; from += 1000) {
+      const page = ok(await sb.from('cd_sales_txns').select('location,txn_no,day,channel,total,status').gte('day', days[0]).lte('day', days[days.length - 1]).order('id').range(from, from + 999));
+      imp.saved.push(...page);
+      if (page.length < 1000) break;
+    }
+  } catch (e) { imp.reports = [{ file: 'Saved transactions', error: e.message }]; }
   tab = 'Sales'; draw();
 }
 function salesImport() {
@@ -402,7 +411,7 @@ function salesImport() {
   };
   const unknown = [
     ...[...new Set(good.map(r => r.location))].filter(l => imp.picks.branches[l] || !branchOf(l)).map(l => ask(`Branch for "${l}"`, l, branches, imp.picks.branches)),
-    ...[...new Set(good.flatMap(r => r.txns.map(t => t.method)))].filter(m => imp.picks.channels[m] || !channelOf(m)).map(m => ask(`Sales channel for "${m}"`, m, channels, imp.picks.channels))];
+    ...[...new Set(good.flatMap(r => r.txns.map(t => t.method)))].filter(m => !m.includes('+')).filter(m => imp.picks.channels[m] || !channelOf(m)).map(m => ask(`Sales channel for "${m}"`, m, channels, imp.picks.channels))];
   // one group per location and date
   const groups = [], seen = new Set();
   const problems = imp.reports.filter(r => r.error).map(r => `${r.file}: ${r.error}`);
@@ -410,13 +419,37 @@ function salesImport() {
     const key = r.location + '|' + day, txns = r.txns.filter(t => t.day === day);
     if (seen.has(key)) { problems.push(`${r.location}, ${nice(day)} is in two of these files. Keep one.`); continue; }
     seen.add(key);
-    groups.push({ day, location: r.location, branch: branchOf(r.location), txns: txns.map(t => ({ ...t, channel: channelOf(t.method) })) });
+    groups.push({ day, location: r.location, branch: branchOf(r.location), txns });
+  }
+  // the cash part of each "CASH + CARD" bill: the report does not give it
+  const mixed = t => t.method.includes('+');
+  const cardCh = channelOf('CARD'), cashCh = channelOf('CASH'), splits = [];
+  for (const g of groups) {
+    const old = sales.find(s => s.day === g.day && s.branch === g.branch);
+    const same = groups.filter(x => x.day === g.day && x.branch === g.branch).flatMap(x => x.txns).filter(t => t.status === 'PAID');
+    const only = same.filter(mixed).length === 1;
+    g.count = g.txns.length;
+    g.txns = g.txns.flatMap(t => {
+      if (!mixed(t)) return [{ ...t, channel: channelOf(t.method) }];
+      if (t.status !== 'PAID') return [{ ...t, channel: cardCh }];
+      const k = g.location + '|' + t.txn_no;
+      // what is already entered tells us the cash part, when it is the day's only such bill
+      const rest = old && only ? cents2(cash(old) - sum(same.filter(x => x.method === 'CASH').map(x => x.total))) : -1;
+      const before = imp.saved.find(s => s.location === g.location && s.txn_no === `${t.txn_no} (cash)`);
+      const value = imp.cash[k] ?? (rest >= 0 && rest <= t.total ? rest : before ? +before.total : '');
+      const valid = value !== '' && value >= 0 && value <= t.total;
+      splits.push({ k, t, g, value, valid });
+      return books.splitBill(t, valid ? +value : 0, cardCh, cashCh);
+    });
+    g.exists = books.sameTxns(g.txns, imp.saved.filter(s => s.location === g.location && s.day === g.day));
   }
   // what each Sales row will hold, against what it holds now
   const rows = new Map();
   for (const g of groups) {
-    const key = g.day + '|' + g.branch, x = rows.get(key) || { day: g.day, branch: g.branch, location: [], amounts: {}, count: 0, skipped: 0 };
+    const key = g.day + '|' + g.branch, x = rows.get(key) || { day: g.day, branch: g.branch, location: [], amounts: {}, count: 0, skipped: 0, exists: true };
     x.location.push(g.location);
+    x.exists = x.exists && g.exists;
+    x.count -= g.txns.length - g.count; // a split bill is still one transaction
     for (const t of g.txns) {
       if (t.status !== 'PAID') { x.skipped++; continue; }
       x.count++; x.amounts[t.channel] = cents2((x.amounts[t.channel] || 0) + t.total);
@@ -424,37 +457,52 @@ function salesImport() {
     rows.set(key, x);
   }
   const list = [...rows.values()].sort((a, b) => a.day.localeCompare(b.day) || String(a.branch).localeCompare(b.branch));
-  const state = x => {
+  const leftOut = [], status = x => {
     const old = sales.find(s => s.day === x.day && s.branch === x.branch);
     if (!x.branch) return 'Choose the branch';
+    const unchanged = old && Math.abs(gross(old) - gross(x)) < 0.005 && channels.every(c => cents2(old.amounts[c] || 0) === cents2(x.amounts[c] || 0));
+    if (old && x.exists) return 'Already exists'; // leaves any later corrections to the day alone
+    if (splits.some(s => s.g.day === x.day && s.g.branch === x.branch && !s.valid)) return 'Enter the cash part';
     if (!old) return 'New';
     if (old.deposit_ref && cents2(cash(old)) !== cents2(cash(x))) {
-      problems.push(`${x.branch}, ${nice(x.day)}: cash is already deposited (${money(cash(old))}) and the report says ${money(cash(x))}. Delete the deposit in Bank first.`);
+      leftOut.push(`${x.branch}, ${nice(x.day)}: left out. Cash is already deposited (${money(cash(old))}) and the report says ${money(cash(x))}. To change it, delete the deposit in Bank first.`);
       return 'Cash deposited';
     }
-    return Math.abs(gross(old) - gross(x)) < 0.005 && channels.every(c => cents2(old.amounts[c] || 0) === cents2(x.amounts[c] || 0)) ? 'Same totals as saved' : `Replaces ${money(gross(old))}`;
+    return unchanged ? 'Already entered: adds the transaction details' : `Replaces ${money(gross(old))}`;
   };
+  for (const x of list) x.status = status(x);
+  const rowOf = g => list.find(x => x.day === g.day && x.branch === g.branch);
+  const fresh = groups.filter(g => !['Already exists', 'Cash deposited'].includes(rowOf(g)?.status));
+  const freshCount = sum(fresh.map(g => g.count)), existing = sum(list.filter(x => x.status === 'Already exists').map(x => x.count));
+  const splitInputs = splits.filter(s => rowOf(s.g)?.status !== 'Already exists').map(s => {
+    const [el, i] = field(`Cash part of ${s.t.txn_no}, ${nice(s.g.day)} (bill ${money(s.t.total)})`, 'number');
+    i.value = s.value;
+    i.onchange = () => { imp.cash[s.k] = i.value === '' ? '' : +i.value; draw(); };
+    return el;
+  });
   const used = channels.filter(c => list.some(x => x.amounts[c]));
   const preview = table([['Date', x => nice(x.day)], ['Branch', x => x.branch || x.location.join(', ')], ['Transactions', x => x.count, 1],
-    ...used.map(c => [c, x => x.amounts[c] ? money(x.amounts[c]) : '', 1]), ['Total', x => money(gross(x)), 1], ['Status', state]], list);
+    ...used.map(c => [c, x => x.amounts[c] ? money(x.amounts[c]) : '', 1]), ['Total', x => money(gross(x)), 1], ['Status', x => x.status]], list);
   const skipped = sum(list.map(x => x.skipped));
   const msg = h('span', { className: 'msg', role: 'status' });
-  const save = h('button', { type: 'button', className: 'main', disabled: !groups.length || !!problems.length || groups.some(g => !g.branch || g.txns.some(t => !t.channel)) }, `Import ${sum(groups.map(g => g.txns.length))} transactions`);
+  const save = h('button', { type: 'button', className: 'main', disabled: !fresh.length || !!problems.length || groups.some(g => !g.branch || g.txns.some(t => !t.channel)) || list.some(x => x.status === 'Enter the cash part') }, `Import ${freshCount} transactions`);
   save.onclick = async () => {
     save.disabled = true; msg.textContent = 'Saving…';
     try {
-      const { error } = await sb.rpc('cd_import_sales', { p: groups.map(g => ({ ...g, txns: g.txns.map(({ method, day, ...t }) => t) })) });
+      const { error } = await sb.rpc('cd_import_sales', { p: fresh.map(({ count, exists, ...g }) => ({ ...g, txns: g.txns.map(({ method, day, ...t }) => t) })) });
       if (error) throw error.code === 'PGRST202' ? new Error('Run cashdesk-db/app19.sql in the Cash Desk project first.') : error;
       // remember the choices, so the same names are not asked again
       const { branches: b, channels: c } = imp.picks;
       if (Object.keys(b).length || Object.keys(c).length) await saveSetup('import_map', { branches: { ...saved.branches, ...b }, channels: { ...saved.channels, ...c } });
-      imp = { done: `Imported ${sum(groups.map(g => g.txns.length))} transactions, ${money(sum(list.map(gross)))} in sales.` };
+      imp = { done: `Imported ${freshCount} transactions.` + (existing ? ` ${existing} already existed and were not entered again.` : '') + (leftOut.length ? ` ${leftOut.length} day(s) left out because the cash is already deposited.` : '') };
       await reload(); draw();
     } catch (e) { msg.textContent = e.message; save.disabled = false; }
   };
   return [zone, h('div', { className: 'card' }, h('b', {}, `Check before import: ${money(sum(list.map(gross)))}`),
     unknown.length ? h('div', { className: 'grid' }, unknown) : [],
-    problems.map(p => h('p', { className: 'msg' }, p)),
+    splitInputs.length ? [h('p', {}, 'These bills were paid partly in cash and partly by card. Check the cash part of each.'), h('div', { className: 'grid' }, splitInputs)] : [],
+    existing ? h('p', { role: 'status' }, existing === sum(list.map(x => x.count)) ? `These transactions already exist (${existing}). There is nothing to import.` : `${existing} of these transactions already exist and will not be entered again.`) : [],
+    [...problems, ...leftOut].map(p => h('p', { className: 'msg' }, p)),
     skipped ? h('p', { className: 'msg' }, `${skipped} transaction(s) not marked PAID are kept in the list but left out of the totals.`) : [],
     list.length ? preview : [],
     h('div', { className: 'bar' }, save, h('button', { type: 'button', onclick: () => { imp = null; draw(); } }, 'Cancel'), msg))];

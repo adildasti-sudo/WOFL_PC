@@ -142,6 +142,20 @@ function salesReport(rows) {
   return { location, txns, total, other };
 }
 
+// a "CASH + CARD" bill has one total in the report: the cash part is kept as its own line
+function splitBill(t, cash, cardChannel, cashChannel) {
+  const c = v => Math.round(v * 100) / 100;
+  if (!cash) return [{ ...t, channel: cardChannel }];
+  if (cash >= t.total) return [{ ...t, channel: cashChannel }];
+  return [{ ...t, channel: cardChannel, subtotal: c(t.subtotal - cash), total: c(t.total - cash), paid: c(t.paid - cash) },
+    { ...t, txn_no: `${t.txn_no} (cash)`, channel: cashChannel, subtotal: cash, discount: 0, tax: 0, total: cash, paid: cash }];
+}
+// are these exactly the transactions already saved?
+function sameTxns(now, saved) {
+  const key = t => [t.txn_no, t.channel, (+t.total).toFixed(2), t.status].join('|');
+  return now.length === saved.length && now.map(key).sort().join() === saved.map(key).sort().join();
+}
+
 // Talabat's order report (CSV), one row per order
 function talabatReport(rows) {
   const head = (rows[0] || []).map(c => String(c ?? '').replace(/^\uFEFF/, '').trim()), col = Object.fromEntries(head.map((c, i) => [c, i]));
@@ -875,6 +889,8 @@ books.compare = (was, now) => {
 books.pasted = pasted;
 books.allocate = allocate;
 books.salesReport = salesReport;
+books.splitBill = splitBill;
+books.sameTxns = sameTxns;
 books.talabatReport = talabatReport;
 books.careemReport = careemReport;
 books.noonReport = noonReport;
