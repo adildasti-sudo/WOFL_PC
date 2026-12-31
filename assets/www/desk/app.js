@@ -11,7 +11,7 @@ const sum = a => a.reduce((t, x) => t + (+x || 0), 0);
 let oweOpen = '', owed, plan, dayPick = '', setup, sales, bank, suppliers, bills, cheques, statements, month = '', channelPick = '', checkAccount = '', report = 'Profit and loss', budget, planMonth = '', planView = 'Summary', tab = 'Home';
 let drill = ''; // the Home figure that is opened
 let moved = null; // last drag on the Monthly tab, kept for Undo
-let erpCore = { loaded: false, error: '', company: null, branches: [], departments: [], roles: [], permissions: [], userRoles: [], approvalRules: [] };
+let erpCore = { loaded: false, error: '', company: null, branches: [], departments: [], roles: [], permissions: [], userRoles: [], approvalRules: [], approvalRequests: [] };
 let erpLedger = { loaded: false, error: '', accounts: [], periods: [] };
 let finAlloc = { loaded: false, error: '', rows: [] };
 let erpJournal = { loaded: false, error: '', entries: [], lines: [], trial: [] };
@@ -2711,12 +2711,13 @@ const coreDb = () => sb.schema('core');
 async function loadCore() {
   try {
     const read = (table, order) => coreDb().from(table).select('*').order(order, { ascending: true });
-    const [company, branches, departments, roles, permissions, userRoles, approvalRules] = await Promise.all([
+    const [company, branches, departments, roles, permissions, userRoles, approvalRules, approvalRequests] = await Promise.all([
       read('company', 'id'), read('branches', 'name'), read('departments', 'name'), read('roles', 'code'),
       read('permissions', 'code'), read('user_roles', 'created_at'),
-      sb.schema('core').from('approval_rules').select('*').order('document_type').order('min_amount')
+      sb.schema('core').from('approval_rules').select('*').order('document_type').order('min_amount'),
+      sb.schema('core').from('approval_requests').select('*').order('submitted_at', { ascending: false }).limit(250)
     ]);
-    erpCore = { loaded: true, error: '', company: company[0] || null, branches, departments, roles, permissions, userRoles, approvalRules };
+    erpCore = { loaded: true, error: '', company: company[0] || null, branches, departments, roles, permissions, userRoles, approvalRules, approvalRequests };
   } catch (e) {
     erpCore = { ...erpCore, loaded: false, error: e.message || String(e) };
   }
@@ -2905,6 +2906,18 @@ function approvalRuleEditor(row) {
   });
 }
 
+function approvalInbox() {
+  const types = ['bill', 'payment', 'purchase_request', 'purchase_order', 'journal', 'payroll', 'petty_topup', 'petty_claim'];
+  const [tl, type] = coreSelect('Document type', types.map(x => [x, documentName(x)]));
+  const [il, doc] = field('Document ID / reference'), [al, amount] = field('Amount (AED)', 'number');
+  const [bl, branch] = coreSelect('Branch scope', [['', 'Company-wide'], ...erpCore.branches.filter(x => x.active).map(x => [x.id, x.name])]);
+  const msg = h('span', { className: 'msg', role: 'status' });
+  const submit = h('form', { className: 'card' }, h('h3', {}, 'Submit for approval'), h('p', {}, 'Use this when a source module is not yet connected to the approval engine. The document ID remains the traceable link.'), h('div', { className: 'grid' }, tl, il, al, bl), h('div', { className: 'bar' }, h('button', { className: 'main' }, 'Submit request'), msg));
+  submit.onsubmit = async e => { e.preventDefault(); msg.textContent = 'Submitting…'; submit.querySelector('button').disabled = true; try { ok(await sb.schema('core').rpc('submit_approval', { p_document_type: type.value, p_document_id: doc.value.trim(), p_amount: +amount.value || 0, p_branch_id: branch.value || null, p_step_no: 1 })); msg.textContent = 'Approval request submitted.'; await loadCore(); draw(); } catch (err) { msg.textContent = err.message || String(err); submit.querySelector('button').disabled = false; } };
+  const rows = (erpCore.approvalRequests || []).map(r => ({ ...r, branchName: branchName(r.branch_id), maker: r.requested_by === me ? 'You' : r.requested_by, state: h('span', { className: 'status-badge ' + (r.status === 'approved' ? 'good' : r.status === 'rejected' ? 'muted' : r.status === 'cancelled' ? 'muted' : 'warn') }, r.status), action: r.status === 'pending' && r.requested_by !== me ? h('div', { className: 'row-actions' }, h('button', { type: 'button', onclick: async () => { const note = prompt('Approval note (optional):') || ''; try { ok(await sb.schema('core').rpc('decide_approval', { p_request_id: r.id, p_decision: 'approved', p_note: note })); await loadCore(); draw(); } catch (err) { alert(err.message || String(err)); } } }, 'Approve'), h('button', { type: 'button', onclick: async () => { const note = prompt('Reason for rejection:'); if (!note?.trim()) return; try { ok(await sb.schema('core').rpc('decide_approval', { p_request_id: r.id, p_decision: 'rejected', p_note: note.trim() })); await loadCore(); draw(); } catch (err) { alert(err.message || String(err)); } } }, 'Reject')) : r.status === 'pending' && r.requested_by === me ? h('button', { type: 'button', onclick: async () => { if (!confirm('Cancel this pending request?')) return; try { ok(await sb.schema('core').rpc('cancel_approval', { p_request_id: r.id, p_note: 'Cancelled by maker' })); await loadCore(); draw(); } catch (err) { alert(err.message || String(err)); } } }, 'Cancel') : '' }));
+  return [h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Approval inbox'), h('h3', {}, 'Requests and decisions'), h('p', {}, 'The maker cannot approve their own request. Every decision is written to the central audit log.'))), submit, rows.length ? table([['Document', r => documentName(r.document_type)], ['Reference', r => r.document_id], ['Amount', r => money(r.amount), 1], ['Branch', r => r.branchName], ['Maker', r => r.maker], ['Status', r => r.state], ['Submitted', r => r.submitted_at ? new Date(r.submitted_at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }) : '—'], ['', r => r.action]], rows) : h('p', { className: 'msg' }, 'No approval requests yet.')];
+}
+
 function administrationScreen() {
   const intro = h('section', { className: 'erp-hero' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Administration'), h('h2', {}, 'Roles, access and approvals'), h('p', {}, 'Control who can work in each area without turning the free-tier project into a second transaction database.')), h('div', { className: 'erp-hero-stat' }, h('b', {}, `${erpCore.userRoles.length}`), h('span', {}, 'assigned users')));
   if (!erpCore.loaded) return [intro, coreNotice()];
@@ -2916,7 +2929,7 @@ function administrationScreen() {
   });
   const userRows = erpCore.userRoles.map(u => ({ ...u, role: roleName(u.role_code), state: h('span', { className: 'status-badge ' + (u.active ? 'good' : 'muted') }, u.active ? 'Active' : 'Inactive') }));
   const rules = erpCore.approvalRules.map(r => ({ ...r, scope: branchName(r.branch_id), role: roleName(r.approver_role), range: `${money(r.min_amount)} – ${r.max_amount == null ? 'No limit' : money(r.max_amount)}`, state: h('span', { className: 'status-badge ' + (r.active ? 'good' : 'muted') }, r.active ? 'Active' : 'Inactive'), action: h('div', { className: 'row-actions' }, h('button', { type: 'button', onclick: () => { coreRuleEdit = r.id; draw(); } }, 'Edit'), r.active ? h('button', { type: 'button', onclick: async () => { if (!confirm('Deactivate this approval rule?')) return; ok(await sb.schema('core').from('approval_rules').update({ active: false }).eq('id', r.id)); await loadCore(); draw(); } }, 'Deactivate') : '') }));
-  return [intro, h('div', { className: 'admin-grid' }, h('section', {}, roleForm, h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Access control'), h('h3', {}, 'Current role assignments'), h('p', {}, 'Owners and admins can maintain role assignments; transaction posting remains in the existing Finance Desk screens.')), table([['User UUID', r => r.user_id], ['Role', r => r.role], ['Status', r => r.state], ['Assigned', r => r.created_at ? nice(r.created_at.slice(0, 10)) : '—']], userRows))), h('section', {}, coreRuleEdit ? approvalRuleEditor(erpCore.approvalRules.find(r => r.id === coreRuleEdit)) : approvalRuleEditor(), h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Approval matrix'), h('h3', {}, 'Configured approval rules'), h('p', {}, 'Use amount bands and approver roles now; enforcement will be enabled with ledger posting.')), table([['Document', r => documentName(r.document_type)], ['Scope', r => r.scope], ['Amount band', r => r.range], ['Approver', r => r.role], ['Step', r => r.sequence_no], ['Status', r => r.state], ['', r => r.action]], rules))) )];
+  return [intro, ...approvalInbox(), h('div', { className: 'admin-grid' }, h('section', {}, roleForm, h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Access control'), h('h3', {}, 'Current role assignments'), h('p', {}, 'Owners and admins can maintain role assignments; transaction posting remains in the existing Finance Desk screens.')), table([['User UUID', r => r.user_id], ['Role', r => r.role], ['Status', r => r.state], ['Assigned', r => r.created_at ? nice(r.created_at.slice(0, 10)) : '—']], userRows))), h('section', {}, coreRuleEdit ? approvalRuleEditor(erpCore.approvalRules.find(r => r.id === coreRuleEdit)) : approvalRuleEditor(), h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Approval matrix'), h('h3', {}, 'Configured approval rules'), h('p', {}, 'Use amount bands and approver roles now; source modules can submit requests through the approval engine.')), table([['Document', r => documentName(r.document_type)], ['Scope', r => r.scope], ['Amount band', r => r.range], ['Approver', r => r.role], ['Step', r => r.sequence_no], ['Status', r => r.state], ['', r => r.action]], rules))) )];
 }
 
 const NAV_GROUPS = [
