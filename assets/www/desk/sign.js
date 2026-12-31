@@ -46,9 +46,10 @@ window.WoflSign = (() => {
 .sg-field.on{outline:2px solid #C9293B;background:#C9293B14}.sg-field.on i{position:absolute;right:-10px;bottom:-10px;width:20px;height:20px;border-radius:50%;background:#C9293B;cursor:nwse-resize}
 .sg-drop{border:2px dashed var(--line);border-radius:14px;padding:56px 16px;text-align:center}.sg-drop p{margin:6px 0 14px}.sg-pad{width:100%;background:#fff;border:1px solid var(--line);border-radius:10px;touch-action:none}
 .sg-doc{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:12px 2px;border-bottom:1px solid var(--line)}.sg-doc:last-child{border:0}.sg-doc b{display:block;overflow-wrap:anywhere}
+.sg-status{font-size:12px;font-weight:700;padding:3px 10px;border-radius:99px;background:var(--shade)}.sg-status.due{background:#C9293B;color:#fff}.sg-tabs button.due::after{content:'';display:inline-block;width:8px;height:8px;border-radius:50%;background:#C9293B;margin-left:6px}.sg select{min-height:40px;flex:1 1 200px}
 .sg-shade{position:fixed;inset:0;background:#0007;z-index:50;display:flex;align-items:center;justify-content:center;padding:12px}.sg-modal{background:var(--card);border-radius:16px;padding:16px;width:min(760px,100%);max-height:92vh;overflow:auto}
 @media(max-width:760px){.sg-work{grid-template-columns:minmax(0,1fr)}.sg-side{position:static;max-height:none}}`;
-  const TOOLS = { Signature: 0.24, Initials: 0.1, Stamp: 0.22, 'Date signed': 0.16, Name: 0.22, Text: 0.22, Tick: 0.035 };
+  const TOOLS = { 'Their signature': 0.24, 'Their date': 0.16, Signature: 0.24, Initials: 0.1, Stamp: 0.22, 'Date signed': 0.16, Name: 0.22, Text: 0.22, Tick: 0.035 };
   const OWN = ['Signature', 'Initials', 'Stamp'], SIGNED = / \(signed by ([^()]+)\)(?: \(\d+\))?(?=\.pdf$|$)/i;
 
   function build({ h, sb }) {
@@ -101,6 +102,7 @@ window.WoflSign = (() => {
       item.el = el; draw(); items.push(item); dirty = true; pages.children[item.page].append(el); select(item);
     }
     function source(kind) {
+      if (kind.startsWith('Their')) return words(kind === 'Their date' ? 'Date: their signature' : 'Sign here');
       if (OWN.includes(kind)) return ink[kind];
       if (kind === 'Tick') return words('✓', '700 72px sans-serif');
       if (kind === 'Date signed') return words(new Date().toLocaleDateString('en-GB'));
@@ -160,7 +162,7 @@ window.WoflSign = (() => {
       }
     }
     const discard = () => !dirty || !items.length || confirm('Discard the fields on the current document?');
-    function reset() { ticket++; pdf = bytes = null; items = []; dirty = false; signers = []; select(null); pages.replaceChildren(); start.hidden = false; work.hidden = true; say(''); }
+    function reset() { request = null; mode(); ticket++; pdf = bytes = null; items = []; dirty = false; signers = []; select(null); pages.replaceChildren(); start.hidden = false; work.hidden = true; say(''); }
     async function open(file) {
       if (!file || !discard()) return;
       reset(); const turn = ticket;
@@ -193,7 +195,96 @@ window.WoflSign = (() => {
       return new Blob([await out.save()], { type: 'application/pdf' });
     }
 
+    let request = null, requests = [], people = [];
+    const hash = async blob => [...new Uint8Array(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer()))].map(b => b.toString(16).padStart(2, '0')).join('');
+    const rpc = async (name, args) => { const { data, error } = await sb.rpc(name, args); if (error) throw new Error(error.message); return data; };
+    const safeName = t => (t.trim() || 'Document').replace(/[\\/:*?"<>|()]/g, '-').replace(/\.pdf$/i, '');
+    const store = async (name, blob) => (await cloud('save=' + encodeURIComponent(`${new Date().toLocaleDateString('en-CA').slice(0, 7)}/${name}.pdf`), blob)).name;
+    const emailOf = id => people.find(x => x.user_id === id)?.email || 'Cash Desk user';
+    const theirs = item => item.kind.startsWith('Their');
+    const to = h('select', { ariaLabel: 'Send to' });
+    let busy = false;
+    const once = job => async () => { if (busy) return; busy = true; try { await job(); } finally { busy = false; } };
+
+    async function send() {
+      if (!pdf) return say('Open a document first.');
+      if (!to.value) return say('Choose who should sign.');
+      if (!items.some(i => i.kind === 'Their signature')) return say('Place “Their signature” where they should sign.');
+      say('Sending…');
+      const fields = items.filter(theirs).map(({ kind, page, x, y, w }) => ({ kind, page, x, y, w }));
+      const all = items; items = all.filter(i => !theirs(i));
+      let blob; try { blob = await signed(); } finally { items = all; }
+      const title = safeName(fileName.value), file = await store(`${title} - to sign ${Date.now()}`, blob);
+      await rpc('cd_sign_send', { p_title: title, p_file: file, p_fields: fields, p_to: to.value, p_hash: await hash(blob) });
+      reset(); await list(); tab(1); say(`Sent to ${emailOf(to.value)}. They will see it under Signed documents.`);
+    }
+
+    // last page of a completed document: who did what, when, and the fingerprint of each version
+    async function certificate(blob, r, fingerprint) {
+      const doc = await PDFLib.PDFDocument.load(await blob.arrayBuffer()), page = doc.addPage([595, 842]);
+      const lines = ['Signing record', r.title, `Reference ${r.id}`, '',
+        ...r.log.flatMap(e => [`${e.what} by ${e.by}`, `${new Date(e.at).toISOString()}  ${e.detail}`, '']),
+        `Signed by ${emailOf(r.to_user)}`, new Date().toISOString(), `SHA-256 before this page ${fingerprint}`];
+      let y = 790;
+      for (const line of lines) {
+        if (line) { const pic = await doc.embedPng(words(line, '400 40px sans-serif')); const k = Math.min(0.22, 520 / pic.width); page.drawImage(pic, { x: 36, y, width: pic.width * k, height: pic.height * k }); }
+        y -= 22;
+      }
+      return new Blob([await doc.save()], { type: 'application/pdf' });
+    }
+
+    async function signRequest() {
+      const open = items.filter(theirs);
+      if (open.length || !items.some(i => i.kind === 'Signature')) return say('Add your signature first.');
+      say('Signing…');
+      const blob = await signed(), fingerprint = await hash(blob), r = request;
+      const file = await store(`${r.title} - completed ${Date.now()}`, await certificate(blob, r, fingerprint));
+      await rpc('cd_sign_act', { p_id: r.id, p_action: 'sign', p_file: file, p_detail: 'SHA-256 ' + fingerprint });
+      reset(); await list(); tab(1); say('Signed and completed.');
+    }
+
+    const fileNamed = async name => { const f = files.find(x => x.name === name); if (!f) throw new Error('The file is not in Google Drive any more.'); return f; };
+    async function openRequest(r) {
+      const blob = await fetchFile(await fileNamed(r.file));
+      // refuse a file that was swapped or edited after it was sent
+      if (!r.log[0].detail.endsWith(await hash(blob))) throw new Error('This file changed after it was sent. Do not sign it; ask for a new request.');
+      await open(new File([blob], r.title + '.pdf', { type: 'application/pdf' }));
+      request = r; mode();
+      for (const f of r.fields) {
+        const kind = f.kind === 'Their date' ? 'Date signed' : 'Signature';
+        if (ink.Signature || kind !== 'Signature') add({ kind, page: f.page, w: f.w, src: source(kind) }, f.x, f.y);
+      }
+      say(ink.Signature ? 'Check the document, move your signature if needed, then press Finish signing.' : 'Add your signature on the left, place it, then press Finish signing.');
+    }
+
+    const inbox = h('div', {});
+    function showRequests() {
+      const uid = me.slice(0, -1);
+      inbox.replaceChildren(...requests.map(r => {
+        const mine = r.to_user === uid, pending = r.status === 'pending';
+        const status = !pending ? r.status[0].toUpperCase() + r.status.slice(1) : mine ? 'Needs your signature' : `Waiting for ${emailOf(r.to_user)}`;
+        const act = action => once(async () => { await rpc('cd_sign_act', { p_id: r.id, p_action: action }); await list(); });
+        return h('div', { className: 'sg-doc' }, h('div', { className: 'sg-grow' }, h('b', {}, r.title), h('small', {}, `From ${emailOf(r.created_by)}, ${new Date(r.created_at).toLocaleDateString('en-GB')}`)),
+          h('span', { className: 'sg-status' + (pending && mine ? ' due' : '') }, status),
+          button('History', () => { overlay(r.title, ...r.log.map(e => h('p', {}, `${new Date(e.at).toLocaleString('en-GB')}: ${e.what} by ${e.by}`))); }),
+          button('View', async () => preview(await fileNamed(r.file))),
+          ...(pending && mine ? [button('Sign', once(() => openRequest(r)), 'main'), button('Decline', act('decline'))] : []),
+          ...(pending && r.created_by === uid ? [button('Cancel request', act('cancel'))] : []));
+      }));
+      tabs[1].classList.toggle('due', requests.some(r => r.status === 'pending' && r.to_user === uid));
+    }
+    async function loadRequests() {
+      people = await rpc('cd_sign_people');
+      const { data, error } = await sb.from('cd_sign').select('*').order('created_at', { ascending: false }).limit(100);
+      if (error) throw new Error(error.message);
+      requests = data;
+      to.replaceChildren(new Option('Send to…', ''), ...people.filter(x => x.user_id + '-' !== me).map(x => new Option(x.email, x.user_id)));
+      showRequests();
+    }
+
     async function finish() {
+      if (request) return signRequest();
+      if (items.some(theirs)) return say('This has fields for someone else. Use “Send for signature”.');
       if (!pdf || !items.length) return say(pdf ? 'Add your signature or another field first.' : 'Open a document first.');
       if (!myName()) { person.focus(); return say('Type your name, so others can see who signed.'); }
       const base = (fileName.value.trim() || 'Document').replace(/[\\/:*?"<>|]/g, '-').replace(/\.pdf$/i, '');
@@ -231,24 +322,30 @@ window.WoflSign = (() => {
     function show() {
       const me2 = myName().toLowerCase(), names = f => f.name.match(SIGNED)?.[1].split(' & ') || [], isMine = f => names(f).some(n => n.toLowerCase() === me2);
       filters.forEach(b => { b.className = b.textContent === who ? 'main' : ''; });
-      const found = files.filter(f => f.name.toLowerCase().includes(search.value.toLowerCase()) && (who === 'All' || (who === 'Signed by me' ? isMine(f) : names(f).length && !isMine(f))));
+      const found = files.filter(f => !/ - to sign \d+/.test(f.name) && f.name.toLowerCase().includes(search.value.toLowerCase()) && (who === 'All' || (who === 'Signed by me' ? isMine(f) : names(f).length && !isMine(f))));
       rows.replaceChildren(...(found.length ? found.slice(0, 50).map(f => h('div', { className: 'sg-doc' },
-        h('div', { className: 'sg-grow' }, h('b', {}, f.name.replace(SIGNED, '').replace(/\.pdf$/i, '')),
-          h('small', {}, `${names(f).length ? 'Signed by ' + names(f).join(' and ') : 'Signer not recorded'}, ${new Date(f.day).toLocaleDateString('en-GB')}`)),
+        h('div', { className: 'sg-grow' }, h('b', {}, f.name.replace(SIGNED, '').replace(/( - completed \d+)?\.pdf$/i, '')),
+          h('small', {}, `${/ - completed \d+/.test(f.name) ? 'Completed request, see its signing record' : names(f).length ? 'Signed by ' + names(f).join(' and ') : 'Signer not recorded'}, ${new Date(f.day).toLocaleDateString('en-GB')}`)),
         button('View', () => preview(f)), button('Add my signature', async () => open(new File([await fetchFile(f)], f.name, { type: 'application/pdf' }))),
         button('Download', async () => download(await fetchFile(f), f.name)))) : [h('p', {}, files.length ? 'No documents match.' : 'No signed documents yet.')]));
     }
-    async function list() { ({ files } = await cloud('list=1')); count.textContent = ` (${files.length})`; show(); }
+    async function list() { ({ files } = await cloud('list=1')); count.textContent = ` (${files.length})`; show(); await loadRequests().catch(() => say('Signature requests need cashdesk-db/sign.sql to be run once.')); }
 
     const input = h('input', { type: 'file', accept: 'application/pdf,image/png,image/jpeg', hidden: true, onchange: safe(async () => { await open(input.files[0]); input.value = ''; }) });
     const start = h('div', { className: 'sg-drop', ondragover: e => e.preventDefault(), ondrop: safe(e => { e.preventDefault(); return open(e.dataTransfer.files[0]); }) },
       h('h3', {}, 'Sign a document'), h('p', {}, 'Drop a PDF or picture here, or choose one.'), button('Choose document', () => input.click(), 'main'), input);
     const zoomBy = step => { zoom = Math.min(160, Math.max(50, zoom + step)); for (const p of pages.children) p.style.width = zoom + '%'; };
+    const finishButton = button('Sign and save', once(finish), 'main');
+    const sendRow = h('div', { className: 'sg-row' }, to, button('Send for signature', once(send)));
+    function mode() {
+      finishButton.textContent = request ? 'Finish signing' : 'Sign and save'; sendRow.hidden = !!request; fileName.readOnly = !!request;
+      for (const b of chips.children) if (b.textContent.startsWith('Their')) b.hidden = !!request;
+    }
     const work = h('div', { className: 'sg-view', hidden: true }, box(h('div', { className: 'sg-row' }, fileName, button('−', () => zoomBy(-10)), button('+', () => zoomBy(10)),
-      button('Close document', () => { if (discard()) reset(); }), button('Sign and save', finish, 'main')), selected), pages);
+      button('Close document', () => { if (discard()) reset(); }), finishButton), sendRow, selected), pages);
     const signView = h('div', { className: 'sg-work' }, h('aside', { className: 'sg-side' },
       box(h('h3', {}, 'Your signature'), h('small', {}, 'Private to your login on this device.'), mine), box(h('h3', {}, 'Other fields'), person, chips, note)), h('div', { className: 'sg-view' }, start, work));
-    const docs = box(h('div', { className: 'sg-row' }, search, ...filters, button('Refresh', list)), rows);
+    const docs = h('div', {}, box(h('h3', {}, 'Signature requests'), inbox), box(h('h3', {}, 'All saved files'), h('div', { className: 'sg-row' }, search, ...filters, button('Refresh', list)), rows));
     const tabs = [button('Sign', () => tab(0)), h('button', { type: 'button', onclick: () => tab(1) }, 'Signed documents', count)];
     function tab(n) { signView.hidden = n !== 0; docs.hidden = n !== 1; tabs.forEach((b, i) => b.classList.toggle('on', i === n)); }
 
