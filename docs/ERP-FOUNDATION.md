@@ -1,0 +1,36 @@
+# WOFL ERP foundation
+
+This phase establishes the control layer for Finance Desk without rewriting or deleting the existing Cash Desk transaction tables.
+
+## Decisions applied
+
+- Product: WOFL ERP, with Finance Desk as the finance module.
+- Legal model: one legal company with multiple branches.
+- Branches: seeded from the existing `cd_setup.branches` values; transactions may remain branch-neutral when the operation is company-wide.
+- Procurement: no stock ledger. `procurement.vendor_price_history` records vendor/item pricing, units, dates and references so cost and price variation can be reviewed without carrying inventory quantities.
+- Login: Finance Desk and Petty Cash keep separate sign-in experiences during migration.
+- Free tier: no third Supabase project, no duplicate transaction warehouse, and no background sync worker. New control data is small, relational and queried only when needed.
+
+## Migration
+
+Run `cashdesk-db/app23.sql` in the existing Finance Desk Supabase project after `cashdesk-db/app22.sql`.
+
+The migration is additive and idempotent. It creates:
+
+- `core.company`, `core.branches`, `core.departments`
+- `core.roles`, `core.permissions`, `core.role_permissions`
+- `core.user_roles`, `core.user_branches`
+- `core.audit_log`, `core.document_sequences`, `core.attachments`
+- `procurement.vendor_price_history`
+
+Existing Finance Desk admins are backfilled as `owner` in `core.user_roles`, so current access is not cut off. The existing `public.cashdesk_admins` table remains the compatibility gate until role-aware screens are enabled.
+
+## Safe rollout
+
+1. Export a Finance Desk JSON/data backup and confirm it can be read before applying SQL.
+2. Apply `app23.sql` to a staging project first.
+3. Confirm the migration creates the schemas/tables and that an existing admin can still open Finance Desk.
+4. Add users and branch assignments in the future Administration screen.
+5. Only after that test passes should the migration be applied to production.
+
+This phase does not post journals, alter balances, or move Petty Cash records. Ledger posting begins in the next controlled phase after opening balances and the migration date are agreed.
