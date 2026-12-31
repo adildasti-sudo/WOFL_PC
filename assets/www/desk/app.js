@@ -2234,10 +2234,13 @@ const screens = {
       rows: held, pick: x => { branch.value = x.b; calc(); }, className: 'deposit-register' });
     const history = bank.filter(b => b.type === 'Cash deposit').map(b => {
       const linked = b.ref ? sales.filter(s => s.deposit_ref === b.ref) : [];
-      return { b, n: linked.length, d: Math.round((b.money_in - sum(linked.map(cash))) * 100) / 100 };
+      const other = b.ref ? bank.find(x => x.id !== b.id && x.ref === b.ref && x.type !== 'Cash deposit') : null;
+      return { b, n: linked.length, d: Math.round((b.money_in - sum(linked.map(cash))) * 100) / 100, other };
     }).reverse();
     const list = (title, items) => items.length ? [h('h3', {}, title), smartTable({ title, file: `wofl-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`, cols: [['Date', x => nice(x.b.day)], ['Slip', x => x.b.ref || 'None'], ['Banked', x => money(x.b.money_in), 1],
-      ['Over / short', x => x.n ? h('span', { className: Math.abs(x.d) > rules.limit ? 'neg' : '' }, money(x.d)) : 'Not linked', 1], ['Reason', x => x.b.notes]], rows: items, pick: x => draw(x.b), className: 'deposit-register' })] : [];
+      ['Other money', x => x.other ? `${x.other.type} · ${money(x.other.money_in)}` : '—'], ['Posting account', x => x.other?.category || 'Not classified'],
+      ['Over / short', x => x.n ? h('span', { className: Math.abs(x.d) > rules.limit ? 'neg' : '' }, money(x.d)) : 'Not linked', 1], ['Reason', x => x.b.notes],
+      ['', x => x.other ? h('button', { type: 'button', onclick: e => { e.stopPropagation(); tab = 'Bank'; draw(x.other); } }, 'Classify other money') : '']], rows: items, pick: x => draw(x.b), className: 'deposit-register' })] : [];
     const [ll, limit] = field('Ask for a reason above (AED)', 'number'), [gl, late] = field('Cash is late after (days)', 'number');
     limit.value = rules.limit; late.value = rules.days;
     return [h('div', { className: 'dep' }, f, h('div', {},
