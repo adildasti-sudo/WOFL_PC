@@ -419,10 +419,10 @@ function pettyAccount(links, category, subcategory, accounts) {
 books.pettyAccount = pettyAccount;
 
 // petty (optional) = petty cash expenses [{ day, amount, account }]. Without it, the bank money sent to petty cash is the cost.
-function books({ setup, sales, bank, bills, cheques, statements, petty }, to, log) {
+function books({ setup, sales, bank, bills, cheques, statements, petty, wages }, to, log) {
   const note = (key, item, v) => { if (log && v) log.push([key, item, v]); };
   const start = setup.opening?.start || '2026-10-01', prepaidOpening = n(setup.opening?.prepayments);
-  const t = { revenue: 0, commission: 0, costs: {}, sites: {}, receipts: 0, funding: 0, tax: 0, paid: 0, capexPaid: 0, assets: 0, prepaid: 0, payables: 0, preStart: 0, transfers: 0, other: 0, billsDue: 0, holdings: 0, liabilities: 0, equity: 0, income: {}, otherReceipts: 0, moved: 0, pettyDue: 0 };
+  const t = { revenue: 0, commission: 0, costs: {}, sites: {}, receipts: 0, funding: 0, tax: 0, paid: 0, capexPaid: 0, assets: 0, prepaid: 0, payables: 0, preStart: 0, transfers: 0, other: 0, billsDue: 0, holdings: 0, liabilities: 0, equity: 0, income: {}, otherReceipts: 0, moved: 0, pettyDue: 0, wagesDue: 0 };
   const kind = cat => /^capex/i.test(cat) ? 'assets' : CLASS[low(setup.account_info?.[cat]?.type)];
   // which cash flow line a payment (or, when negative, a receipt) belongs to
   const flow = (cat, amount, item) => { const k = kind(cat), key = k === 'assets' ? 'capexPaid' : k && k !== 'income' ? 'moved' : 'paid'; t[key] += amount; note(key, item, amount); };
@@ -446,6 +446,17 @@ function books({ setup, sales, bank, bills, cheques, statements, petty }, to, lo
   const moves = bank.filter(b => b.day <= to);
   const forPetty = b => !!petty && b.day >= start && (b.category === 'CASH' || b.category === 'Petty Cash & Misc') && !kind('Petty Cash & Misc');
   const owePetty = (item, amount) => { t.pettyDue += amount; note('pettyDue', item, amount); };
+  // salaries from the chosen pay month are a cost and a debt until paid; bank money matched to them is not a second cost
+  const from = wages && setup.salary_books_from, matched = new Map(), bankById = new Map(bank.map(b => [b.id, b])), parts = new Map();
+  if (from) {
+    const known = new Set(wages.slips.map(s => s.id));
+    for (const m of setup.salary_matches || []) for (const p of m.parts) {
+      const b = bankById.get(m.bank);
+      if (!b || !known.has(p.slip)) continue;
+      (parts.get(p.slip) || parts.set(p.slip, []).get(p.slip)).push({ amount: n(p.amount), b });
+    }
+    for (const s of wages.slips) if (s.period.slice(0, 7) >= from && s.period >= start) for (const p of parts.get(s.id) || []) matched.set(p.b, n(matched.get(p.b)) + p.amount);
+  }
   const alloc = allocate(moves, bills, cheques, setup.suppliers), linked = alloc.paid;
   for (const b of moves) {
     const out = n(b.money_out), into = n(b.money_in), type = low(b.type);
@@ -460,6 +471,7 @@ function books({ setup, sales, bank, bills, cheques, statements, petty }, to, lo
       else { t.funding += into; note('funding', b, into); }
       continue;
     }
+    if (matched.has(b)) { flow('Payroll & Staff', out, b); cost('Payroll & Staff', b.site, out - matched.get(b), b); continue; }
     if (alloc.by.has(b)) { const a = n(alloc.advance.get(b)); t.paid += a; t.prepaid += a; note('paid', b, a); note('prepaid', b, a); continue; }
     if (!kind(b.category) && balanceSheetOnly(b)) { t.other += out; note('other', b, out); continue; }
     if (low(b.category) === 'vat & taxes') { t.tax += out; note('tax', b, out); continue; }
@@ -526,6 +538,19 @@ function books({ setup, sales, bank, bills, cheques, statements, petty }, to, lo
     const item = { day: r.day, notes: `Loan recovered, ${r.name}`, amount: n(r.amount) };
     cost('Payroll & Staff', '', n(r.amount), item); cost('Employee loans', '', -n(r.amount), item);
   }
+  if (from) for (const s of wages.slips) {
+    if (s.period.slice(0, 7) < from || s.period < start) continue;
+    const end = new Date(Date.UTC(+s.period.slice(0, 4), +s.period.slice(5, 7), 0)).toISOString().slice(0, 10);
+    const mine = (parts.get(s.id) || []).filter(p => p.b.day <= to), viaBank = mine.reduce((a, p) => a + p.amount, 0);
+    const lines = wages.lines.filter(l => l.payslip_id === s.id);
+    const paid = lines.length ? lines.filter(l => l.paid_at && l.paid_at <= to).reduce((a, l) => a + n(l.amount), 0) : s.paid_at && s.paid_at <= to ? n(s.net) : 0;
+    const byHand = Math.max(0, paid - viaBank), item = { wage: true, day: end, notes: `Salary ${s.employee_name} ${s.period.slice(0, 7)}` };
+    for (const p of mine) cost('Payroll & Staff', p.b.site, p.amount, item);
+    if (end > to) continue;
+    const owed = Math.round((n(s.net) - byHand - viaBank) * 100) / 100;
+    cost('Payroll & Staff', '', owed, item);
+    t.wagesDue += owed; note('wagesDue', item, owed);
+  }
   for (const e of petty || []) if (e.day >= start && e.day <= to) { cost(e.account, e.branch || '', n(e.amount), e); owePetty(e, n(e.amount)); }
   const openingCash = setup.accounts.reduce((a, x) => a + n(x.opening), 0);
   t.costTotal = Object.values(t.costs).reduce((a, v) => a + v, 0);
@@ -538,7 +563,7 @@ function books({ setup, sales, bank, bills, cheques, statements, petty }, to, lo
   t.vat = -t.tax;
   t.capital = openingCash + openingDue + prepaidOpening - t.preStart + t.funding + t.transfers;
   t.totalAssets = t.cash + t.receivables + t.prepayments + t.assets + t.other + t.holdings;
-  t.totalFunds = t.payables + t.vat + t.capital + t.profit + t.liabilities + t.equity + t.pettyDue;
+  t.totalFunds = t.payables + t.vat + t.capital + t.profit + t.liabilities + t.equity + t.pettyDue + t.wagesDue;
   return t;
 }
 // month-by-month cash forecast: cash today, then dated cheques and bills plus the budget for everything else

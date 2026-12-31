@@ -611,6 +611,25 @@
       return [bar, t.roots.length ? h('div', { className: 'org-scroll' }, chart) : empty('Choose who each person reports to, and the chart appears here.')];
     }
 
+    let matchData = null;
+    function bankMatch() {
+      if (!desk) return [empty('Open this from Cash Desk.')];
+      if (!matchData) {
+        void (async () => {
+          const setup = await deskSetup(), bank = [];
+          for (let from = 0; ; from += 1000) {
+            const rows = ok(await desk.sb.from('cd_bank').select('*').gt('money_out', 0).order('id').range(from, from + 999));
+            bank.push(...rows); if (rows.length < 1000) break;
+          }
+          matchData = { bank, matches: setup.salary_matches || [], from: setup.salary_books_from };
+          render();
+        })().catch(e => { msg.textContent = e.message; });
+        return [empty('Loading bank payments…')];
+      }
+      return window.WoflWages.view({ h, ok, pc, desk, money, slips, lines, button, section, drawer, data: matchData,
+        run: job => { matchData = null; return run(job); } });
+    }
+
     function profile(emp) {
       const mine = slips.filter(s => s.employee_code === emp.employee_code).reverse();
       const d = emp.join_date, now = today(), year = +now.slice(0, 4);
@@ -684,8 +703,8 @@
       const emp = view === 'Employees' && staff.find(e => e.employee_code === who);
       msg.textContent = note;
       box.replaceChildren(h('header', { className: 'pr-head' }, h('h2', {}, 'Payroll'),
-        h('div', { className: 'pr-tabs' }, ['Pay run', 'Batch plan', 'Employees', 'Leave and tickets', 'Loans', 'Deductions', 'Provisions', 'End of service', 'Org chart'].map(v => button(v, () => go(() => { view = v; who = ''; }), v === view ? 'sel' : '')))),
-        msg, ...(emp ? profile(emp) : view === 'Employees' ? directory() : view === 'Pay run' ? payRun() : view === 'Batch plan' ? planView() : view === 'End of service' ? [eos()] : view === 'Provisions' ? provisionView() : view === 'Org chart' ? orgChart()
+        h('div', { className: 'pr-tabs' }, ['Pay run', 'Batch plan', 'Employees', 'Leave and tickets', 'Loans', 'Deductions', 'Provisions', 'End of service', 'Org chart', 'Bank match'].map(v => button(v, () => go(() => { view = v; who = ''; }), v === view ? 'sel' : '')))),
+        msg, ...(emp ? profile(emp) : view === 'Employees' ? directory() : view === 'Pay run' ? payRun() : view === 'Batch plan' ? planView() : view === 'End of service' ? [eos()] : view === 'Provisions' ? provisionView() : view === 'Org chart' ? orgChart() : view === 'Bank match' ? bankMatch()
         : view === 'Loans' || view === 'Deductions' ? window.WoflLoans.view({ h, ok, field, money, today, pc, nice, monthName, staff, slips, schedules, receipts, skips, ready, run, go, grid, stat, section, drawer, group, button, confirmButton, facts, badge, person, empty, ensureLoanAccount }, view) : leaveList()));
       // on a narrow screen the chosen tab is kept in view
       const tabs = box.querySelector('.pr-tabs'), on = tabs?.querySelector('.sel');
