@@ -2304,6 +2304,7 @@ const REPORTS = [
   ['Sales', [['sday', 'Sales by day'], ['sbranch', 'Sales by branch'], ['schannel', 'Sales by channel'], ['svat', 'VAT on sales']]],
   ['Vendors and bills', [['ageing', 'Amounts owed (ageing)'], ['bills', 'Bills'], ['vpay', 'Payments to vendors'], ['cheques', 'Cheques']]],
   ['Bank and expenses', [['statement', 'Account statement'], ['spend', 'Spending by category'], ['types', 'Money in and out by type']]],
+  ['ERP ledger', [['erppnl', 'Posted ERP P&L'], ['erpbranch', 'Posted ERP P&L by branch']]],
 ];
 const cents = v => Math.round((+v || 0) * 100) / 100 || 0;
 const dayBefore = d => new Date(Date.parse(d) - 864e5).toISOString().slice(0, 10);
@@ -2311,6 +2312,34 @@ const monthEnd = m => new Date(Date.UTC(+m.slice(0, 4), +m.slice(5, 7), 0)).toIS
 const inRange = d => d >= repFrom && d <= repTo;
 const columnTotal = (rows, i) => cents(sum(rows.map(r => r.c[i])));
 const totalRow = (head, rows, from = 1) => ['Total', ...head.slice(1).map((_, i) => i + 1 >= from ? columnTotal(rows, i + 1) : '')];
+
+function postedErpLines() {
+  const accounts = new Map((erpLedger.accounts || []).map(a => [a.id, a]));
+  return (erpJournal.entries || []).filter(e => e.status === 'posted' && inRange(e.entry_date)).flatMap(e => (erpJournal.lines || []).filter(l => l.journal_entry_id === e.id).map(l => ({ e, l, a: accounts.get(l.account_id) }))).filter(x => x.a && ['revenue', 'expense'].includes(x.a.account_type));
+}
+function erpPostedPnl() {
+  const rows = new Map();
+  for (const { l, a } of postedErpLines()) {
+    const row = rows.get(a.id) || { name: `${a.code} · ${a.name}`, type: a.account_type, revenue: 0, expense: 0 };
+    if (a.account_type === 'revenue') row.revenue += (+l.credit || 0) - (+l.debit || 0);
+    else row.expense += (+l.debit || 0) - (+l.credit || 0);
+    rows.set(a.id, row);
+  }
+  const out = [...rows.values()].sort((a, b) => a.name.localeCompare(b.name)).map(r => ({ c: [r.name, r.type, cents(r.revenue), cents(r.expense), cents(r.revenue - r.expense)] }));
+  return { head: ['Account', 'Type', 'Revenue', 'Expenses', 'Net'], rows: out, total: ['Total', '', columnTotal(out, 2), columnTotal(out, 3), columnTotal(out, 4)], note: erpJournal.loaded ? 'Posted ERP journals only. Legacy Cash Desk reports remain available separately.' : 'The ERP journal register is not connected yet.' };
+}
+function erpPostedBranchPnl() {
+  const rows = new Map();
+  for (const { e, l, a } of postedErpLines()) {
+    const id = l.branch_id || e.branch_id || 'company';
+    const row = rows.get(id) || { branch: id === 'company' ? 'Company-wide' : branchName(id), revenue: 0, expense: 0 };
+    if (a.account_type === 'revenue') row.revenue += (+l.credit || 0) - (+l.debit || 0);
+    else row.expense += (+l.debit || 0) - (+l.credit || 0);
+    rows.set(id, row);
+  }
+  const out = [...rows.values()].sort((a, b) => a.branch.localeCompare(b.branch)).map(r => ({ c: [r.branch, cents(r.revenue), cents(r.expense), cents(r.revenue - r.expense)] }));
+  return { head: ['Branch', 'Revenue', 'Expenses', 'Net'], rows: out, total: totalRow(['Branch', 'Revenue', 'Expenses', 'Net'], out), note: erpJournal.loaded ? 'Posted revenue and expense journals grouped by line branch. Company-wide lines remain visible.' : 'The ERP journal register is not connected yet.' };
+}
 
 // one line of an entry list, whatever kind of record it is
 function describe(x) {
@@ -2392,6 +2421,8 @@ function statementReport(title, make) {
 const openingCash = () => sum(setup.accounts.map(a => a.opening));
 const line = (...keys) => keys.map(k => k.startsWith('-') ? [k.slice(1), -1] : [k, 1]);
 const builders = {
+  erppnl: erpPostedPnl,
+  erpbranch: erpPostedBranchPnl,
   pl: () => statementReport('Profit and loss', b => {
     const last = b.at(repTo).t, costs = Object.keys(last.costs).sort(), income = Object.keys(last.income).sort();
     return [['Sales', line('revenue')], ['Commission', line('commission')], ...costs.map(c => [c, line('cost:' + c)]),
