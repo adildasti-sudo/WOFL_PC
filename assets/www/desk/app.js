@@ -18,7 +18,7 @@ let oweOpen = '', owed, plan, dayPick = '', setup, sales, bank, suppliers, bills
 let drill = ''; // the Home figure that is opened
 let moved = null; // last drag on the Monthly tab, kept for Undo
 let erpCore = { loaded: false, error: '', company: null, branches: [], departments: [], roles: [], permissions: [], rolePermissions: [], userRoles: [], userBranches: [], approvalRules: [], approvalRequests: [] };
-let erpLedger = { loaded: false, error: '', accounts: [], periods: [], postingRules: [] };
+let erpLedger = { loaded: false, error: '', accounts: [], periods: [], postingRules: [], taxCodes: [] };
 let finAlloc = { loaded: false, error: '', rows: [] };
 let erpJournal = { loaded: false, error: '', entries: [], lines: [], trial: [] };
 let erpProcurement = { loaded: false, error: '', requests: [], lines: [], prices: [], orders: [], orderLines: [], receipts: [], receiptLines: [], matches: [], bills: [], billLines: [], billMatches: [], payments: [], paymentStatus: [] };
@@ -3006,12 +3006,17 @@ async function loadCore() {
 async function loadLedger() {
   try {
     const db = sb.schema('acct');
-    const [accounts, periods, postingRules] = await Promise.all([
+    const optionalTaxCodes = async () => {
+      try { return await db.from('tax_codes').select('*').order('code').then(ok); }
+      catch (e) { if (/tax_codes|relation .* does not exist|schema cache/i.test(e.message || '')) return []; throw e; }
+    };
+    const [accounts, periods, postingRules, taxCodes] = await Promise.all([
       db.from('accounts').select('*').order('code').then(ok),
       db.from('fiscal_periods').select('*').order('period_start', { ascending: false }).then(ok),
-      db.from('posting_rules').select('*').order('document_type').order('rule_name').then(ok)
+      db.from('posting_rules').select('*').order('document_type').order('rule_name').then(ok),
+      optionalTaxCodes()
     ]);
-    erpLedger = { loaded: true, error: '', accounts, periods, postingRules };
+    erpLedger = { loaded: true, error: '', accounts, periods, postingRules, taxCodes };
   } catch (e) { erpLedger = { ...erpLedger, loaded: false, error: e.message || String(e) }; }
   return erpLedger;
 }
@@ -3528,8 +3533,28 @@ function erpPostingRulesPanel() {
   return h('details', { className: 'card admin-panel', open: !!edit }, h('summary', {}, `Posting rules · ${rules.length} configured`), form,
     rows.length ? table([['Document', r => documentName(r.document_type)], ['Rule', r => r.rule_name], ['Debit', r => r.debit], ['Credit', r => r.credit], ['Branch', r => r.branch], ['Status', r => r.state], ['', r => r.action]], rows) : h('p', { className: 'msg' }, 'No posting rules configured yet.'));
 }
+function erpTaxCodesPanel() {
+  const codes = erpLedger.taxCodes || [], edit = window.erpTaxCodeEdit ? codes.find(x => x.id === window.erpTaxCodeEdit) : null;
+  const accountOptions = [['', 'Not mapped'], ...(erpLedger.accounts || []).filter(x => x.active).sort((a, b) => a.code.localeCompare(b.code)).map(x => [x.id, `${x.code} · ${x.name}`])];
+  const [cl, code] = field('Tax code'), [nl, name] = field('Name'), [rl, rate] = field('Rate %', 'number'), [tl, type] = coreSelect('Tax treatment', [['standard', 'Standard-rated'], ['zero_rated', 'Zero-rated'], ['exempt', 'Exempt']]), [il, inputAccount] = coreSelect('Input VAT account', accountOptions), [ol, outputAccount] = coreSelect('Output VAT account', accountOptions), [sl, state] = coreSelect('Status', [['true', 'Active'], ['false', 'Inactive']]);
+  rate.min = '0'; rate.max = '100'; rate.step = '0.01';
+  setValues([[code, edit?.code], [name, edit?.name], [rate, edit?.rate ?? 0], [type, edit?.tax_type || 'standard'], [inputAccount, edit?.input_account_id || ''], [outputAccount, edit?.output_account_id || ''], [state, String(edit?.active !== false)]]);
+  const form = ledgerSaveForm([h('h3', {}, edit ? 'Edit tax code' : 'Add tax code'), h('p', { className: 'msg' }, 'Tax codes make VAT treatment explicit. Existing historical lines keep their stored rate; new posting workflows can use these mappings.'), h('div', { className: 'grid' }, cl, nl, rl, tl, il, ol, sl)], async () => {
+    const c = code.value.trim().toUpperCase(), n = name.value.trim(), v = +rate.value;
+    if (!c || !n || !Number.isFinite(v) || v < 0 || v > 100) throw new Error('Enter a code, name and VAT rate between 0 and 100.');
+    if (type.value !== 'standard' && v !== 0) throw new Error('Zero-rated and exempt tax codes must have a 0% rate.');
+    const payload = { code: c, name: n, rate: v, tax_type: type.value, input_account_id: inputAccount.value || null, output_account_id: outputAccount.value || null, active: state.value === 'true' };
+    if (edit) ok(await sb.schema('acct').from('tax_codes').update(payload).eq('id', edit.id));
+    else ok(await sb.schema('acct').from('tax_codes').insert({ ...payload, company_id: 1 }));
+    window.erpTaxCodeEdit = null;
+  });
+  const accountName = id => { const a = (erpLedger.accounts || []).find(x => String(x.id) === String(id)); return a ? `${a.code} · ${a.name}` : 'Not mapped'; };
+  const rows = codes.map(x => ({ ...x, input: accountName(x.input_account_id), output: accountName(x.output_account_id), state: h('span', { className: 'status-badge ' + (x.active ? 'good' : 'muted') }, x.active ? 'Active' : 'Inactive'), action: h('button', { type: 'button', onclick: () => { window.erpTaxCodeEdit = x.id; draw(); } }, 'Edit') }));
+  return h('details', { className: 'card admin-panel', open: !!edit }, h('summary', {}, `Tax codes · ${codes.length} configured`), form,
+    rows.length ? table([['Code', r => r.code], ['Treatment', r => r.tax_type], ['Rate', r => `${money(r.rate)}%`], ['Input account', r => r.input], ['Output account', r => r.output], ['Status', r => r.state], ['', r => r.action]], rows) : h('p', { className: 'msg' }, 'No tax codes are configured. Run the accounting tax migration or add the first code here.'));
+}
 function erpAccountingSetupPanels() {
-  return [h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'ERP accounting control'), h('h3', {}, 'Chart of accounts and posting setup'), h('p', {}, 'Configure the account hierarchy and balanced document rules before enabling automated source posting.'))), erpAccountSetupPanel(), erpPostingRulesPanel()];
+  return [h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'ERP accounting control'), h('h3', {}, 'Chart of accounts and posting setup'), h('p', {}, 'Configure the account hierarchy, posting rules and tax treatment before enabling automated source posting.'))), erpAccountSetupPanel(), erpPostingRulesPanel(), erpTaxCodesPanel()];
 }
 
 function companyScreen() {
