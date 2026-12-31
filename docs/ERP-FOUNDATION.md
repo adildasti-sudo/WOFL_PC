@@ -41,6 +41,8 @@ On 2026-12-31 the ordered SQL files through `app26.sql` were applied successfull
 
 There was no separate staging project available in the authenticated Supabase account, so this was an additive production rollout after the read-only preflight. No existing Cash Desk or Petty Cash transaction rows were rewritten. `app25.sql` was corrected before its successful retry so duplicate legacy category labels cannot abort account seeding. On 2026-12-31, `app30.sql` was applied successfully and the two ledger-control RPCs were verified in the production schema; the existing 2026 period remains open.
 
+On 2026-12-31, the Finance Desk Supabase Data API was configured to expose `core`, `acct`, `fin`, and `procurement` and to include those schemas in the request search path. A production permission preflight using an existing owner identity confirmed authenticated reads across the five seeded branches, 92 accounts, the open fiscal period, and the empty procurement and settlement registers. This exposure is required for the compartmentalized ERP screens; it does not grant unauthenticated table access.
+
 ## Safe rollout
 
 1. Export a Finance Desk JSON/data backup and confirm it can be read before applying SQL.
