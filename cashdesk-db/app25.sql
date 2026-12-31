@@ -28,7 +28,10 @@ select 'LEG-' || upper(substr(md5(lower(btrim(x.name))), 1, 10)), btrim(x.name),
 from public.cd_setup s
 cross join lateral jsonb_array_elements_text(case when jsonb_typeof(s.value) = 'array' then s.value else '[]'::jsonb end) x(name)
 where s.key = 'categories' and btrim(x.name) <> ''
-on conflict (company_id, name) do nothing;
+-- Category labels can differ only by case/spacing in the legacy setup. The
+-- deterministic code is the migration key, so duplicate labels must not abort
+-- the whole foundation transaction.
+on conflict (code) do nothing;
 
 create table if not exists acct.fiscal_periods (
   id uuid primary key default gen_random_uuid(),

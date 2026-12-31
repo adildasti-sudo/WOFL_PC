@@ -28,6 +28,12 @@ The migration is additive and idempotent. It creates:
 
 Existing Finance Desk admins are backfilled as `owner` in `core.user_roles`, and `core.has_permission` also recognises `public.cashdesk_admins` as super-admins, so current access is not cut off. The existing `public.cashdesk_admins` table remains the compatibility gate until role-aware screens are enabled.
 
+## Deployment record
+
+On 2026-12-31 the ordered SQL files were applied successfully through the Supabase CLI to the linked Finance Desk production project (`acckztsuuhgecmmwqqqg`, `wofl-cashdesk`). A read-only preflight confirmed the legacy `cd_*` tables before deployment, and post-deployment checks confirmed all four schemas, row-level security on every new table, five seeded branches, nine roles, 92 mapped accounts, and one open fiscal period. The Petty Cash payroll extension `supabase/phase28.sql` was applied separately to project `lnlfvkoqgtpqlbsdspwr` after confirming `pay_employees` and `payslips` existed; both now contain the `branch` column.
+
+There was no separate staging project available in the authenticated Supabase account, so this was an additive production rollout after the read-only preflight. No existing Cash Desk or Petty Cash transaction rows were rewritten. `app25.sql` was corrected before its successful retry so duplicate legacy category labels cannot abort account seeding.
+
 ## Safe rollout
 
 1. Export a Finance Desk JSON/data backup and confirm it can be read before applying SQL.
