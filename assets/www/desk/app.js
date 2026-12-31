@@ -2181,6 +2181,7 @@ const screens = {
       ? h('div', { className: 'card ledger-status' }, h('div', {}, h('b', {}, 'Double-entry ledger foundation'), h('p', {}, `${erpLedger.accounts.length} mapped accounts · ${erpLedger.periods.filter(p => p.status === 'open').length} open period(s). Existing Cash Desk figures remain the live report until posting is enabled.`)), h('span', { className: 'status-badge good' }, 'Ready for migration'))
       : h('div', { className: 'card erp-notice' }, h('b', {}, 'Ledger foundation pending'), h('p', {}, 'Run cashdesk-db/app25.sql to enable mapped accounts, fiscal periods, journal headers and balanced journal lines.'));
     const out = [ledgerCard, h('div', { className: 'card grid' }, vl)];
+    if (erpLedger.loaded) out.push(...periodControlPanel());
     if (report === 'Chart of accounts') return [...out, ...chartOfAccounts(row), ...pettyLinks()];
     out.push(...pettyWarning());
     if (!setup.opening) out.push(h('p', { className: 'msg' }, 'Opening balances are not loaded yet. Run the opening-balances file in Supabase.'));
@@ -2815,6 +2816,63 @@ function settlementAllocationPanel() {
   return [heading, save, rows.length ? table([['Receipt', r => r.receipt], ['Statement / sales', r => r.sales], ['Allocated', r => money(r.allocated_amount), 1], ['Notes', r => r.notes], ['', r => h('button', { type: 'button', onclick: async () => { if (!confirm('Remove this allocation?')) return; ok(await sb.schema('fin').from('settlement_allocations').delete().eq('id', r.id)); await loadFinAlloc(); draw(); } }, 'Remove')]], rows) : h('p', { className: 'msg' }, 'No receipt allocations yet.')];
 }
 
+function periodControlPanel() {
+  const heading = h('div', { className: 'section-heading' },
+    h('div', {}, h('span', { className: 'eyebrow' }, 'Period control'), h('h3', {}, 'Protect the books by period'),
+      h('p', {}, 'Open periods accept controlled postings. Lock a period while reviewing it; close only after all drafts are resolved. Every state change is audited.')));
+  const db = sb.schema('acct');
+  const action = (period, status, label, confirmText) => h('button', { type: 'button', onclick: async () => {
+    if (confirmText && !confirm(confirmText)) return;
+    try { ok(await db.rpc('set_period_status', { p_period_id: period.id, p_status: status })); await loadLedger(); draw(); }
+    catch (e) { alert(e.message || String(e)); }
+  } }, label);
+  const rows = erpLedger.periods.map(p => {
+    const actions = p.status === 'open'
+      ? [action(p, 'locked', 'Lock'), action(p, 'closed', 'Close', 'Close this fiscal period? Draft journals will block closing.')]
+      : p.status === 'locked'
+        ? [action(p, 'open', 'Reopen'), action(p, 'closed', 'Close', 'Close this fiscal period? Draft journals will block closing.')]
+        : [action(p, 'open', 'Reopen')];
+    return { ...p, range: `${nice(p.period_start)} – ${nice(p.period_end)}`, state: h('span', { className: 'status-badge ' + (p.status === 'open' ? 'good' : p.status === 'locked' ? 'warn' : 'muted') }, p.status), actions: h('div', { className: 'row-actions' }, actions) };
+  });
+  return [heading, rows.length ? table([['Fiscal period', r => r.range], ['Status', r => r.state], ['Changed', r => r.locked_at ? nice(r.locked_at.slice(0, 10)) : '—'], ['', r => r.actions]], rows) : h('p', { className: 'msg' }, 'No fiscal periods are configured yet.')];
+}
+
+function openingBalanceForm() {
+  if (!erpLedger.loaded) return [];
+  const openPeriods = erpLedger.periods.filter(p => p.status === 'open').sort((a, b) => a.period_start.localeCompare(b.period_start));
+  if (!openPeriods.length) return [h('div', { className: 'card erp-notice' }, h('b', {}, 'Opening balance posting is paused'), h('p', {}, 'Open a fiscal period before entering migration balances.'))];
+  const accounts = erpLedger.accounts.filter(a => a.active).sort((a, b) => a.code.localeCompare(b.code));
+  const accountOptions = [['', 'Choose account'], ...accounts.map(a => [a.id, `${a.code} · ${a.name} (${a.account_type})`])];
+  const branchOptions = [['', 'Company-wide'], ...erpCore.branches.filter(b => b.active).map(b => [b.id, b.name])];
+  const periodOptions = openPeriods.map(p => [p.id, `${nice(p.period_start)} – ${nice(p.period_end)}`]);
+  const [pl, period] = coreSelect('Opening period', periodOptions), [dl, date] = field('Posting date', 'date');
+  const [bl, branch] = coreSelect('Branch attribution', branchOptions), [dal, debit] = coreSelect('Debit account', accountOptions), [cal, credit] = coreSelect('Credit account', accountOptions);
+  const [al, amount] = field('Amount (AED)', 'number'), [ml, memo] = field('Source / memo');
+  const [sl, state] = coreSelect('Save as', [['draft', 'Draft for review'], ['posted', 'Post now']]);
+  const first = () => openPeriods.find(p => String(p.id) === period.value) || openPeriods[0];
+  period.value = String(openPeriods[0].id); date.value = openPeriods[0].period_start; date.readOnly = true; amount.min = '0.01'; amount.step = '0.01';
+  period.onchange = () => { const p = first(); date.value = p.period_start; refreshImpact(); };
+  const impact = h('div', { className: 'erp-impact', role: 'status' });
+  const refreshImpact = () => {
+    const d = accounts.find(a => String(a.id) === debit.value), c = accounts.find(a => String(a.id) === credit.value), v = +amount.value || 0, p = first();
+    impact.textContent = d && c && v > 0
+      ? `Opening entry on ${nice(p.period_start)} · Debit ${d.code} ${d.name} +AED ${money(v)} · Credit ${c.code} ${c.name} −AED ${money(v)} · Branch: ${branch.value ? branch.options[branch.selectedIndex].text : 'Company-wide'}`
+      : 'Choose two accounts and an amount to preview the opening impact before saving.';
+  };
+  [debit, credit, amount, branch].forEach(i => { i.addEventListener('input', refreshImpact); i.addEventListener('change', refreshImpact); }); refreshImpact();
+  const msg = h('span', { className: 'msg', role: 'status' });
+  const form = h('form', { className: 'card' }, h('h3', {}, 'Opening balance'), h('p', { className: 'msg' }, 'Opening balances are dated to the first day of an open period and create a traceable double-entry journal. Use a draft first when the migration needs review.'),
+    h('div', { className: 'grid' }, pl, dl, bl, dal, cal, al, ml, sl), impact, h('div', { className: 'bar' }, h('button', { className: 'main' }, 'Save opening balance'), msg));
+  form.onsubmit = async e => {
+    e.preventDefault(); msg.textContent = 'Saving…'; form.querySelector('button').disabled = true;
+    try {
+      const result = ok(await sb.schema('acct').rpc('create_opening_balance', { p_entry_date: date.value, p_debit_account: debit.value, p_credit_account: credit.value, p_amount: +amount.value, p_branch_id: branch.value || null, p_memo: memo.value.trim(), p_post: state.value === 'posted' }));
+      msg.textContent = `${result.status === 'posted' ? 'Posted' : 'Saved as draft'} ${result.entry_no}.`; await loadJournal(); draw();
+    } catch (e2) { msg.textContent = e2.message || String(e2); form.querySelector('button').disabled = false; }
+  };
+  return [h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Migration control'), h('h3', {}, 'Set opening balances'), h('p', {}, 'The preview names the exact accounts and branch that will change.'))), form];
+}
+
 function journalScreen() {
   const intro = h('section', { className: 'erp-hero' },
     h('div', {}, h('span', { className: 'eyebrow' }, 'Accounting control'), h('h2', {}, 'Journal and trial balance'),
@@ -2863,7 +2921,7 @@ function journalScreen() {
     const key = e.branch_id || 'company'; const row = pAndL.get(key) || { branch: branchOptions.find(x => String(x[0]) === String(key))?.[1] || 'Company-wide', revenue: 0, expense: 0 };
     row[a.account_type] += a.account_type === 'revenue' ? (+l.credit - +l.debit) : (+l.debit - +l.credit); pAndL.set(key, row);
   }
-  return [intro, form, h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Branch transparency'), h('h3', {}, 'Posted P&L impact by branch'), h('p', {}, 'Only posted revenue and expense accounts are included. This is separate from the legacy report until the migration month is approved.'))),
+  return [intro, ...openingBalanceForm(), form, h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Branch transparency'), h('h3', {}, 'Posted P&L impact by branch'), h('p', {}, 'Only posted revenue and expense accounts are included. This is separate from the legacy report until the migration month is approved.'))),
     pAndL.size ? table([['Branch', r => r.branch], ['Revenue', r => money(r.revenue), 1], ['Expenses', r => money(r.expense), 1], ['Net', r => money(r.revenue - r.expense), 1]], [...pAndL.values()]) : h('p', { className: 'msg' }, 'No posted revenue or expense journals yet.'),
     h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Journal register'), h('h3', {}, 'Recent entries'), h('p', {}, 'Drafts can be reviewed and posted. Posted entries can only be voided, never edited.'))),
     rows.length ? table([['No.', r => r.entry_no], ['Date', r => nice(r.entry_date)], ['Description', r => r.description], ['Branch', r => r.branchName], ['Debit', r => r.debit], ['Credit', r => r.credit], ['Status', r => r.statusBadge], ['', r => r.action]], rows) : h('p', { className: 'msg' }, 'No journals have been created.'),
