@@ -48,7 +48,7 @@ async function loadPetty() {
       for (let from = 0; ; from += 1000) { const rows = ok(await pc.from(name).select(cols).order('id').range(from, from + 999)); out.push(...rows); if (rows.length < 1000) return out; }
     };
     const { session } = ok(await pc.auth.getSession());
-    wageData = session && ok(await pc.rpc('is_admin')) ? { slips: await all('payslips', 'id,period,run,gross,total_deductions,net,paid_at,employee_name'), lines: await all('pay_lines', 'id,payslip_id,amount,paid_at') } : null;
+    wageData = session && ok(await pc.rpc('is_admin')) ? { slips: await all('payslips', 'id,period,run,gross,total_deductions,net,paid_at,employee_name,employee_code,branch'), lines: await all('pay_lines', 'id,payslip_id,amount,paid_at') } : null;
   } catch (_) { wageData = null; }
   try {
     pettyCashRows = await loadSpent();
@@ -2512,6 +2512,7 @@ const REPORTS = [
   ['Vendors and bills', [['ageing', 'Amounts owed (ageing)'], ['bills', 'Bills'], ['vpay', 'Payments to vendors'], ['cheques', 'Cheques']]],
   ['Bank and expenses', [['statement', 'Account statement'], ['spend', 'Spending by category'], ['types', 'Money in and out by type']]],
   ['Procurement', [['erpprocvendor', 'Spend by vendor'], ['erpprocitem', 'Spend by item'], ['erpprocaccount', 'Spend by account'], ['erpprocpo', 'Purchase order register'], ['erpprocpayables', 'Payables register'], ['erpap', 'Accounts payable ageing']]],
+  ['People', [['payroll', 'Payroll register'], ['payrollbranch', 'Payroll cost by branch']]],
   ['ERP ledger', [['erppnl', 'Posted ERP P&L'], ['erpbranch', 'Posted ERP P&L by branch']]],
 ];
 const cents = v => Math.round((+v || 0) * 100) / 100 || 0;
@@ -2632,6 +2633,34 @@ function erpProcurementPayables() {
   }).sort((a, b) => String(a.c[3]).localeCompare(String(b.c[3])));
   return { head: ['Invoice date', 'Invoice', 'Vendor', 'Due', 'Branch', 'Total', 'Paid', 'Outstanding', 'State'], rows, total: ['Total', '', '', '', '', columnTotal(rows, 5), columnTotal(rows, 6), columnTotal(rows, 7), ''], note: `Posted Accounts Payable bills dated ${nice(repFrom)} to ${nice(repTo)}. Paid amounts are counted through ${nice(repTo)}.` };
 }
+function payrollReportRows() {
+  const slips = wageData?.slips || [];
+  const branchMatch = value => {
+    if (!repBranch) return true;
+    const text = String(value || '').trim();
+    const b = erpCore.branches.find(x => String(x.id) === repBranch);
+    return !!b && [b.name, b.code, b.id].some(v => same(v, text));
+  };
+  return slips.filter(s => {
+    const day = s.period ? `${s.period}-01` : '';
+    return day >= repFrom && day <= repTo && branchMatch(s.branch);
+  });
+}
+function payrollRegisterReport() {
+  if (!wageData) return { head: ['Period', 'Employee', 'Branch', 'Run', 'Gross', 'Deductions', 'Net', 'Paid'], rows: [], note: 'Payroll records are restricted to authorised payroll administrators. Sign in with a Finance Desk payroll account to include this report.' };
+  const rows = payrollReportRows().sort((a, b) => String(a.period).localeCompare(String(b.period)) || String(a.employee_name).localeCompare(String(b.employee_name))).map(s => ({ c: [s.period || '—', s.employee_name || s.employee_code || '—', s.branch || 'Unassigned', s.run || 'Salary', cents(s.gross), cents(s.total_deductions), cents(s.net), s.paid_at ? nice(s.paid_at) : 'Unpaid'] }));
+  return { head: ['Period', 'Employee', 'Branch', 'Run', 'Gross', 'Deductions', 'Net', 'Paid'], rows, total: ['Total', '', '', '', columnTotal(rows, 4), columnTotal(rows, 5), columnTotal(rows, 6), ''], note: `Payroll payslips issued between ${nice(repFrom)} and ${nice(repTo)}. Branch is the branch assigned during payroll planning; blank values remain Unassigned.` };
+}
+function payrollBranchReport() {
+  if (!wageData) return { head: ['Branch', 'Payslips', 'Gross', 'Deductions', 'Net'], rows: [], note: 'Payroll records are restricted to authorised payroll administrators. Sign in with a Finance Desk payroll account to include this report.' };
+  const groups = new Map();
+  for (const s of payrollReportRows()) {
+    const key = s.branch || 'Unassigned', row = groups.get(key) || { branch: key, slips: 0, gross: 0, deductions: 0, net: 0 };
+    row.slips++; row.gross += +s.gross || 0; row.deductions += +s.total_deductions || 0; row.net += +s.net || 0; groups.set(key, row);
+  }
+  const rows = [...groups.values()].map(r => ({ c: [r.branch, r.slips, cents(r.gross), cents(r.deductions), cents(r.net)] })).sort((a, b) => b.c[4] - a.c[4]);
+  return { head: ['Branch', 'Payslips', 'Gross', 'Deductions', 'Net'], rows, total: totalRow(['Branch', 'Payslips', 'Gross', 'Deductions', 'Net'], rows, 2), note: `Payroll cost grouped by the assigned employee branch for ${nice(repFrom)} to ${nice(repTo)}. Unassigned employees are shown separately for cleanup.` };
+}
 
 // one line of an entry list, whatever kind of record it is
 function describe(x) {
@@ -2721,6 +2750,8 @@ const builders = {
   erpprocaccount: erpProcurementSpendByAccount,
   erpprocpo: erpProcurementPoRegister,
   erpprocpayables: erpProcurementPayables,
+  payroll: payrollRegisterReport,
+  payrollbranch: payrollBranchReport,
   pl: () => statementReport('Profit and loss', b => {
     const last = b.at(repTo).t, costs = Object.keys(last.costs).sort(), income = Object.keys(last.income).sort();
     return [['Sales', line('revenue')], ['Commission', line('commission')], ...costs.map(c => [c, line('cost:' + c)]),
