@@ -1,4 +1,4 @@
-// WOFL Cash Desk: its own screens on its own database tables. No workbook involved.
+// WOFL ERP Finance Desk: operational finance screens on the shared ERP shell.
 (() => {
 const main = document.getElementById('main'), cfg = window.CASHDESK_CLOUD;
 const sb = supabase.createClient(cfg.url, cfg.anonKey, { auth: { storageKey: 'wofl-cashdesk-auth', detectSessionInUrl: false } });
@@ -1483,11 +1483,15 @@ const screens = {
       const list = setup.branches.filter(b => !inactive().includes(b) || m.some(s => s.branch === b));
       return table([['Branch', b => b], ['Gross', b => money(sum(m.filter(s => s.branch === b).map(gross))), 1], ['Net', b => money(sum(m.filter(s => s.branch === b).map(net))), 1]], list, b => show('branch:' + b));
     };
-    return [companyDetails(), ...branchDetails(), h('h3', {}, 'Summary'), h('p', {}, 'Tap a figure to see what makes it up.'), h('div', { className: 'grid' }, setup.accounts.map(a => card('account:' + a.name, a.name + ' balance', balance(a))),
+    const welcome = h('section', { className: 'welcome-panel' },
+      h('div', { className: 'welcome-copy' }, h('span', { className: 'eyebrow' }, 'OPERATIONS OVERVIEW'), h('h2', {}, `Good ${new Date().getHours() < 12 ? 'morning' : new Date().getHours() < 18 ? 'afternoon' : 'evening'}`), h('p', {}, `${setup.company?.name || 'WOFL'} · ${nice(today())}`), h('p', { className: 'welcome-note' }, 'Your finance desk is ready. Review the latest position, approvals and cash movements below.')),
+      h('div', { className: 'welcome-actions' }, h('button', { type: 'button', className: 'main', onclick: () => { tab = 'Bank'; draw(); } }, '+ Record bank entry'), h('button', { type: 'button', onclick: () => { tab = 'Reports'; draw(); } }, 'Open reports')));
+    return [welcome, h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'LIVE POSITION'), h('h3', {}, 'Business snapshot'), h('p', {}, 'Select any metric to open its underlying entries.'))), h('div', { className: 'grid kpi-grid' }, setup.accounts.map(a => card('account:' + a.name, a.name + ' balance', balance(a))),
       card('sales', 'Sales this month', sum(m.map(gross))), card('net', 'Net after commission', sum(m.map(net))), card('cash', 'Cash not yet deposited', sum(waiting().map(cash))),
       bills ? [card('unpaid', 'Bills unpaid', sum(bills.map(b => Math.max(0, owing(b))))), card('overdue', 'Bills overdue', sum(bills.filter(b => billStatus(b) === 'OVERDUE').map(owing))),
         card('cheques', 'Cheques due in 30 days', sum(dueCheques.map(c => c.amount)))] : []),
-    ...(tracking() ? [branchTable()] : []), ...detail()];
+    h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'CONTROL CENTRE'), h('h3', {}, 'Company and branch setup'), h('p', {}, 'Keep the master records that power every module in one place.'))), companyDetails(), ...branchDetails(),
+    ...(tracking() ? [h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'PERFORMANCE'), h('h3', {}, 'Branch performance'))), branchTable()] : []), ...detail()];
   },
   Monthly(row) {
     // months with a budget, and any month with planned entries, so its lapsed payments can be reached
@@ -2537,7 +2541,7 @@ function fullPack(period) {
   const panel = h('div', { className: 'over rep', role: 'dialog' }, h('div', {},
     h('div', { className: 'bar noprint' }, h('b', { className: 'big' }, 'Management pack'), h('button', { type: 'button', className: 'main', onclick: () => excel().catch(e => alert(e.message)) }, 'Excel'),
       window.Android ? '' : h('button', { type: 'button', onclick: () => print() }, 'Print / save as PDF'), h('button', { type: 'button', onclick: () => panel.remove() }, 'Close')),
-    h('p', { className: 'paper' }, `${setup.company?.name || 'WOFL Cash Desk'} · ${period}`), ...pettyWarning(),
+    h('p', { className: 'paper' }, `${setup.company?.name || 'WOFL Finance Desk'} · ${period}`), ...pettyWarning(),
     ...list.flatMap(({ title, model }) => [h('h3', {}, title), model.rows.length ? reportTable(model) : h('p', {}, model.note || 'Nothing in these dates.')])));
   main.querySelector('.over')?.remove();
   main.append(panel);
@@ -2552,7 +2556,7 @@ const feeOf = s => sum(Object.keys(s.amounts).map(c => feeFor(s, c)));
 
 const shown = (v, model, i) => typeof v !== 'number' ? v : (model.counts || []).includes(i) ? String(v) : money(v);
 function exportModel(model, title, period) {
-  return { brand: 'WOFL Cash Desk', title: `${title} · ${period}`, name: `${title} ${repFrom} to ${repTo}`.replace(/[^\p{L}\p{N} ._-]+/gu, ' ').replace(/\s+/g, ' '),
+  return { brand: 'WOFL Finance Desk', title: `${title} · ${period}`, name: `${title} ${repFrom} to ${repTo}`.replace(/[^\p{L}\p{N} ._-]+/gu, ' ').replace(/\s+/g, ' '),
     head: model.head, rows: model.rows.map(r => r.c), total: model.total, counts: model.counts };
 }
 function reportTable(model) {
@@ -2615,7 +2619,7 @@ function reportsScreen() {
   // ten years of monthly columns is the most a statement can sensibly show
   if (['pl', 'bs', 'cf'].includes(repId) && Date.parse(repTo) - Date.parse(repFrom) > 3660 * 864e5) return [top, h('p', { className: 'msg' }, 'Choose a shorter period.')];
   const model = builders[repId](), heading = model.title || title, period = `${nice(repFrom)} to ${nice(repTo)}`;
-  return [h('div', { className: 'report' }, top, h('h3', {}, heading), h('p', { className: 'paper' }, `${setup.company?.name || 'WOFL Cash Desk'} · ${period}`),
+  return [h('div', { className: 'report' }, top, h('h3', {}, heading), h('p', { className: 'paper' }, `${setup.company?.name || 'WOFL Finance Desk'} · ${period}`),
     ...(['pl', 'bs', 'cf', 'branch'].includes(repId) ? pettyWarning() : []),
     tools(model, heading, period), window.WoflMgmt.LIST.some(x => x[0] === repId) ? h('div', { className: 'bar' }, h('button', { type: 'button', className: 'main', onclick: () => fullPack(period) }, 'Full management pack')) : '', model.note ? h('p', {}, model.note) : '',
     model.rows.length ? reportTable(model) : h('p', {}, 'Nothing in these dates.'))];
@@ -2675,14 +2679,56 @@ function healthCheck() {
     h('div', { className: 'bar' }, h('button', { type: 'button', className: 'main', onclick: keep }, 'Save copy'), copy ? h('button', { type: 'button', onclick: check }, 'Compare') : ''), result),
     ...replace, h('h3', {}, `${items.length} item(s) to tidy`), items.length ? table([['Area', x => x.area], ['Name', x => x.name], ['Problem', x => x.problem], ['', x => x.area === 'Branch' ? '' : fix(x)]], items) : h('p', {}, 'Everything is linked.')];
 }
+const NAV_GROUPS = [
+  ['Workspace', ['Home']],
+  ['Finance Desk', ['Sales', 'Deposit', 'Bank', 'Cheques', 'Aggregators']],
+  ['Planning', ['Monthly', 'Plan']],
+  ['Procurement', ['Vendors']],
+  ['Accounting', ['Accounts', 'Payroll']],
+  ['Control', ['Reports', 'Changes', 'Sign documents']]
+];
+const NAV_META = {
+  Home: ['Home', 'A clear view of today’s operating position'],
+  Sales: ['Sales', 'Review daily sales and trading performance'],
+  Deposit: ['Deposits', 'Match branch cash to bank deposits'],
+  Bank: ['Banking', 'Capture and review bank movements'],
+  Cheques: ['Cheques', 'Track issued, pending and cleared cheques'],
+  Aggregators: ['Settlements', 'Reconcile aggregator statements'],
+  Monthly: ['Cash calendar', 'Plan payments and monitor live cash'],
+  Plan: ['Planning', 'Budget, forecast and scenario controls'],
+  Vendors: ['Procurement', 'Vendors, bills and purchasing controls'],
+  Accounts: ['Accounting', 'Statements, chart of accounts and controls'],
+  Payroll: ['People & payroll', 'Payroll runs, wages and employee costs'],
+  Reports: ['Reports', 'One reporting centre for the business'],
+  Changes: ['Audit trail', 'Review changes and approvals'],
+  'Sign documents': ['Documents', 'Sign and track business documents']
+};
+const navIcon = name => ({ Home: '⌂', Sales: '↗', Deposit: '⇩', Bank: '▣', Cheques: '✓', Aggregators: '◌', Monthly: '▤', Plan: '◫', Vendors: '◇', Accounts: '◎', Payroll: '♙', Reports: '▥', Changes: '◒', 'Sign documents': '✎' }[name] || '•');
 function draw(row) {
   if (row instanceof Event) row = undefined;
   cache = null;
   const kept = [...main.querySelectorAll('.scroll')].map(e => e.scrollTop);
-  const nav = h('nav', {}, h('button', { onclick: () => { location.href = '../admin.html'; } }, 'Admin'),
-    Object.keys(screens).filter(n => (bills || !['Cheques', 'Vendors'].includes(n)) && (statements || n !== 'Aggregators') && (bills || !['Accounts', 'Reports'].includes(n)) && ((bills && budget && plan) || n !== 'Monthly') && ((bills && budget) || n !== 'Plan') && (changes || n !== 'Changes')).map(n => h('button', { className: n === tab ? 'on' : '', onclick: () => { tab = n; moved = null; openVendor = ''; mode = ''; itemEdit = null; if (phone()) document.body.classList.remove('side'); draw(); } }, n)));
+  const available = n => Object.prototype.hasOwnProperty.call(screens, n) && (bills || !['Cheques', 'Vendors'].includes(n)) && (statements || n !== 'Aggregators') && (bills || !['Accounts', 'Reports'].includes(n)) && ((bills && budget && plan) || n !== 'Monthly') && ((bills && budget) || n !== 'Plan') && (changes || n !== 'Changes');
+  const nav = h('nav', { 'aria-label': 'Main navigation' },
+    h('div', { className: 'nav-brand' }, h('img', { src: 'assets/wofl-logo.png', alt: 'WOFL' }), h('div', {}, h('strong', {}, 'WOFL'), h('small', {}, 'ERP · Finance Desk'))),
+    h('button', { className: 'nav-admin', onclick: () => { location.href = '../admin.html'; } }, '⚙  Administration'),
+    ...NAV_GROUPS.flatMap(([group, names]) => {
+      const items = names.filter(available);
+      return items.length ? [h('div', { className: 'nav-section' }, group), ...items.map(n => h('button', { className: n === tab ? 'on' : '', 'data-screen': n, onclick: () => { tab = n; moved = null; openVendor = ''; mode = ''; itemEdit = null; if (phone()) document.body.classList.remove('side'); draw(); } }, h('span', { className: 'nav-icon', 'aria-hidden': 'true' }, navIcon(n)), h('span', {}, NAV_META[n]?.[0] || n)))] : [];
+    }),
+    h('div', { className: 'nav-footer' }, h('span', { className: 'status-dot' }), 'Connected to WOFL Cloud'));
   document.body.dataset.title = tab;
-  main.replaceChildren(menu, nav, ...screens[tab](row));
+  const [title, subtitle] = NAV_META[tab] || [tab, ''];
+  const search = h('input', { className: 'page-search', type: 'search', placeholder: 'Search this workspace…', ariaLabel: 'Search this workspace' });
+  search.oninput = () => {
+    const query = search.value.trim().toLowerCase();
+    main.querySelectorAll('.stack tbody tr, .report tbody tr').forEach(tr => { tr.hidden = !!query && !tr.textContent.toLowerCase().includes(query); });
+  };
+  const top = h('header', { className: 'topbar' }, menu,
+    h('div', { className: 'topbar-heading' }, h('span', { className: 'eyebrow' }, 'WOFL ERP  /  ' + (NAV_GROUPS.find(g => g[1].includes(tab))?.[0] || 'Workspace')), h('h1', {}, title), h('p', {}, subtitle)),
+    h('div', { className: 'topbar-actions' }, search, h('span', { className: 'online-pill' }, h('span', { className: 'status-dot' }), 'Online')));
+  const content = h('div', { className: 'page-content' }, ...screens[tab](row));
+  main.replaceChildren(nav, top, content);
   if (row && tab !== 'Monthly') scrollTo(0, 0);
   if (tab === 'Monthly') main.querySelectorAll('.scroll').forEach((e, i) => { e.scrollTop = kept[i] || 0; });
 }
@@ -2691,7 +2737,7 @@ async function open() {
   const { session } = ok(await sb.auth.getSession());
   if (!session) return signIn('');
   if (!ok(await sb.from('cashdesk_admins').select('user_id')).length) { await sb.auth.signOut(); return signIn('This account has no Cash Desk access.'); }
-  main.replaceChildren(h('p', { className: 'msg', role: 'status' }, 'Loading Cash Desk…'));
+  main.replaceChildren(h('p', { className: 'msg', role: 'status' }, 'Loading Finance Desk…'));
   await reload(); draw();
 }
 function fail(e) {
