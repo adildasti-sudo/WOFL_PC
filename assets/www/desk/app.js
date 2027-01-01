@@ -4007,10 +4007,23 @@ function procurementScreen() {
 
   const [dvl, directBillVendor] = coreSelect('Vendor', vendorOptions), [dbl, directBillBranch] = coreSelect('Branch attribution', branchOptions), [dil, directBillInvoice] = field('Vendor invoice no.'), [ddl, directBillDate] = field('Invoice date', 'date'), [dul, directBillDue] = field('Due date', 'date'), [dnl, directBillNotes] = field('Bill notes');
   directBillDate.value = today();
-  const directBillLinesBox = h('div', {}), directBillTotalBox = h('p', { className: 'erp-impact' }), directBillLineRows = [];
+  const directBillLinesBox = h('div', {}), directBillTotalBox = h('p', { className: 'erp-impact' }), directBillPreview = h('div'), directBillLineRows = [];
+  const refreshDirectBillPreview = () => {
+    const branchLabel = directBillBranch.value ? directBillBranch.options[directBillBranch.selectedIndex].text : 'Company-wide';
+    const fallback = erpLedger.accounts.find(a => a.active && a.code === 'ERP-610000'), vatAccount = erpLedger.accounts.find(a => a.active && a.code === 'ERP-117000'), payable = erpLedger.accounts.find(a => a.active && a.code === 'ERP-210000');
+    const lines = [], sub = sum(directBillLineRows.map(x => (+x.qty.value || 0) * (+x.price.value || 0))), vat = sum(directBillLineRows.map(x => (+x.qty.value || 0) * (+x.price.value || 0) * (+x.vat.value || 0) / 100));
+    directBillLineRows.forEach(x => {
+      const net = (+x.qty.value || 0) * (+x.price.value || 0), account = erpLedger.accounts.find(a => String(a.id) === String(x.account.value)) || fallback;
+      if (net) lines.push({ account, source: account ? account.source_category || account.code : 'Unmapped bill line', debit: net, credit: 0, memo: x.item.value, branch: branchLabel });
+    });
+    if (vat) lines.push({ account: vatAccount, source: 'ERP:input_vat', debit: vat, credit: 0, memo: 'Input VAT', branch: branchLabel });
+    if (sub + vat) lines.push({ account: payable, source: 'ERP:trade_payables', debit: 0, credit: sub + vat, memo: 'Vendor payable', branch: branchLabel });
+    directBillPreview.replaceChildren(lines.length ? postingImpactPreview('Direct bill posting', lines, 'Item lines debit their linked account; unlinked lines use ERP-610000. Input VAT is debited to ERP-117000 and the vendor payable is credited to ERP-210000.') : h('p', { className: 'erp-impact' }, 'Add a bill line and amount to see the mapped ERP accounts and before / after balances.'));
+  };
   const recalcDirectBill = () => {
     const sub = sum(directBillLineRows.map(x => (+x.qty.value || 0) * (+x.price.value || 0))), vat = sum(directBillLineRows.map(x => (+x.qty.value || 0) * (+x.price.value || 0) * (+x.vat.value || 0) / 100));
     directBillTotalBox.textContent = `Subtotal AED ${money(sub)} · VAT AED ${money(vat)} · Total AED ${money(sub + vat)}`;
+    refreshDirectBillPreview();
   };
   const addDirectBillLine = seed => {
     const [ql, qty] = field('Quantity', 'number'), [ul, unit] = unitField(), [pl, price] = field('Unit price', 'number'), [dl, description] = field('Description'), [tl, vat] = coreSelect('VAT %', [['5', '5%'], ['0', '0%']]), [al, account] = coreSelect('Posting account', accountOptions);
@@ -4031,7 +4044,7 @@ function procurementScreen() {
     const line = { item, description, qty, unit, price, vat, account, lineId: seed?.purchase_order_line_id || null }, remove = h('button', { type: 'button', className: 'chip', onclick: () => { directBillLineRows.splice(directBillLineRows.indexOf(line), 1); card.remove(); recalcDirectBill(); } }, 'Remove line');
     remove.classList.add('danger-chip');
     const card = h('div', { className: 'procurement-line-card' }, h('div', { className: 'procurement-line-head' }, h('strong', {}, 'Bill line'), h('span', { className: 'msg' }, 'Use Item Master for a controlled item, or type a custom service for a direct expense.')), h('div', { className: 'grid procurement-line-grid' }, il, dl, ql, ul, pl, tl, al), h('div', { className: 'procurement-line-actions' }, remove));
-    [qty, price, vat].forEach(x => { x.oninput = recalcDirectBill; x.onchange = recalcDirectBill; });
+    [qty, price, vat, account].forEach(x => { x.oninput = recalcDirectBill; x.onchange = recalcDirectBill; });
     directBillLineRows.push(line); directBillLinesBox.append(card); recalcDirectBill();
   };
   const editingDirectBill = procurementBillEdit && vendorBills.find(b => String(b.id) === String(procurementBillEdit.id));
@@ -4044,7 +4057,7 @@ function procurementScreen() {
   } else addDirectBillLine();
   const directBillMsg = h('span', { className: 'msg', role: 'status' });
   const directBillForm = h('form', { className: 'card' }, h('h3', {}, editingDirectBill ? `Edit ERP bill · ${editingDirectBill.invoice_no}` : 'Enter bill directly'), h('p', {}, editingDirectBill ? 'Only submitted or approved, unposted bills can be edited. The full bill header and line coding will be recalculated and audited.' : 'Use this route when there is no purchase order or receiving step. The bill is saved ready for controlled ledger posting.'), h('div', { className: 'grid' }, dvl, dbl, dil, ddl, dul, dnl), directBillLinesBox,
-    h('button', { type: 'button', onclick: () => addDirectBillLine() }, '+ Add line'), directBillTotalBox, h('div', { className: 'bar' }, h('button', { className: 'main' }, editingDirectBill ? 'Save bill edit' : 'Save direct bill'), editingDirectBill ? h('button', { type: 'button', onclick: () => { procurementBillEdit = null; draw(); } }, 'Cancel edit') : '', directBillMsg));
+    h('button', { type: 'button', onclick: () => addDirectBillLine() }, '+ Add line'), directBillTotalBox, directBillPreview, h('div', { className: 'bar' }, h('button', { className: 'main' }, editingDirectBill ? 'Save bill edit' : 'Save direct bill'), editingDirectBill ? h('button', { type: 'button', onclick: () => { procurementBillEdit = null; draw(); } }, 'Cancel edit') : '', directBillMsg));
   directBillForm.onsubmit = async e => {
     e.preventDefault(); directBillMsg.textContent = 'Saving…'; directBillForm.querySelector('button.main').disabled = true;
     try {
