@@ -570,11 +570,21 @@
         const [pl, payableAccount] = choice(h, 'Net salaries payable account', accountOptions(payable));
         const [dl, deductionAccount] = choice(h, 'Deductions payable account', accountOptions(payable));
         const msg = h('span', { className: 'msg', role: 'status' });
-        const totals = h('p', { className: 'pr-note' });
+        const totals = h('p', { className: 'pr-note' }), ledgerPreview = h('div');
         const selected = () => list.filter(s => (branch.value === '__unassigned__' ? !branchKey(s).key : branchKey(s).key === branch.value));
-        const refresh = () => { const rows = selected(); totals.textContent = `Selected branch: ${rows.length} payslip(s) · Gross AED ${money(sumOf(rows, 'gross'))} · Deductions AED ${money(sumOf(rows, 'total_deductions'))} · Net AED ${money(sumOf(rows, 'net'))}. This creates a draft journal; review and post it in Journal.`; };
-        branch.onchange = refresh; refresh();
-        const form = h('form', { className: 'pr-action' }, h('div', {}, h('b', {}, 'Finance Desk ledger handoff'), h('small', {}, 'Create one balanced, duplicate-safe accrual per payroll month and branch.')), h('div', { className: 'grid' }, bl, el, pl, dl), totals, h('div', { className: 'bar' }, h('button', { className: 'main' }, 'Create draft payroll journal'), msg));
+        const refresh = () => {
+          const rows = selected(), gross = sumOf(rows, 'gross'), deductions = sumOf(rows, 'total_deductions'), net = gross - deductions, branchLabel = branch.value === '__unassigned__' ? 'Unassigned / company-wide' : (branchRows.find(b => (b.key || '__unassigned__') === branch.value)?.name || 'Company-wide');
+          totals.textContent = `Selected branch: ${rows.length} payslip(s) · Gross AED ${money(gross)} · Deductions AED ${money(deductions)} · Net AED ${money(net)}. This creates a draft journal; review and post it in Journal.`;
+          const accountsNow = desk.accounts?.() || [], expense = accountsNow.find(a => String(a.id) === String(expenseAccount.value)), payableAccountRow = accountsNow.find(a => String(a.id) === String(payableAccount.value)), deduction = accountsNow.find(a => String(a.id) === String(deductionAccount.value)), lines = [];
+          if (gross > 0) lines.push({ account: expense, source: 'Payroll expense', debit: gross, credit: 0, memo: `Payroll · ${monthName(month)}`, branch: branchLabel });
+          if (deductions > 0) lines.push({ account: deduction, source: 'Payroll deductions payable', debit: 0, credit: deductions, memo: 'Payroll deductions', branch: branchLabel });
+          if (net > 0) lines.push({ account: payableAccountRow, source: 'Net salaries payable', debit: 0, credit: net, memo: 'Net salaries', branch: branchLabel });
+          ledgerPreview.replaceChildren(lines.length && typeof desk.postingImpactPreview === 'function'
+            ? desk.postingImpactPreview('Payroll accrual', lines, 'Gross payroll is debited to the selected expense account; deductions and net salaries are credited to their payable accounts.')
+            : h('p', { className: 'pr-note' }, 'Choose a branch and posting accounts to see the payroll journal impact before creating the draft.'));
+        };
+        [branch, expenseAccount, payableAccount, deductionAccount].forEach(i => { i.onchange = refresh; i.oninput = refresh; }); refresh();
+        const form = h('form', { className: 'pr-action' }, h('div', {}, h('b', {}, 'Finance Desk ledger handoff'), h('small', {}, 'Create one balanced, duplicate-safe accrual per payroll month and branch.')), h('div', { className: 'grid' }, bl, el, pl, dl), totals, ledgerPreview, h('div', { className: 'bar' }, h('button', { className: 'main' }, 'Create draft payroll journal'), msg));
         form.onsubmit = async event => {
           event.preventDefault(); msg.textContent = 'Creating draft…'; form.querySelector('button.main').disabled = true;
           try {

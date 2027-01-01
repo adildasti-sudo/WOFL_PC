@@ -1876,7 +1876,7 @@ const screens = {
   'Petty Cash': () => pettyCashControlScreen(),
   'Sign documents': () => window.WoflSign({ h, sb }),
   Payroll: () => window.WoflPayroll({ h, ok, field, table, money, today, pc, desk: { sb, saveSetup, reload, setup: () => setup,
-    accounts: () => erpLedger.accounts, branches: () => erpCore.branches,
+    accounts: () => erpLedger.accounts, branches: () => erpCore.branches, postingImpactPreview,
     // the monthly cashflow's daily balances, with the payroll screen's unsaved lines applied
     cash: (m, draft) => plan && books.monthly({ setup: { ...setup, suppliers }, bank, bills, cheques: cheques || [] }, draft(plan), budget || [], m, today()).days } }),
   Changes() {
