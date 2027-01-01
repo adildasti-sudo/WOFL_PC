@@ -86,6 +86,8 @@ On 2026-12-31, `app47.sql` was applied to production and run under an existing F
 
 On 2026-12-31, `app48.sql` was applied to `wofl-cashdesk`. The automatic `cd_sales` and `cd_bank` posting triggers and `fin.auto_post_cashdesk_row` were verified in the production schema. `supabase/phase33.sql` was also applied to the Petty Cash project (`lnlfvkoqgtpqlbsdspwr`), adding `payment_kind` and `transfer_ref` to `public.pay_lines`.
 
+On 2027-01-01, the linked Supabase CLI read-only preflight confirmed that the follow-up Finance Desk migrations are also present in production: `app49.sql` (`procurement.update_vendor_bill`), `app50.sql` (`procurement.update_purchase_order_direct`), and `app51.sql` (`fin.split_sales_vat`, `ERP-220000` Output VAT Payable, and both sales VAT triggers). The VAT backfill currently contains 269 posted `vat_split` journals with no voided splits.
+
 1. Export a Finance Desk JSON/data backup and confirm it can be read before applying SQL.
 2. Apply `app23.sql` to a staging project first.
 3. Confirm the migration creates the schemas/tables and that an existing admin can still open Finance Desk.
