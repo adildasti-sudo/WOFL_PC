@@ -365,3 +365,13 @@ test('bill VAT: from lines, then from the rate, else not recorded', () => {
   assert.equal(books.billVat({ amount: 105, vat_rate: 5 }), 5);
   assert.equal(books.billVat({ amount: 105, vat_rate: 0 }), null);
 });
+
+test('statements without VAT: profit drops by output less input VAT and the balance sheet still balances', () => {
+  const data = { exVat: true, setup: { accounts: [], channels: [], suppliers: [{ name: 'S', category: 'Food' }], opening: { start: '2026-12-01' } },
+    sales: [{ day: '2026-12-02', branch: 'A', amounts: { CASH: 105 } }], cheques: [], statements: [],
+    bills: [{ day: '2026-12-03', invoice_no: '1', supplier: 'S', amount: 21, vat_rate: 5 }],
+    bank: [{ id: 1, day: '2026-12-04', type: 'Other', category: 'Utilities', money_out: 50, account: 'B' }] };
+  const t = books(data, '2026-12-31'), c = v => Math.round(v * 100) / 100;
+  assert.deepStrictEqual([c(t.revenue), c(t.costs.Food), c(t.vat), c(t.profit), t.unbilled.length], [100, 20, 4, 30, 1]);
+  assert.equal(c(t.totalAssets), c(t.totalFunds));
+});

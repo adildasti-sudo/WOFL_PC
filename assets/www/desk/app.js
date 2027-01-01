@@ -112,7 +112,7 @@ async function readVendors() {
 }
 // a mixed invoice counts under each of its categories
 const pettyShares = () => (pettySpent || []).flatMap(t => window.woflSplit(t).map(p => ({ ...p, t })));
-const pettyRows = () => pettySpent && pettyShares().map(({ category, subcategory, amount, t }) => ({ petty: true, day: t.txn_date, amount,
+const pettyRows = () => pettySpent && pettyShares().map(({ category, subcategory, amount, t }) => ({ petty: true, day: t.txn_date, amount, vat: +t.amount ? (+t.vat_amount || 0) * amount / +t.amount : 0,
   account: books.pettyAccount(setup.petty_accounts, category, subcategory, setup.categories),
   notes: [t.employee_name, subcategory || category, t.notes].filter(Boolean).join(' · ') }));
 const bookData = () => ({ setup: { ...setup, suppliers }, sales, bank, bills, cheques, statements, petty: pettyRows(), wages: wageData });
@@ -2638,7 +2638,7 @@ const REPORTS = [
   ['Financial statements', [['pl', 'Profit and loss'], ['bs', 'Balance sheet'], ['cf', 'Cash flow'], ['branch', 'Profit by branch']]],
   ['Sales', [['smonth', 'Sales summary by month'], ['sday', 'Sales by day'], ['sbranch', 'Sales by branch'], ['schannel', 'Sales by channel'], ['sreg', 'Sales register'], ['sacct', 'Sales by ERP account']]],
   ['VAT', [['vret', 'VAT return summary'], ['svat', 'Output VAT on sales'], ['vin', 'Input VAT register'], ['vsup', 'Input VAT by supplier'], ['vledger', 'VAT check against ERP ledger']]],
-  ['Vendors and bills', [['ageing', 'Amounts owed (ageing)'], ['bills', 'Bills'], ['vpay', 'Payments to vendors'], ['cheques', 'Cheques']]],
+  ['Vendors and bills', [['ageing', 'Amounts owed (ageing)'], ['bills', 'Bills'], ['vpay', 'Payments to vendors'], ['cheques', 'Cheques'], ['unbilled', 'Payments without a bill']]],
   ['Bank and expenses', [['statement', 'Account statement'], ['spend', 'Spending by category'], ['types', 'Money in and out by type']]],
   ['Procurement', [['erpprocvendor', 'Spend by vendor'], ['erpprocitem', 'Spend by item'], ['erpprocaccount', 'Spend by account'], ['erpprocpo', 'Purchase order register'], ['erpprocpayables', 'Payables register'], ['erpap', 'Accounts payable ageing']]],
   ['People', [['payroll', 'Payroll register'], ['payrollbranch', 'Payroll cost by branch']]],
@@ -2812,8 +2812,8 @@ function entries(title, pairs) {
 }
 
 // accounting totals on a date, with what each entry added to them
-function ledger() {
-  const data = bookData();
+function ledger(exVat) {
+  const data = exVat ? { ...bookData(), exVat: true } : bookData();
   const start = setup.opening?.start || '2026-10-01', seen = new Map();
   const at = date => {
     if (!seen.has(date)) {
@@ -2853,7 +2853,7 @@ function periods() {
 
 // profit and loss, balance sheet and cash flow share one layout; lines are [label, parts, 'level' | '', strong]
 function statementReport(title, make) {
-  const books_ = ledger(), cols = periods(), lines = make(books_);
+  const books_ = ledger(true), cols = periods(), lines = make(books_);
   const flows = lines.some(l => l[2] !== 'level');
   const total = cols.length > 1 && title !== 'Balance sheet';
   const rows = lines.map(([label, line, type, strong]) => {
@@ -2912,7 +2912,7 @@ const builders = {
     ['NET CASH CHANGE', line('receipts', 'otherReceipts', '-paid', '-tax', '-capexPaid', 'funding', 'transfers', '-other', '-moved'), '', true],
     ['Closing cash', [['opening', openingCash()], ['cash', 1]], 'level', true]]),
   branch: () => {
-    const b = ledger(), before = b.prior(repFrom);
+    const b = ledger(true), before = b.prior(repFrom);
     const found = (site, k) => b.list(line(`site:${site}:${k}`), repTo, before), value = (site, k) => sum(found(site, k).map(p => p[1]));
     const places = Object.keys(b.at(repTo).t.sites).filter(s => s !== 'Shared'), allSales = sum(places.map(s => value(s, 'revenue')));
     // shared commission and costs are split by each branch's share of sales, as in Accounts
@@ -3024,7 +3024,7 @@ const builders = {
       total: ['Closing', '', '', '', cents(sum(list.map(b => b.money_in))), cents(sum(list.map(b => b.money_out))), cents(run)] };
   },
   spend: () => {
-    const b = ledger(), before = b.prior(repFrom);
+    const b = ledger(true), before = b.prior(repFrom);
     const list = Object.keys(b.at(repTo).t.costs).map(c => ({ c, found: b.list(line('cost:' + c), repTo, before) })).map(x => ({ ...x, v: cents(sum(x.found.map(p => p[1]))) })).filter(x => x.v).sort((x, y) => y.v - x.v);
     const all = sum(list.map(x => x.v));
     const rows = list.map(x => ({ c: [x.c, x.v, all ? cents(x.v / all * 100) : 0], d: { 1: () => entries(x.c, x.found) } }));
@@ -3112,6 +3112,12 @@ function purchaseVat() {
 const missingSources = () => [pettySpent ? '' : 'Petty cash is not loaded, so it is left out.', erpProcurement.loaded ? '' : 'ERP procurement bills are not loaded, so they are left out.'].filter(Boolean).join(' ');
 const ledgerLines = () => (erpJournal.entries || []).filter(e => e.status === 'posted' && inRange(e.entry_date)).flatMap(e => (erpJournal.lines || []).filter(l => l.journal_entry_id === e.id));
 Object.assign(builders, {
+  unbilled: () => {
+    const head = ['Date', 'Account', 'Payee', 'Category', 'Reference', 'Amount'];
+    const rows = books(bookData(), repTo).unbilled.filter(x => inRange(x.b.day)).sort((a, b) => a.b.day.localeCompare(b.b.day))
+      .map(x => ({ c: [nice(x.b.day), x.b.account, x.b.payee || '', x.cat, x.b.ref || '', cents(x.amount)] }));
+    return { head, rows, total: totalRow(head, rows, 5), note: 'Bank payments counted as a cost with no bill behind them. Enter the bill and put its invoice number in the payment reference.' };
+  },
   smonth: () => {
     const list = salesIn(), head = ['Month', 'Branch', ...SALES_HEAD];
     const rows = [...new Set(list.map(s => s.day.slice(0, 7) + '|' + s.branch))].sort().map(k => {
@@ -3127,13 +3133,13 @@ Object.assign(builders, {
     return { head, rows, total: totalRow(head, rows, 3) };
   },
   sacct: () => {
-    const list = salesIn(), lines = ledgerLines(), head = ['Channel', 'ERP revenue account', 'Sales incl. VAT', 'Posted in ERP', 'Difference'];
+    const list = salesIn(), lines = ledgerLines(), head = ['Channel', 'ERP revenue account', 'Sales excl. VAT', 'Posted in ERP', 'Difference'];
     const rows = [...new Set(list.flatMap(s => Object.keys(s.amounts)))].sort().map(name => {
       const account = (erpLedger.accounts || []).find(a => a.source_category === `LEGACY:sales-revenue:${name}`);
-      const total = cents(sum(list.map(s => s.amounts[name]))), posted = account ? cents(sum(lines.filter(l => l.account_id === account.id).map(l => (+l.credit || 0) - (+l.debit || 0)))) : 0;
+      const total = exVat(cents(sum(list.map(s => s.amounts[name])))), posted = account ? cents(sum(lines.filter(l => l.account_id === account.id).map(l => (+l.credit || 0) - (+l.debit || 0)))) : 0;
       return { c: [name, account ? `${account.code} · ${account.name}` : 'No account mapped', total, posted, cents(total - posted)] };
     }).filter(r => r.c[2] || r.c[3]);
-    return { head, rows, total: totalRow(head, rows, 2), note: erpJournal.loaded ? 'The ERP posts sales including VAT to revenue; output VAT is not split into its own account.' : 'The ERP journal register is not loaded, so posted amounts show as zero.' };
+    return { head, rows, total: totalRow(head, rows, 2), note: erpJournal.loaded ? 'Revenue is compared excluding VAT after app51.sql moves output VAT to ERP-220000.' : 'The ERP journal register is not loaded, so posted amounts show as zero.' };
   },
   vret: () => {
     const [total, output, net] = salesFigures(salesIn()), buys = purchaseVat().filter(x => !x.none);
@@ -3159,10 +3165,11 @@ Object.assign(builders, {
     return { head, rows, total: totalRow(head, rows, 2), note: 'Petty cash is listed in the input VAT register.' };
   },
   vledger: () => {
-    const account = (erpLedger.accounts || []).find(a => a.code === 'ERP-117000');
-    const posted = cents(sum(ledgerLines().filter(l => account && l.account_id === account.id).map(l => (+l.debit || 0) - (+l.credit || 0))));
+    const inputAccount = (erpLedger.accounts || []).find(a => a.code === 'ERP-117000'), outputAccount = (erpLedger.accounts || []).find(a => a.code === 'ERP-220000');
+    const postedInput = cents(sum(ledgerLines().filter(l => inputAccount && l.account_id === inputAccount.id).map(l => (+l.debit || 0) - (+l.credit || 0))));
+    const postedOutput = cents(sum(ledgerLines().filter(l => outputAccount && l.account_id === outputAccount.id).map(l => (+l.credit || 0) - (+l.debit || 0))));
     const input = cents(sum(purchaseVat().map(x => x.vat))), output = salesFigures(salesIn())[1];
-    const rows = [['Input VAT', 'ERP-117000 Input VAT Recoverable', input, posted, cents(input - posted)], ['Output VAT', 'No output VAT account', output, 0, output]].map(c => ({ c }));
+    const rows = [['Input VAT', 'ERP-117000 Input VAT Recoverable', input, postedInput, cents(input - postedInput)], ['Output VAT', 'ERP-220000 Output VAT Payable', output, postedOutput, cents(output - postedOutput)]].map(c => ({ c }));
     return { head: ['Tax', 'ERP account', 'Per Cash Desk', 'Posted in ERP', 'Difference'], rows, note: `${erpJournal.loaded ? '' : 'The ERP journal register is not loaded. '}${missingSources()}` };
   },
 });

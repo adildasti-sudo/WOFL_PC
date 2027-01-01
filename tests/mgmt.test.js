@@ -1,7 +1,7 @@
 const test = require('node:test'), assert = require('node:assert'), fs = require('node:fs');
 const books = require('../assets/www/desk/books.js'), mgmt = require('../assets/www/desk/mgmt.js');
 const app = fs.readFileSync(__dirname + '/../assets/www/desk/app.js', 'utf8');
-const part = app.slice(app.indexOf('function ledger()'), app.indexOf('function statementReport'));
+const part = app.slice(app.indexOf('function ledger('), app.indexOf('function statementReport'));
 
 test('every management report builds and drills down', () => {
   const data = { setup: { opening: { start: '2026-10-01' }, accounts: [{ name: 'B', opening: 100 }], channels: [{ name: 'CARD', rate: 0.02 }], suppliers: [] },

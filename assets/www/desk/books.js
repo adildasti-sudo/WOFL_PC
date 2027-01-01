@@ -434,10 +434,10 @@ function pettyAccount(links, category, subcategory, accounts) {
 books.pettyAccount = pettyAccount;
 
 // petty (optional) = petty cash expenses [{ day, amount, account }]. Without it, the bank money sent to petty cash is the cost.
-function books({ setup, sales, bank, bills, cheques, statements, petty, wages }, to, log) {
+function books({ setup, sales, bank, bills, cheques, statements, petty, wages, exVat }, to, log) {
   const note = (key, item, v) => { if (log && v) log.push([key, item, v]); };
   const start = setup.opening?.start || '2026-10-01', prepaidOpening = n(setup.opening?.prepayments);
-  const t = { revenue: 0, commission: 0, costs: {}, sites: {}, receipts: 0, funding: 0, tax: 0, paid: 0, capexPaid: 0, assets: 0, prepaid: 0, payables: 0, preStart: 0, transfers: 0, other: 0, billsDue: 0, holdings: 0, liabilities: 0, equity: 0, income: {}, otherReceipts: 0, moved: 0, pettyDue: 0, wagesDue: 0 };
+  const t = { revenue: 0, commission: 0, costs: {}, sites: {}, receipts: 0, funding: 0, tax: 0, paid: 0, capexPaid: 0, assets: 0, prepaid: 0, payables: 0, preStart: 0, transfers: 0, other: 0, billsDue: 0, holdings: 0, liabilities: 0, equity: 0, income: {}, otherReceipts: 0, moved: 0, pettyDue: 0, wagesDue: 0, unbilled: [], outputVat: 0, inputVat: 0 };
   const kind = cat => /^capex/i.test(cat) ? 'assets' : CLASS[low(setup.account_info?.[cat]?.type)];
   // which cash flow line a payment (or, when negative, a receipt) belongs to
   const flow = (cat, amount, item) => { const k = kind(cat), key = k === 'assets' ? 'capexPaid' : k && k !== 'income' ? 'moved' : 'paid'; t[key] += amount; note(key, item, amount); };
@@ -494,6 +494,7 @@ function books({ setup, sales, bank, bills, cheques, statements, petty, wages },
     flow(cat, out, b);
     if (type !== 'cheque cleared' && forPetty(b)) { owePetty(b, -out); continue; }
     cost(cat, b.site, out, b);
+    if (type !== 'cheque cleared' && !['liabilities', 'equity', 'holdings', 'income'].includes(kind(cat)) && !/payroll|salar/i.test(cat)) t.unbilled.push({ b, cat, amount: out });
   }
   const settle = (item, recognised, cat, parts) => {
     const paid = n(linked.get(item));
@@ -509,7 +510,11 @@ function books({ setup, sales, bank, bills, cheques, statements, petty, wages },
     // account lines go to their own accounts; items and anything left go to the vendor's account
     const main = supplierCategory[b.supplier], own = (b.account_lines || []).map(l => [l.account, l.gross != null ? n(l.gross) : Math.round(n(l.amount) * (100 + n(l.vat_rate))) / 100]);
     const parts = own.length ? [...own, [main, n(b.amount) - own.reduce((a, x) => a + x[1], 0)]] : [[main, r]];
-    if (b.day < start) { t.preStart += r; note('preStart', b, r); } else if (r) for (const [c, v] of parts) cost(c, b.branch, v, b);
+    if (b.day < start) { t.preStart += r; note('preStart', b, r); } else if (r) {
+      for (const [c, v] of parts) cost(c, b.branch, v, b);
+      const full = n(b.gross ?? b.amount), recorded = exVat && full ? books.billVat({ ...b, amount: full }) : 0, vat = n(recorded) * r / (full || 1);
+      if (vat) { t.inputVat += vat; for (const [c, v] of parts) cost(c, b.branch, -vat * v / r, { day: b.day, notes: `VAT on ${b.invoice_no}` }); }
+    }
     t.billsDue += Math.max(0, r - n(linked.get(b))); settle(b, r, main, own.length && parts);
   }
   for (const c of cheques) {
@@ -566,7 +571,10 @@ function books({ setup, sales, bank, bills, cheques, statements, petty, wages },
     cost('Payroll & Staff', '', owed, item);
     t.wagesDue += owed; note('wagesDue', item, owed);
   }
-  for (const e of petty || []) if (e.day >= start && e.day <= to) { cost(e.account, e.branch || '', n(e.amount), e); owePetty(e, n(e.amount)); }
+  for (const e of petty || []) if (e.day >= start && e.day <= to) {
+    cost(e.account, e.branch || '', n(e.amount), e); owePetty(e, n(e.amount));
+    if (exVat && n(e.vat)) { t.inputVat += n(e.vat); cost(e.account, e.branch || '', -n(e.vat), { day: e.day, notes: 'VAT on petty cash' }); }
+  }
   const openingCash = setup.accounts.reduce((a, x) => a + n(x.opening), 0);
   t.costTotal = Object.values(t.costs).reduce((a, v) => a + v, 0);
   t.incomeTotal = Object.values(t.income).reduce((a, v) => a + v, 0);
@@ -575,7 +583,14 @@ function books({ setup, sales, bank, bills, cheques, statements, petty, wages },
   const openingDue = n(setup.opening?.receivables);
   t.receivables = openingDue + t.revenue - t.commission - t.receipts + (t.expoFees || 0);
   t.prepayments = prepaidOpening + t.prepaid;
-  t.vat = -t.tax;
+  // statements ask for figures without VAT: receivables above keep the full amounts, the VAT moves to the VAT line
+  if (exVat) for (const s of sales) if (s.day <= to) {
+    const vat = Object.values(s.amounts).reduce((a, v) => a + vatPart(n(v)), 0), item = { day: s.day, notes: `VAT on sales, ${s.branch || ''}`, amount: -vat };
+    t.outputVat += vat; t.revenue -= vat; site(s.branch).revenue -= vat;
+    note('revenue', item, -vat); note('site:' + (s.branch || 'Shared') + ':revenue', item, -vat);
+  }
+  t.profit -= t.outputVat;
+  t.vat = t.outputVat - t.inputVat - t.tax;
   t.capital = openingCash + openingDue + prepaidOpening - t.preStart + t.funding + t.transfers;
   t.totalAssets = t.cash + t.receivables + t.prepayments + t.assets + t.other + t.holdings;
   t.totalFunds = t.payables + t.vat + t.capital + t.profit + t.liabilities + t.equity + t.pettyDue + t.wagesDue;
