@@ -2412,7 +2412,7 @@ const screens = {
       warning: chosen => chosen.some(r => r.type === 'Cash deposit') ? 'Voiding a cash deposit releases its sales back to "not banked".' : '',
       cols: [['Date', r => nice(r.day)], ['Account', r => r.account], ['Type', r => r.type], ['Channel', r => r.category], ['In', r => r.money_in && money(r.money_in), 1],
         ['Out', r => r.money_out && money(r.money_out), 1], ['Balance', r => money(after.get(r.id)), 1], ['Payee / notes', r => r.payee || r.notes]],
-      rowActions: r => h('button', { type: 'button', onclick: e => { e.stopPropagation(); openErpAttachments('public', 'cd_bank', r.id, `Documents · ${nice(r.day)} · ${r.payee || r.category || r.type}`); } }, 'Documents'),
+      rowActions: r => h('button', { type: 'button', onclick: e => { e.stopPropagation(); openErpAttachments('public', 'cd_bank', r.id, `Documents · ${nice(r.day)} · ${r.payee || r.category || r.type}`, { drive: true, supplier: r.payee || r.category || r.account || 'Unassigned supplier', day: r.day }); } }, 'Documents'),
       voidEntries: true })];
   },
   Cheques(row) {
@@ -2434,7 +2434,7 @@ const screens = {
     if (row && chequeStatus(row) === 'Pending') f.lastChild.append(row.cheque_no ? h('button', { type: 'button', onclick: () => { tab = 'Bank'; draw({ day: today(), account: row.account, type: 'Cheque cleared',
       category: row.category, site: row.site, payee: row.payee, ref: row.cheque_no, money_out: row.amount }); } }, 'Record as cleared') : h('span', {}, 'Save a cheque no. to record clearing'));
     const list = [...cheques].sort((a, b) => (chequeStatus(a) !== 'Pending') - (chequeStatus(b) !== 'Pending') || (a.revised || a.day).localeCompare(b.revised || b.day));
-    return [f, smartTable({ title: 'Cheques', file: 'wofl-cheques', cols: [['Payee', r => r.payee], ['No.', r => r.cheque_no], ['Due', r => nice(r.revised || r.day)], ['Amount', r => money(r.amount), 1], ['Status', chequeStatus], ['', r => h('button', { type: 'button', onclick: e => { e.stopPropagation(); openErpAttachments('public', 'cd_cheques', r.id, `Documents · cheque ${r.cheque_no || r.id}`); } }, 'Documents')]], rows: list, pick: draw, className: 'cheque-register' })];
+    return [f, smartTable({ title: 'Cheques', file: 'wofl-cheques', cols: [['Payee', r => r.payee], ['No.', r => r.cheque_no], ['Due', r => nice(r.revised || r.day)], ['Amount', r => money(r.amount), 1], ['Status', chequeStatus], ['', r => h('button', { type: 'button', onclick: e => { e.stopPropagation(); openErpAttachments('public', 'cd_cheques', r.id, `Documents · cheque ${r.cheque_no || r.id}`, { drive: true, supplier: r.payee || 'Unassigned supplier', day: r.revised || r.day }); } }, 'Documents')]], rows: list, pick: draw, className: 'cheque-register' })];
   },
   Vendors(row) {
     const bill = row?.invoice_no !== undefined ? row : null;
@@ -3620,8 +3620,8 @@ function openingBalanceForm() {
   return [h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Migration control'), h('h3', {}, 'Set opening balances'), h('p', {}, 'The preview names the exact accounts and branch that will change.'))), form];
 }
 
-function openErpAttachments(entitySchema, entityTable, entityId, label) {
-  erpAttachmentTarget = { entitySchema, entityTable, entityId: String(entityId), label };
+function openErpAttachments(entitySchema, entityTable, entityId, label, options = {}) {
+  erpAttachmentTarget = { entitySchema, entityTable, entityId: String(entityId), label, ...options };
   draw();
 }
 function erpAttachmentWorkspace() {
@@ -3630,7 +3630,13 @@ function erpAttachmentWorkspace() {
   const rows = (erpCore.attachments || []).filter(x => x.entity_schema === target.entitySchema && x.entity_table === target.entityTable && String(x.entity_id) === String(target.entityId));
   const input = h('input', { type: 'file', multiple: true, accept: 'application/pdf,image/*,.csv,.xlsx,.xls,.doc,.docx' });
   const msg = h('span', { className: 'msg', role: 'status' });
-  const form = h('form', { className: 'card' }, h('h3', {}, 'Add supporting documents'), h('p', { className: 'msg' }, 'Attach the invoice, delivery note, contract or other evidence to this record. Files stay private in Supabase Storage.'), h('label', {}, 'Files', input), h('div', { className: 'bar' }, h('button', { className: 'main' }, 'Upload documents'), msg));
+  const driveDate = target.day || today(), driveSupplier = String(target.supplier || 'Unassigned supplier').trim() || 'Unassigned supplier';
+  const driveYear = driveDate.slice(0, 4), driveMonth = driveDate.slice(5, 7) || '01';
+  const drivePathPart = value => String(value || '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-').replace(/\s+/g, ' ').trim().slice(0, 100) || 'Unassigned supplier';
+  const driveFolder = `${drivePathPart(driveSupplier)} / ${driveYear} / ${driveMonth}`;
+  const form = h('form', { className: 'card' }, h('h3', {}, 'Add supporting documents'),
+    h('p', { className: 'msg' }, target.drive ? `Files are saved to Google Drive · WOFL Documents / ${driveFolder}` : 'Attach the invoice, delivery note, contract or other evidence to this record. Files stay private in Supabase Storage.'),
+    h('label', {}, 'Files', input), h('div', { className: 'bar' }, h('button', { className: 'main' }, 'Upload documents'), msg));
   form.onsubmit = async e => {
     e.preventDefault(); const files = [...(input.files || [])]; if (!files.length) { msg.textContent = 'Choose at least one file.'; return; }
     const button = form.querySelector('button.main'); button.disabled = true; msg.textContent = 'Uploading…';
@@ -3638,17 +3644,42 @@ function erpAttachmentWorkspace() {
       for (const file of files) {
         if (file.size > 15 * 1024 * 1024) throw new Error(`${file.name} is larger than the 15 MB limit.`);
         const safeName = file.name.replace(/[^a-zA-Z0-9._-]+/g, '_').slice(-150) || 'document';
-        const path = `${target.entityTable}/${target.entityId}/${Date.now()}-${crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2)}-${safeName}`;
-        ok(await sb.storage.from('erp-documents').upload(path, file, { contentType: file.type || 'application/octet-stream', upsert: false }));
+        const token = `${Date.now()}-${crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2)}`;
+        let path, stored;
+        if (target.drive) {
+          const driveName = `${token}-${safeName}`;
+          const driveSave = `${encodeURIComponent(drivePathPart(driveSupplier))}/${driveYear}/${driveMonth}/${encodeURIComponent(driveName)}`;
+          const response = await sb.functions.invoke(`gdrive?root=${encodeURIComponent('WOFL Documents')}&save=${driveSave}`, { body: file });
+          if (response.error) throw new Error(response.error.message || 'Google Drive upload failed.');
+          stored = response.data;
+          if (!stored?.id) throw new Error('Google Drive did not return a file id.');
+          path = `gdrive:${stored.id}`;
+        } else {
+          path = `${target.entityTable}/${target.entityId}/${token}-${safeName}`;
+          ok(await sb.storage.from('erp-documents').upload(path, file, { contentType: file.type || 'application/octet-stream', upsert: false }));
+        }
         try { ok(await sb.schema('core').from('attachments').insert({ entity_schema: target.entitySchema, entity_table: target.entityTable, entity_id: String(target.entityId), file_path: path, file_name: file.name, mime_type: file.type || 'application/octet-stream', size_bytes: file.size, uploaded_by: me })); }
-        catch (err) { await sb.storage.from('erp-documents').remove([path]); throw err; }
+        catch (err) {
+          if (!target.drive) await sb.storage.from('erp-documents').remove([path]);
+          throw err;
+        }
       }
       input.value = ''; await loadCore(); draw();
     } catch (err) { msg.textContent = err.message || String(err); button.disabled = false; }
   };
-  const openFile = async row => { try { const url = ok(await sb.storage.from('erp-documents').createSignedUrl(row.file_path, 3600)); window.open(url.signedUrl, '_blank', 'noopener'); } catch (err) { alert(err.message || String(err)); } };
+  const openFile = async row => {
+    try {
+      if (String(row.file_path || '').startsWith('gdrive:')) {
+        const response = await sb.functions.invoke(`gdrive?get=${encodeURIComponent(String(row.file_path).slice(7))}`, { method: 'GET' });
+        if (response.error) throw new Error(response.error.message || 'Could not open the Google Drive document.');
+        const blob = response.data instanceof Blob ? response.data : new Blob([response.data], { type: row.mime_type || 'application/octet-stream' });
+        const url = URL.createObjectURL(blob); window.open(url, '_blank', 'noopener'); setTimeout(() => URL.revokeObjectURL(url), 60000); return;
+      }
+      const url = ok(await sb.storage.from('erp-documents').createSignedUrl(row.file_path, 3600)); window.open(url.signedUrl, '_blank', 'noopener');
+    } catch (err) { alert(err.message || String(err)); }
+  };
   const fileRows = rows.map(row => ({ ...row, size: `${Math.max(1, Math.round((+row.size_bytes || 0) / 1024))} KB`, added: row.created_at ? new Date(row.created_at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }) : '—', action: h('button', { type: 'button', onclick: () => openFile(row) }, 'Open') }));
-  return h('section', { className: 'card admin-panel' }, h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Document evidence'), h('h3', {}, target.label), h('p', {}, 'The record remains linked to every uploaded file for later review and audit.')), h('button', { type: 'button', onclick: () => { erpAttachmentTarget = null; draw(); } }, 'Close')), form, fileRows.length ? table([['File', r => r.file_name], ['Type', r => r.mime_type], ['Size', r => r.size], ['Added', r => r.added], ['', r => r.action]], fileRows) : h('p', { className: 'msg' }, 'No supporting documents are attached yet.'));
+  return h('section', { className: 'card admin-panel' }, h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, target.drive ? 'Google Drive evidence' : 'Document evidence'), h('h3', {}, target.label), h('p', {}, target.drive ? `Folder: WOFL Documents / ${driveFolder}. The transaction remains linked in Finance Desk for audit.` : 'The record remains linked to every uploaded file for later review and audit.')), h('button', { type: 'button', onclick: () => { erpAttachmentTarget = null; draw(); } }, 'Close')), form, fileRows.length ? table([['File', r => r.file_name], ['Type', r => r.mime_type], ['Size', r => r.size], ['Added', r => r.added], ['', r => r.action]], fileRows) : h('p', { className: 'msg' }, 'No supporting documents are attached yet.'));
 }
 
 function journalScreen() {
@@ -4365,6 +4396,7 @@ function draw(row) {
     body = [h('div', { className: 'card erp-notice' }, h('b', {}, `Could not open ${title}`), h('p', {}, message), h('button', { type: 'button', onclick: () => open().catch(fail) }, 'Reload workspace'))];
     console.error(`WOFL ERP failed to render ${tab}`, error);
   }
+  if (erpAttachmentTarget && ['Bank', 'Cheques'].includes(tab)) body = [...(Array.isArray(body) ? body : [body]), erpAttachmentWorkspace()];
   const workspaceClass = `workspace-${String(tab).toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
   const content = h('div', { className: `page-content ${workspaceClass}` }, ...(Array.isArray(body) ? body : [body]));
   main.replaceChildren(nav, top, content);

@@ -1,4 +1,4 @@
-// Passes signed documents to and from the "WOFL Signed" folder in Google Drive. Nothing is stored in Supabase.
+// Passes signed documents and transaction evidence to and from Google Drive. Nothing is stored in Supabase Storage.
 // Secrets: GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN (set by tools/google-drive-login.mjs)
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 const env = (k: string) => Deno.env.get(k)!, FOLDER = 'application/vnd.google-apps.folder', API = 'https://www.googleapis.com/drive/v3/files';
@@ -14,9 +14,10 @@ async function drive() {
   return (url: string, init: RequestInit = {}) => fetch(url, { ...init, headers: { ...init.headers, Authorization: `Bearer ${t.access_token}` } });
 }
 type Call = Awaited<ReturnType<typeof drive>>;
-const find = async (call: Call, q: string) => (await read(await call(`${API}?${new URLSearchParams({ q: q + ' and trashed=false', fields: 'files(id,name,modifiedTime)', orderBy: 'modifiedTime desc', pageSize: '200' })}`))).files;
+const find = async (call: Call, q: string) => (await read(await call(`${API}?${new URLSearchParams({ q: q + ' and trashed=false', fields: 'files(id,name,modifiedTime,mimeType,parents,webViewLink)', orderBy: 'modifiedTime desc', pageSize: '200' })}`))).files;
 async function folder(call: Call, name: string, parent = 'root') {
-  const [had] = await find(call, `name='${name}' and mimeType='${FOLDER}' and '${parent}' in parents`);
+  const safe = name.replace(/'/g, "\\'");
+  const [had] = await find(call, `name='${safe}' and mimeType='${FOLDER}' and '${parent}' in parents`);
   if (had) return had.id;
   return (await read(await call(API, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, mimeType: FOLDER, parents: [parent] }) }))).id;
 }
@@ -31,15 +32,20 @@ Deno.serve(async req => {
 
     const save = q.get('save');
     if (save) {
-      const m = /^(\d{4}-\d\d)\/([^\\/:*?"<>|]+\.pdf)$/i.exec(save);
-      if (!m) return json({ error: 'Bad file name.' }, 400);
-      const parent = await folder(call, m[1], await folder(call, 'WOFL Signed'));
+      const parts = save.split('/').map(x => x.trim()).filter(Boolean);
+      const name = parts.pop() || '';
+      if (!name || parts.length > 6 || parts.some(x => !x || x === '.' || x === '..' || /[\\:*?"<>|\u0000-\u001f]/.test(x)) || /[\\/:*?"<>|\u0000-\u001f]/.test(name) || !/\.[a-z0-9]{2,8}$/i.test(name)) return json({ error: 'Bad file name.' }, 400);
+      const rootName = q.get('root') || 'WOFL Signed';
+      if (rootName.length > 80 || /[\\/:*?"<>|\u0000-\u001f]/.test(rootName)) return json({ error: 'Bad Drive folder.' }, 400);
+      let parent = await folder(call, rootName);
+      for (const part of parts) parent = await folder(call, part, parent);
       // two steps, so large scans are accepted
-      const start = await call('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=name',
-        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: m[2], parents: [parent] }) });
+      const contentType = req.headers.get('content-type') || 'application/octet-stream';
+      const start = await call('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,parents,modifiedTime,mimeType,webViewLink',
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, parents: [parent], mimeType: contentType }) });
       if (!start.ok) await read(start);
-      const d = await read(await fetch(start.headers.get('Location')!, { method: 'PUT', headers: { 'Content-Type': 'application/pdf' }, body: await req.arrayBuffer() }));
-      return json({ name: d.name });
+      const d = await read(await fetch(start.headers.get('Location')!, { method: 'PUT', headers: { 'Content-Type': contentType }, body: await req.arrayBuffer() }));
+      return json(d);
     }
     const id = q.get('get');
     if (id) {
