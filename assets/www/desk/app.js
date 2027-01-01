@@ -503,6 +503,17 @@ function smartTable({ title, file, cols, rows, pick, className = '' }) {
   return h('div', { className: `smart-table ${className}` }, h('div', { className: 'table-tools' }, search, sortBy, direction, count, exportBox), body);
 }
 
+// Consistent module header for the operational workspaces. It keeps the
+// current workflow visible while giving users a quick read of the live scope
+// before they enter a form or filter a register.
+function workspaceHero(eyebrow, title, description, stats = [], action = null) {
+  return h('section', { className: 'workspace-hero card' },
+    h('div', { className: 'workspace-hero-copy' }, h('span', { className: 'eyebrow' }, eyebrow), h('h2', {}, title), h('p', {}, description)),
+    h('div', { className: 'workspace-hero-side' },
+      h('div', { className: 'workspace-hero-stats' }, stats.map(([label, value, tone]) => h('div', { className: `workspace-stat${tone ? ` ${tone}` : ''}` }, h('span', {}, label), h('strong', {}, value)))),
+      action || ''));
+}
+
 // shared save / delete bar: blocks double taps, shows database errors, redraws on success
 function form(body, save, remove, removeLabel = 'Delete') {
   const msg = h('span', { className: 'msg', role: 'status' }), btn = h('button', { className: 'main' }, 'Save');
@@ -2301,7 +2312,10 @@ const screens = {
       fact('Late receipts', total(r.overdue.map(p => p.left))),
       fact('Uncleared cheques dated today or earlier', total(late.map(c => c.amount))));
     const queue = (title, list, body) => list.length ? h('div', { className: 'card moves' }, h('h3', {}, title, h('span', {}, `${list.length} · AED ${total(list.map(x => x.left ?? x.amount))}`)), body) : [];
-    return [h('div', { className: 'month' }, panel || [], typed ? editBalance() : [],
+    const hero = workspaceHero('CASH CALENDAR', monthName(m), 'Plan, move, match, and monitor daily cash without hiding the live bank position or overdue work.', [
+      ['Projected close', amt(r.live.closing)], ['Lowest day', nice(low.day)], ['Owed to vendors', money(sum(vendorsOwed.map(v => v.owe)))]
+    ]);
+    return [hero, h('div', { className: 'month' }, panel || [], typed ? editBalance() : [],
       h('div', { className: 'tools' }, ml, h('button', { type: 'button', className: 'main', onclick: () => draw(fresh(day)) }, '+ Add payment or receipt')),
       h('div', { className: 'top' }, summary, facts),
       moved?.month === m ? h('div', { className: 'bar', role: 'status' }, h('span', {}, `Moved ${moved.text} from ${nice(moved.from)} to ${nice(moved.to)}.`), chip('Undo', undoMove), chip('Dismiss', () => { moved = null; draw(); })) : [],
@@ -2346,7 +2360,11 @@ const screens = {
     }, row && (async () => { await voidLegacyEntry('cd_sales', row.id); } ), 'Void');
     day.onchange = branch.onchange = () => { const r = !row && sales.find(s => s.day === day.value && s.branch === branch.value); if (r) draw(r); };
     add();
-    return [...importCard, f, ...[lines].flat(), ...tickList({ name: 'cd_sales', all: sales, latest: 120, locked: s => !!s.deposit_ref,
+    const periodSales = sales.filter(s => s.day.startsWith(today().slice(0, 7)));
+    const hero = workspaceHero('SALES CONTROL', 'Sales register', 'Enter daily channel totals, review the VAT split, and import POS reports with a visible ERP posting map.', [
+      ['This month', money(sum(periodSales.map(gross)))], ['Entries', String(sales.length)], ['Branches', String(salesBranches().length)]
+    ]);
+    return [hero, ...importCard, f, ...[lines].flat(), ...tickList({ name: 'cd_sales', all: sales, latest: 120, locked: s => !!s.deposit_ref,
       totals: chosen => `Sales ${money(sum(chosen.map(gross)))}. Their imported checks are deleted too.`,
       warning: (chosen, rows) => rows.some(s => s.deposit_ref) ? 'Banked entries cannot be ticked. Void the deposit in Bank first.' : '',
       cols: [['Date', r => nice(r.day)], ['Branch', r => r.branch], ...setup.channels.filter(c => sales.some(s => s.amounts[c.name])).map(c => [c.name, r => r.amounts[c.name] ? money(r.amounts[c.name]) : '', 1]),
@@ -2434,7 +2452,10 @@ const screens = {
       ['', x => x.other ? h('button', { type: 'button', onclick: e => { e.stopPropagation(); tab = 'Bank'; draw(x.other); } }, 'Classify other money') : '']], rows: items, pick: x => draw(x.b), className: 'deposit-register' })] : [];
     const [ll, limit] = field('Ask for a reason above (AED)', 'number'), [gl, late] = field('Cash is late after (days)', 'number');
     limit.value = rules.limit; late.value = rules.days;
-    return [h('div', { className: 'dep' }, f, h('div', {},
+    const hero = workspaceHero('CASH CONTROL', 'Deposits', 'Match cash sales to bank slips, classify other money, and keep every unmatched deposit visible for follow-up.', [
+      ['Waiting', money(sum(waiting().map(cash)))], ['Rows waiting', String(waiting().length)], ['Matched slips', String(history.filter(x => x.n && Math.abs(x.d) <= 0.005).length)]
+    ]);
+    return [hero, h('div', { className: 'dep' }, f, h('div', {},
       h('h3', {}, 'Cash not yet banked: AED ' + money(sum(waiting().map(cash)))), held.length ? uncollected : h('p', {}, 'All cash sales are banked.'),
       list('Deposits not linked to sales (tap to link)', history.filter(x => !x.n)),
       list('Deposits that do not match their sales (tap to correct)', history.filter(x => x.n && Math.abs(x.d) > 0.005)),
@@ -2465,7 +2486,11 @@ const screens = {
     }, row?.id && (async () => { await voidLegacyEntry('cd_bank', row.id); }), 'Void');
     const run = Object.fromEntries(setup.accounts.map(a => [a.name, +a.opening])), after = new Map();
     for (const b of bank) after.set(b.id, run[b.account] = (run[b.account] || 0) + (+b.money_in || 0) - (+b.money_out || 0));
-    return [...(row ? [] : [...statementImport(), pasteBank()]), f, ...tickList({ name: 'cd_bank', all: bank, latest: 200,
+    const periodBank = bank.filter(b => b.day.startsWith(today().slice(0, 7)));
+    const hero = workspaceHero('BANKING CONTROL', 'Banking register', 'Capture, import, reconcile, and attach documents to every bank movement without losing the account or posting context.', [
+      ['This month in', money(sum(periodBank.map(b => b.money_in)))], ['This month out', money(sum(periodBank.map(b => b.money_out)))], ['Unreconciled', String(bank.filter(b => !b.stmt_date).length)]
+    ]);
+    return [hero, ...(row ? [] : [...statementImport(), pasteBank()]), f, ...tickList({ name: 'cd_bank', all: bank, latest: 200,
       totals: chosen => `In ${money(sum(chosen.map(r => r.money_in)))} · Out ${money(sum(chosen.map(r => r.money_out)))}`,
       warning: chosen => chosen.some(r => r.type === 'Cash deposit') ? 'Voiding a cash deposit releases its sales back to "not banked".' : '',
       cols: [['Date', r => nice(r.day)], ['Account', r => r.account], ['Type', r => r.type], ['Channel', r => r.category], ['In', r => r.money_in && money(r.money_in), 1],
@@ -2492,7 +2517,11 @@ const screens = {
     if (row && chequeStatus(row) === 'Pending') f.lastChild.append(row.cheque_no ? h('button', { type: 'button', onclick: () => { tab = 'Bank'; draw({ day: today(), account: row.account, type: 'Cheque cleared',
       category: row.category, site: row.site, payee: row.payee, ref: row.cheque_no, money_out: row.amount }); } }, 'Record as cleared') : h('span', {}, 'Save a cheque no. to record clearing'));
     const list = [...cheques].sort((a, b) => (chequeStatus(a) !== 'Pending') - (chequeStatus(b) !== 'Pending') || (a.revised || a.day).localeCompare(b.revised || b.day));
-    return [f, smartTable({ title: 'Cheques', file: 'wofl-cheques', cols: [['Payee', r => r.payee], ['No.', r => r.cheque_no], ['Due', r => nice(r.revised || r.day)], ['Amount', r => money(r.amount), 1], ['Status', chequeStatus], ['', r => h('button', { type: 'button', onclick: e => { e.stopPropagation(); openErpAttachments('public', 'cd_cheques', r.id, `Documents · cheque ${r.cheque_no || r.id}`, { drive: true, supplier: r.payee || 'Unassigned supplier', day: r.revised || r.day }); } }, 'Documents')]], rows: list, pick: draw, className: 'cheque-register' })];
+    const pending = list.filter(c => chequeStatus(c) === 'Pending'), dueSoon = pending.filter(c => (c.revised || c.day) <= later(30));
+    const hero = workspaceHero('PAYMENTS CONTROL', 'Cheques', 'Track issued cheques, service periods, linked invoices, clearing, and supporting documents in one auditable register.', [
+      ['Pending value', money(sum(pending.map(c => c.amount)))], ['Due in 30 days', money(sum(dueSoon.map(c => c.amount)))], ['Register rows', String(list.length)]
+    ]);
+    return [hero, f, smartTable({ title: 'Cheques', file: 'wofl-cheques', cols: [['Payee', r => r.payee], ['No.', r => r.cheque_no], ['Due', r => nice(r.revised || r.day)], ['Amount', r => money(r.amount), 1], ['Status', chequeStatus], ['', r => h('button', { type: 'button', onclick: e => { e.stopPropagation(); openErpAttachments('public', 'cd_cheques', r.id, `Documents · cheque ${r.cheque_no || r.id}`, { drive: true, supplier: r.payee || 'Unassigned supplier', day: r.revised || r.day }); } }, 'Documents')]], rows: list, pick: draw, className: 'cheque-register' })];
   },
   Vendors(row) {
     const bill = row?.invoice_no !== undefined ? row : null;
@@ -2611,7 +2640,11 @@ const screens = {
     m.value = month; pick.value = channelPick;
     m.onchange = () => { month = m.value; draw(); };
     pick.onchange = () => { channelPick = pick.value; draw(); };
-    const out = [...talabatImport()];
+    const waitingLines = lines.filter(l => inMonth(l.day) && !l.st).length;
+    const hero = workspaceHero('SETTLEMENT CONTROL', 'Aggregator settlements', 'Compare booked channel sales with statements, commissions, payouts, and variances before posting receipts.', [
+      ['Channels', String(summary.length)], ['Waiting lines', String(waitingLines)], ['Net statements', money(sum(summary.map(x => x.net)))]
+    ]);
+    const out = [hero, ...talabatImport()];
     if (row) {
       const x = row.st || { gross: row.booked, commission: (row.booked * rate(row.channel)).toFixed(2), other: 0 };
       const [gl, g] = field('Gross on statement', 'number'), [kl, k] = field('Commission charged', 'number'), [ol, o] = field('Other deductions'), [rl, ref] = field('Payout ref'), [nl, notes] = field('Notes');
