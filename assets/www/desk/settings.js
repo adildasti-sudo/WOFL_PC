@@ -37,7 +37,7 @@ function planSettings({ h, ok, sb, money, sum, monthName, saveSetup, reload, dra
     el.ontoggle = () => planOpen[el.open ? 'add' : 'delete'](title);
     return el;
   };
-  const monthHeads = a.months.map(m => monthName(m));
+  let monthHeads = [];
   // a block pasted from Excel fills the month cells to the right and below
   const spreadsheet = (el, lists) => {
     el.onpaste = e => {
@@ -97,6 +97,7 @@ function planSettings({ h, ok, sb, money, sum, monthName, saveSetup, reload, dra
   }
 
   function render() {
+    monthHeads = a.months.map(m => monthName(m));
     recalc();
     const amounts = new Map(calculated.map(r => [r.day.slice(0, 7) + '|' + r.line, r.amount]));
     const methods = l => ['Monthly', 'Same every month', 'Annual', 'Growth % m/m', ...(l.role === 'cost' ? ['% of sales'] : []), ...(a.lists[l.name] ? ['Cost list'] : [])];
@@ -135,10 +136,32 @@ function planSettings({ h, ok, sb, money, sum, monthName, saveSetup, reload, dra
     const general = [['minCash', 'Minimum cash buffer (AED)', 'num', 'Monthly warns below this'], ['dueSoon', 'Due soon window (days)', 'num', 'Plan summary alert'], ['commTol', 'Commission difference allowed (AED)', 'num', 'Aggregators check'],
       ['daysBasis', 'Days basis', 'num', 'Kept, not used yet'], ['discount', 'Feasibility discount rate %', 'pct', 'Kept, not used yet'], ['hurdle', 'Feasibility hurdle IRR %', 'pct', 'Kept, not used yet'], ['payback', 'Maximum payback (months)', 'num', 'Kept, not used yet']];
     const addName = (label, add) => { const i = h('input', { type: 'text', ariaLabel: label, placeholder: label }); return h('div', { className: 'bar' }, i, button('+ Add', () => i.value.trim() && add(i.value.trim()))); };
+    const monthInput = h('input', { type: 'month', ariaLabel: 'Additional budget month' });
+    monthInput.min = a.months[0] || new Date().toISOString().slice(0, 7);
+    const addMonth = button('+ Add month', () => {
+      const value = monthInput.value;
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(value)) { message.textContent = 'Choose a valid month first.'; return; }
+      if (a.months.includes(value)) { message.textContent = `${monthName(value)} is already in the planning horizon.`; return; }
+      const oldLength = a.months.length, index = a.months.findIndex(m => m > value), at = index < 0 ? oldLength : index;
+      a.months.splice(at, 0, value);
+      for (const line of a.lines) {
+        if (!Array.isArray(line.values)) line.values = [];
+        while (line.values.length < oldLength) line.values.push(0);
+        line.values.splice(at, 0, 0);
+      }
+      for (const values of Object.values(a.funding || {})) {
+        if (!Array.isArray(values)) continue;
+        while (values.length < oldLength) values.push(0);
+        values.splice(at, 0, 0);
+      }
+      monthInput.value = '';
+      message.textContent = `${monthName(value)} added to the planning horizon. Save and update budget to publish it.`;
+    });
     const used = t => bank.some(b => b.type === t);
 
     box.replaceChildren(
       section('General', '', grid(['Setting', 'Value', 'Where it applies'], general.map(([k, label, kind, where]) => [label, inp(a.general, k, { kind, label }), where]))),
+      section('Planning horizon', 'Add a future month here before entering its monthly budget values. New months start at zero and remain a draft until you save the settings.', h('div', { className: 'bar planning-month-add' }, monthInput, addMonth), h('p', { className: 'hint' }, `${a.months.length} month${a.months.length === 1 ? '' : 's'} currently configured · through ${a.months.at(-1) ? monthName(a.months.at(-1)) : 'not set'}`)),
       section('Budget lines', 'Choose a method per line. With Monthly you type each month, and you can paste a block from Excel. Grey figures are worked out. Rent follows the cheques and commission follows the branch percentages.', lineTable),
       section('Branch commission in the budget', '', grid(['Branch', 'Commission % of sales'], a.branches.map(b => [b, inp(a.commission, b, { kind: 'pct', label: b + ' commission %' })]))),
       section('Sales channels and commission', 'Used for actual commission, expected payouts and the Aggregators check.', grid(['Channel', 'Commission %'], d.channels.map(c => [c.name, inp(c, 'rate', { kind: 'pct', label: c.name + ' commission %' })])),
