@@ -2371,7 +2371,9 @@ const screens = {
       preview.replaceChildren(lines.length ? postingImpactPreview('Sales entry', lines, 'Gross sales are debited to Sales clearing; net revenue and 5% output VAT are credited by channel.') : h('p', { className: 'erp-impact' }, 'Enter a channel amount to see the mapped ERP accounts and before / after balances.'));
     };
     branch.addEventListener('change', updateImpact); inputs.forEach(x => x[2].addEventListener('input', updateImpact)); updateImpact();
-    const f = form([h('p', { className: 'erp-transparency' }, 'Posting preview'), impact, preview, h('div', { className: 'grid', oninput: () => { add(); updateImpact(); } }, dl, bl, inputs.map(x => x[1]), nl), total], async () => {
+    const f = form([h('p', { className: 'erp-transparency' }, 'Posting preview'), impact, preview,
+      h('div', { className: 'grid', oninput: () => { add(); updateImpact(); } }, dl, bl, inputs.map(x => x[1])),
+      h('details', { className: 'form-details' }, h('summary', {}, 'Notes and source context'), h('div', { className: 'grid' }, nl)), total], async () => {
       const amounts = Object.fromEntries(inputs.filter(x => +x[2].value).map(x => [x[0], +x[2].value]));
       if (!day.value || !branch.value || !Object.keys(amounts).length) throw new Error('Enter a date, a branch and at least one amount.');
       await write('cd_sales', { day: day.value, branch: branch.value, amounts, notes: notes.value || null }, row?.id);
