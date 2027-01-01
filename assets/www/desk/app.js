@@ -3375,6 +3375,7 @@ Object.assign(builders, {
   },
 });
 
+const reportViews = new WeakMap();
 function reportTable(model) {
   const numeric = model.head.map((_, i) => model.rows.some(r => typeof r.c[i] === 'number'));
   const cell = (v, i, content) => h('td', { className: (numeric[i] ? 'n' : '') + (i ? '' : ' first') }, content ?? shown(v, model, i));
@@ -3391,6 +3392,7 @@ function reportTable(model) {
   const render = () => {
     const rows = model.rows.filter(r => !query || textFor(r).includes(query));
     rows.sort((a, b) => (descending ? -1 : 1) * compare(a, b));
+    reportViews.set(model, rows.slice());
     count.textContent = `${rows.length} of ${model.rows.length}`;
     const foot = model.total ? h('tfoot', {}, h('tr', {}, model.total.map((v, i) => cell(v, i)))) : '';
     const reportGrid = h('table', {},
@@ -3413,7 +3415,8 @@ function reportTable(model) {
 }
 const tools = (model, title, period) => {
   const bar = h('div', { className: 'bar' });
-  window.woflExportButtons(bar, () => exportModel(model, title, period), !model.rows.length);
+  const rows = () => reportViews.get(model) || model.rows;
+  window.woflExportButtons(bar, () => exportModel({ ...model, rows: rows() }, title, period), !rows().length);
   // the Android app has no print window; its PDF button does that job
   if (!window.Android) bar.append(h('button', { type: 'button', onclick: () => print() }, 'Print'));
   return bar;
