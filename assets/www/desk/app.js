@@ -2714,7 +2714,11 @@ const screens = {
     const ledgerCard = erpLedger.loaded
       ? h('div', { className: 'card ledger-status' }, h('div', {}, h('b', {}, 'Double-entry ledger'), h('p', {}, `${erpLedger.accounts.length} mapped accounts · ${erpLedger.periods.filter(p => p.status === 'open').length} open period(s). ${migrationPending || migrationExceptions ? 'Historical reconciliation still needs attention.' : 'Historical Cash Desk transactions are posted and new entries use ERP workflows.'}`)), h('div', { className: 'bar' }, h('span', { className: 'status-badge ' + (migrationPending || migrationExceptions ? 'warn' : 'good') }, migrationPending || migrationExceptions ? 'Reconciliation required' : 'ERP ledger active'), h('button', { type: 'button', onclick: () => { report = 'ERP account setup'; draw(); } }, 'Open ERP setup')))
       : h('div', { className: 'card erp-notice' }, h('b', {}, 'Ledger foundation pending'), h('p', {}, 'Run cashdesk-db/app25.sql to enable mapped accounts, fiscal periods, journal headers and balanced journal lines.'));
-    const out = [ledgerCard, h('div', { className: 'card grid' }, vl)];
+    const reportLabel = report === 'By branch' ? 'Branch P&L' : report;
+    const hero = workspaceHero('ACCOUNTING CONTROL', reportLabel, 'Review financial statements, branch attribution, mapped accounts, and the ERP ledger from one transparent accounting workspace.', [
+      ['View', reportLabel], ['Periods', String(months.length)], ['ERP accounts', String(erpLedger.accounts.length)]
+    ]);
+    const out = [hero, ledgerCard, h('div', { className: 'card grid' }, vl)];
     if (erpLedger.loaded) out.push(...periodControlPanel());
     if (report === 'ERP account setup') return [...out, ...erpAccountingSetupPanels()];
     if (report === 'Chart of accounts') return [...out, ...chartOfAccounts(row), ...pettyLinks()];
@@ -3438,7 +3442,10 @@ function reportsScreen() {
   // ten years of monthly columns is the most a statement can sensibly show
   if (['pl', 'bs', 'cf'].includes(repId) && Date.parse(repTo) - Date.parse(repFrom) > 3660 * 864e5) return [top, h('p', { className: 'msg' }, 'Choose a shorter period.')];
   const model = builders[repId](), heading = model.title || title, period = `${nice(repFrom)} to ${nice(repTo)}`;
-  return [h('div', { className: 'report' }, top, h('h3', {}, heading), h('p', { className: 'paper' }, `${setup.company?.name || 'WOFL Finance Desk'} · ${period}`),
+  const hero = workspaceHero('REPORTING CONTROL', heading, 'Filter, sort, drill into, and export the selected report without leaving the reporting workspace.', [
+    ['Rows', String(model.rows.length)], ['Period', period], ['Branch', repBranch ? (erpCore.branches.find(b => String(b.id) === String(repBranch))?.name || 'Selected') : 'All branches']
+  ]);
+  return [h('div', { className: 'report' }, hero, top, h('p', { className: 'paper' }, `${setup.company?.name || 'WOFL Finance Desk'} · ${period}`),
     ...(['pl', 'bs', 'cf', 'branch'].includes(repId) ? pettyWarning() : []),
     tools(model, heading, period), window.WoflMgmt.LIST.some(x => x[0] === repId) ? h('div', { className: 'bar' }, h('button', { type: 'button', className: 'main', onclick: () => fullPack(period) }, 'Full management pack')) : '', model.note ? h('p', {}, model.note) : '',
     model.rows.length ? reportTable(model) : h('p', {}, 'Nothing in these dates.'))];
