@@ -3,6 +3,39 @@
 const main = document.getElementById('main'), cfg = window.CASHDESK_CLOUD;
 const sb = supabase.createClient(cfg.url, cfg.anonKey, { auth: { storageKey: 'wofl-cashdesk-auth', detectSessionInUrl: false } });
 const h = (tag, props, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.flat()); return e; };
+const reducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+let toastHost;
+function toast(message, kind = 'good') {
+  toastHost ||= h('div', { className: 'toast-region', role: 'status', ariaLive: 'polite' });
+  if (!toastHost.isConnected) document.body.append(toastHost);
+  const item = h('div', { className: `toast ${kind}` }, h('span', { className: 'toast-dot', 'aria-hidden': 'true' }), h('span', {}, message));
+  toastHost.append(item);
+  setTimeout(() => { item.style.opacity = '0'; item.style.transform = 'translateY(6px)'; setTimeout(() => item.remove(), 220); }, 3200);
+}
+function emptyState(title, detail = '', action, actionLabel = 'Try again') {
+  const body = [h('span', { className: 'empty-icon', 'aria-hidden': 'true' }, '◌'), h('strong', {}, title)];
+  if (detail) body.push(h('p', {}, detail));
+  if (action) body.push(h('button', { type: 'button', onclick: action }, actionLabel));
+  return h('div', { className: 'empty-state' }, body);
+}
+function skeletonShell() {
+  return h('div', { className: 'page-content skeleton-shell', 'aria-label': 'Loading Finance Desk', role: 'status' },
+    h('div', { className: 'skeleton skeleton-hero' }),
+    h('div', { className: 'skeleton-grid' }, ...Array.from({ length: 4 }, () => h('div', { className: 'skeleton' }))),
+    h('div', { className: 'skeleton skeleton-table' }));
+}
+function enhanceEmptyStates(root) {
+  root.querySelectorAll('.msg').forEach(el => {
+    if (/^(no |nothing |empty|there are no )/i.test(el.textContent.trim())) el.classList.add('empty-state-msg');
+  });
+}
+function toggleAppearance() {
+  const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = next;
+  try { localStorage.setItem('wofl-appearance', next); } catch (_) { /* private mode */ }
+  toast(`${next === 'dark' ? 'Dark' : 'Light'} appearance enabled`);
+  if (typeof draw === 'function' && setup) draw();
+}
 const ok = ({ data, error }) => { if (error) throw error; return data; };
 let errorLogBusy = false, errorLogLast = 0;
 function reportClientError(error, context) {
@@ -443,7 +476,9 @@ function smartTable({ title, file, cols, rows, pick, className = '' }) {
     const visible = rows.filter(row => !query || textFor(row).includes(query));
     if (sorting) visible.sort((a, b) => { const result = compare(a, b); return descending ? -result : result; });
     count.textContent = `${visible.length} of ${rows.length}`;
-    body.replaceChildren(table(cols, visible, pick));
+    body.replaceChildren(visible.length
+      ? table(cols, visible, pick)
+      : emptyState(query ? 'No matching records' : `No ${title.toLowerCase()} yet`, query ? 'Clear the search to see every record again.' : 'Once records are added, they will appear here with filtering and export controls.', query ? () => { search.value = ''; query = ''; render(); } : null, query ? 'Clear filter' : ''));
     exportBox.replaceChildren();
     if (typeof window.woflExportButtons === 'function') window.woflExportButtons(exportBox,
       () => reportForTable(title, file, cols, visible));
@@ -462,8 +497,8 @@ function form(body, save, remove, removeLabel = 'Delete') {
   const f = h('form', { className: 'card' }, body, bar);
   const run = async job => {
     btn.disabled = true; msg.textContent = 'Saving…';
-    try { await job(); await reload(); draw(); }
-    catch (e) { msg.textContent = e.code === '23505' ? 'Already entered: same date and branch, or same number.' : e.message; btn.disabled = false; }
+    try { await job(); await reload(); draw(); toast('Saved successfully'); }
+    catch (e) { msg.textContent = e.code === '23505' ? 'Already entered: same date and branch, or same number.' : e.message; toast(msg.textContent, 'bad'); btn.disabled = false; }
   };
   f.onsubmit = e => { e.preventDefault(); run(save); };
   if (remove) bar.append(h('button', { type: 'button', onclick: () => draw() }, 'Cancel'),
@@ -4367,7 +4402,7 @@ function draw(row) {
     && ((bills && budget) || n !== 'Plan')
     && (changes || n !== 'Changes');
   const nav = h('nav', { 'aria-label': 'Main navigation' },
-    h('div', { className: 'nav-brand' }, h('img', { src: 'assets/wofl-logo.png', alt: 'WOFL' }), h('div', {}, h('strong', {}, 'WOFL'), h('small', {}, 'ERP · Finance Desk'))),
+    h('div', { className: 'nav-brand' }, h('img', { src: '../assets/wofl-logo.png', alt: 'WOFL' }), h('div', {}, h('strong', {}, 'WOFL'), h('small', {}, 'ERP · Finance Desk'))),
     h('button', { className: 'nav-admin', 'data-screen': 'Administration', onclick: () => { tab = 'Administration'; moved = null; openVendor = ''; mode = ''; itemEdit = null; if (phone()) document.body.classList.remove('side'); draw(); } }, '⚙  Administration'),
     ...NAV_GROUPS.flatMap(([group, names]) => {
       const items = names.filter(available);
@@ -4384,9 +4419,10 @@ function draw(row) {
     const query = search.value.trim().toLowerCase();
     main.querySelectorAll('.stack tbody tr, .report tbody tr').forEach(tr => { tr.hidden = !!query && !tr.textContent.toLowerCase().includes(query); });
   };
+  const appearance = h('button', { type: 'button', className: 'appearance-toggle', title: 'Toggle light and dark appearance', ariaLabel: 'Toggle light and dark appearance', onclick: toggleAppearance }, document.documentElement.dataset.theme === 'dark' ? '☀' : '◐');
   const top = h('header', { className: 'topbar' }, menu,
     h('div', { className: 'topbar-heading' }, h('span', { className: 'eyebrow' }, 'WOFL ERP  /  ' + (NAV_GROUPS.find(g => g[1].includes(tab))?.[0] || 'Workspace')), h('h1', {}, title), h('p', {}, subtitle)),
-    h('div', { className: 'topbar-actions' }, search, h('span', { className: 'online-pill' }, h('span', { className: 'status-dot' }), 'Online')));
+    h('div', { className: 'topbar-actions' }, search, appearance, h('span', { className: 'online-pill' }, h('span', { className: 'status-dot' }), 'Online')));
   let body;
   try {
     body = screens[tab] ? screens[tab](row) : [h('div', { className: 'card erp-notice' }, h('b', {}, 'This workspace is not available'), h('p', {}, `The ${tab} module is not registered yet.`))];
@@ -4399,16 +4435,24 @@ function draw(row) {
   if (erpAttachmentTarget && ['Bank', 'Cheques'].includes(tab)) body = [...(Array.isArray(body) ? body : [body]), erpAttachmentWorkspace()];
   const workspaceClass = `workspace-${String(tab).toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
   const content = h('div', { className: `page-content ${workspaceClass}` }, ...(Array.isArray(body) ? body : [body]));
-  main.replaceChildren(nav, top, content);
-  if (row && tab !== 'Monthly') scrollTo(0, 0);
-  if (tab === 'Monthly') main.querySelectorAll('.scroll').forEach((e, i) => { e.scrollTop = kept[i] || 0; });
+  const renderShell = () => {
+    main.replaceChildren(nav, top, content);
+    enhanceEmptyStates(content);
+    if (row && tab !== 'Monthly') scrollTo(0, 0);
+    if (tab === 'Monthly') main.querySelectorAll('.scroll').forEach((e, i) => { e.scrollTop = kept[i] || 0; });
+  };
+  document.querySelector('.route-progress')?.remove();
+  document.body.append(h('div', { className: 'route-progress', 'aria-hidden': 'true' }));
+  if (document.startViewTransition && !reducedMotion()) {
+    try { document.startViewTransition(renderShell); } catch (_) { renderShell(); }
+  } else renderShell();
 }
 
 async function open() {
   const { session } = ok(await sb.auth.getSession());
   if (!session) return signIn('');
   if (!ok(await sb.from('cashdesk_admins').select('user_id')).length) { await sb.auth.signOut(); return signIn('This account has no Cash Desk access.'); }
-  main.replaceChildren(h('p', { className: 'msg', role: 'status' }, 'Loading Finance Desk…'));
+  main.replaceChildren(skeletonShell());
   await reload();
   await loadCore();
   await loadLedger();
@@ -4423,13 +4467,13 @@ function fail(e) {
 }
 function signIn(text) {
   const [el, email] = field('Email', 'email'), [pl, pass] = field('Password', 'password'), msg = h('p', { className: 'msg' }, text);
-  const f = h('form', { className: 'card' }, h('div', { className: 'grid' }, el, pl), h('div', { className: 'bar' }, h('button', { className: 'main' }, 'Sign in')), msg);
+  const f = h('form', { className: 'auth-card' }, h('div', { className: 'auth-mark' }, h('img', { src: '../assets/wofl-logo.png', alt: 'WOFL' })), h('span', { className: 'eyebrow' }, 'WOFL ERP · FINANCE DESK'), h('h1', {}, 'Welcome back'), h('p', { className: 'auth-copy' }, 'Sign in to review cash, sales, settlements and accounting in one place.'), h('div', { className: 'grid' }, el, pl), h('div', { className: 'bar' }, h('button', { className: 'main' }, 'Sign in')), msg);
   f.onsubmit = async e => {
     e.preventDefault();
     const { error } = await sb.auth.signInWithPassword({ email: email.value.trim(), password: pass.value });
     if (error) msg.textContent = error.message; else open().catch(fail);
   };
-  main.replaceChildren(f);
+  main.replaceChildren(h('div', { className: 'auth-screen' }, f));
 }
 open().catch(fail);
 })();
