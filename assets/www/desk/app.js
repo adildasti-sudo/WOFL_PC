@@ -548,6 +548,104 @@ function pasteBank() {
 // POS transaction reports dropped on Sales: checked and shown first, saved only on Import
 let imp = null; // { reports, picks: { branches, channels }, cash, saved, done }
 const cents2 = n => Math.round(n * 100) / 100;
+
+// Import transparency: this mirrors fin.auto_post_cashdesk_row/app51.sql without
+// creating a journal.  Reviewers can see the exact mapped accounts and the
+// account balance movement before the source import is committed.
+const impactMoney = n => Math.round((+n || 0) * 100) / 100;
+const impactAccount = source => (erpLedger.accounts || []).find(a => a.active !== false && a.source_category === source)
+  || (source === 'ERP:output_vat' ? (erpLedger.accounts || []).find(a => a.active !== false && a.code === 'ERP-220000') : null);
+const impactSigned = (debit, credit) => {
+  const d = impactMoney(debit), c = impactMoney(credit);
+  return d >= c ? { debit: d - c, credit: 0 } : { debit: 0, credit: c - d };
+};
+const impactLine = (lines, source, debit, credit, memo, branch) => {
+  const value = impactSigned(debit, credit);
+  if (!value.debit && !value.credit) return;
+  lines.push({ account: impactAccount(source), source, ...value, memo, branch: branch || 'Company-wide' });
+};
+const impactMovement = (lines, source, amount, natural, memo, branch) => {
+  const value = impactMoney(amount);
+  if (!value) return;
+  // natural is the account's natural direction: debit accounts increase with
+  // a positive value, credit accounts increase with a positive value.
+  const debit = natural === 'debit' ? value : 0, credit = natural === 'credit' ? value : 0;
+  if (value > 0) impactLine(lines, source, debit, credit, memo, branch);
+  else impactLine(lines, source, credit, debit, memo, branch);
+};
+const impactTrial = account => (erpJournal.trial || []).find(x => String(x.account_id) === String(account?.id));
+const impactNatural = (account, row) => {
+  if (!row) return 0;
+  const raw = impactMoney(row.balance);
+  return account?.normal_balance === 'credit' ? -raw : raw;
+};
+const impactDisplay = n => money(impactMoney(n));
+function postingImpactPreview(title, lines, note = '') {
+  const wrap = h('div', { className: 'posting-impact card' });
+  if (!erpLedger.loaded || !erpJournal.loaded) {
+    wrap.append(h('div', { className: 'posting-impact-head' }, h('div', {}, h('span', { className: 'eyebrow' }, 'POSTING MAP'), h('b', {}, title))),
+      h('p', { className: 'msg' }, 'ERP account balances are not loaded. The import is unchanged, but the posting preview will appear after the ERP foundation and journal register are connected.'));
+    return wrap;
+  }
+  const grouped = new Map();
+  for (const line of lines) {
+    const key = line.account?.id || `unmapped:${line.source}`;
+    const x = grouped.get(key) || { ...line, debit: 0, credit: 0, branches: new Set() };
+    x.debit += +line.debit || 0; x.credit += +line.credit || 0; x.branches.add(line.branch || 'Company-wide');
+    grouped.set(key, x);
+  }
+  const rows = [...grouped.values()].map(x => {
+    const before = impactNatural(x.account, impactTrial(x.account));
+    const delta = impactMoney((x.account?.normal_balance === 'credit' ? x.credit - x.debit : x.debit - x.credit));
+    return { ...x, before, delta, after: impactMoney(before + delta) };
+  }).sort((a, b) => String(a.account?.code || a.source).localeCompare(String(b.account?.code || b.source)));
+  const totalDebit = sum(rows.map(x => x.debit)), totalCredit = sum(rows.map(x => x.credit));
+  const head = h('div', { className: 'posting-impact-head' }, h('div', {}, h('span', { className: 'eyebrow' }, 'POSTING MAP'), h('b', {}, title), note ? h('p', {}, note) : []),
+    h('div', { className: 'posting-impact-total' }, h('span', {}, 'Balanced preview'), h('strong', {}, `${impactDisplay(totalDebit)} / ${impactDisplay(totalCredit)}`)));
+  const tableRows = rows.map(x => ({ ...x, accountLabel: x.account ? `${x.account.code} · ${x.account.name}` : `Unmapped · ${x.source}`,
+    branchesLabel: [...x.branches].join(', ') }));
+  wrap.append(head, table([['ERP account', x => x.accountLabel], ['Branch', x => x.branchesLabel], ['Debit', x => x.debit ? impactDisplay(x.debit) : '—', 1], ['Credit', x => x.credit ? impactDisplay(x.credit) : '—', 1], ['Before', x => impactDisplay(x.before), 1], ['After', x => impactDisplay(x.after), 1]], tableRows));
+  const unmapped = rows.filter(x => !x.account);
+  if (unmapped.length) wrap.append(h('p', { className: 'msg' }, `${unmapped.length} account mapping${unmapped.length === 1 ? '' : 's'} is missing. Review ERP setup before importing.`));
+  return wrap;
+}
+function salesImpactLines(rows) {
+  const out = [];
+  for (const row of rows || []) for (const [channel, raw] of Object.entries(row.amounts || {})) {
+    const grossAmount = impactMoney(raw), vat = vatOf(grossAmount), net = exVat(grossAmount);
+    if (!grossAmount) continue;
+    impactLine(out, 'LEGACY:sales-clearing:all', grossAmount, 0, 'Sales clearing', row.branch);
+    impactLine(out, `LEGACY:sales-revenue:${channel}`, 0, net, `${channel} revenue`, row.branch);
+    impactLine(out, 'ERP:output_vat', 0, vat, 'Output VAT', row.branch);
+  }
+  return out;
+}
+function salesDeltaImpactLines(changes) {
+  const out = [];
+  for (const row of changes || []) for (const [channel, raw] of Object.entries(row.deltaAmounts || {})) {
+    const grossAmount = impactMoney(raw), vat = vatOf(grossAmount), net = exVat(grossAmount);
+    if (!grossAmount) continue;
+    impactMovement(out, 'LEGACY:sales-clearing:all', grossAmount, 'debit', 'Sales clearing adjustment', row.branch);
+    impactMovement(out, `LEGACY:sales-revenue:${channel}`, net, 'credit', `${channel} revenue adjustment`, row.branch);
+    impactMovement(out, 'ERP:output_vat', vat, 'credit', 'Output VAT adjustment', row.branch);
+  }
+  return out;
+}
+function bankImpactLines(entries, accountName) {
+  const out = [], bankSource = `LEGACY:bank:${accountName}`;
+  for (const e of entries || []) {
+    const amount = impactMoney((+e.money_in || 0) || (+e.money_out || 0)); if (!amount) continue;
+    const branch = e.site || 'Company-wide', key = (e.category || '').trim() || (e.money_in ? 'Legacy income' : 'Legacy expense');
+    if (+e.money_in > 0) {
+      impactLine(out, bankSource, amount, 0, `${e.type || 'Bank receipt'} · ${e.payee || ''}`, branch);
+      impactLine(out, e.type === 'Cash deposit' ? 'LEGACY:sales-clearing:all' : `LEGACY:income:${key}`, 0, amount, e.category || e.type || 'Income', branch);
+    } else {
+      impactLine(out, `LEGACY:expense:${key}`, amount, 0, e.category || e.type || 'Expense', branch);
+      impactLine(out, bankSource, 0, amount, `${e.type || 'Bank payment'} · ${e.payee || ''}`, branch);
+    }
+  }
+  return out;
+}
 async function readReports(files) {
   await window.woflLoadXlsx();
   imp = { reports: [], picks: { branches: {}, channels: {} }, cash: {}, saved: [] };
@@ -659,6 +757,8 @@ function salesImport() {
   const used = channels.filter(c => list.some(x => x.amounts[c]));
   const preview = table([['Date', x => nice(x.day)], ['Branch', x => x.branch || x.location.join(', ')], ['Transactions', x => x.count, 1],
     ...used.map(c => [c, x => x.amounts[c] ? money(x.amounts[c]) : '', 1]), ['Total', x => money(gross(x)), 1], ['Status', x => x.status]], list);
+  const postingRows = list.filter(x => !['Already exists', 'Cash deposited'].includes(x.status));
+  const postingPreview = postingRows.length ? postingImpactPreview('Sales import impact', salesImpactLines(postingRows), 'Each imported day posts gross sales to Sales clearing, net sales to the channel revenue account, and 5% output VAT to the VAT payable account.') : [];
   const skipped = sum(list.map(x => x.skipped));
   const msg = h('span', { className: 'msg', role: 'status' });
   const save = h('button', { type: 'button', className: 'main', disabled: !fresh.length || !!problems.length || groups.some(g => !g.branch || g.txns.some(t => !t.channel)) || list.some(x => x.status === 'Enter the cash part') }, `Import ${freshCount} transactions`);
@@ -681,6 +781,7 @@ function salesImport() {
     [...problems, ...leftOut].map(p => h('p', { className: 'msg' }, p)),
     skipped ? h('p', { className: 'msg' }, `${skipped} transaction(s) not marked PAID are kept in the list but left out of the totals.`) : [],
     list.length ? preview : [],
+    postingPreview,
     h('div', { className: 'bar' }, save, h('button', { type: 'button', onclick: () => { imp = null; draw(); } }, 'Cancel'), msg))];
 }
 // Talabat order report dropped on Settlements: matched to POS sales; day statements saved on request
@@ -812,6 +913,8 @@ function talabatImport() {
     d.row = row; d.amounts = amounts; d.change = cents2(gross({ amounts }) - gross(row));
   }
   const save = list.filter(d => !d.pending && !held(d)), had = d => statements.find(x => x.day === d.day && x.branch === d.branch && x.channel === channel);
+  const deltaRows = list.filter(d => d.row && d.amounts).map(d => ({ ...d, deltaAmounts: Object.fromEntries([...new Set([...Object.keys(d.row.amounts || {}), ...Object.keys(d.amounts || {})])].map(c => [c, cents2((d.amounts[c] || 0) - (d.row.amounts[c] || 0))]).filter(([, v]) => v)) }));
+  const aggregatorImpact = deltaRows.length ? postingImpactPreview(`${name} sales adjustment`, salesDeltaImpactLines(deltaRows), 'Only matched POS sales that change during settlement are shown. The settlement statement is reconciliation evidence; this is the mapped ERP movement expected for the sales adjustment. Retained legacy rows stay preserved.') : [];
   const msg = h('span', { className: 'msg', role: 'status' });
   const go = h('button', { type: 'button', className: 'main', disabled: !ready || !save.length || !!open, onclick: async () => {
     go.disabled = true; msg.textContent = 'Saving…';
@@ -856,6 +959,7 @@ function talabatImport() {
     ready ? [
       table([['Date', d => nice(d.day)], ['Branch', d => d.branch], ['Orders', d => d.count, 1], ['Matched', d => d.matched, 1], ['Not matched', d => d.missing || '', 1], ['Unmatched totals', balance], ['Gross', d => money(d.gross), 1], ['Commission', d => money(d.commission), 1], ['Net', d => money(d.net), 1], ['Sales change', d => d.change ? money(d.change) : '', 1],
         ['Status', d => held(d) ? 'Not saved: last day in the file' : d.pending ? `Not saved: ${d.pending} orders not yet worked out by Talabat` : !posDays.has(d.day + '|' + d.branch) ? 'Sales will not update' : had(d) ? 'Replaces the saved statement' : 'New']], list),
+      aggregatorImpact,
       exceptions.length ? h('details', { open: exceptions.length <= 20 }, h('summary', {}, `${name} orders not found in POS (${exceptions.length})`), table([...orderCols, ['Why', why]], exceptions)) : [],
       block('Split payments to review', split, [['Date', g => nice(g.x.day)], ['Branch', g => g.x.branch], ['Transaction', g => g.x.txn_no], ['Order IDs', g => g.orders.map(o => o.id).join(', ')], ['Swipes', g => g.orders.map(o => money(o.subtotal)).join(' + ')], ['POS amount', g => money(g.x.total), 1]]),
       block(`POS ${name} sales not in this report`, extra, [['Date', x => nice(x.day)], ['Time', x => x.time], ['Branch', x => x.branch], ['Transaction', x => x.txn_no], ['Amount', x => money(x.total), 1]]),
@@ -919,7 +1023,7 @@ function statementImport() {
   const opening = +setup.accounts.find(a => a.name === stm.account).opening;
   const value = e => (+e.money_in || 0) - (+e.money_out || 0);
   const mine = bank.filter(b => b.account === stm.account);
-  const totals = h('p', { className: 'big' }), check = h('p'), msg = h('span', { className: 'msg', role: 'status' });
+  const totals = h('p', { className: 'big' }), check = h('p'), impactBox = h('div'), msg = h('span', { className: 'msg', role: 'status' });
   const button = h('button', { type: 'button', className: 'main' });
   const sumUp = () => {
     const list = rows.filter(r => r.include).map(r => r.entryNew), after = opening + sum(mine.filter(b => b.day <= last).map(value)) + sum(list.map(value));
@@ -928,6 +1032,7 @@ function statementImport() {
     check.textContent = `After import the portal balance on ${nice(last)} is ${money(after)}; the statement says ${money(data.closing)}. ` + (gap ? `Difference ${money(gap)}` + (start ? `, of which ${money(start)} was already there before ${nice(first)}.` : '.') : 'They agree.');
     check.className = gap ? 'msg' : '';
     button.textContent = `Import ${list.length} entries`; button.disabled = !list.length;
+    impactBox.replaceChildren(postingImpactPreview('Bank statement impact', bankImpactLines(list, stm.account), 'Bank receipts debit the selected bank account; payments credit it. The opposite side follows Cash deposit, income, or expense mapping from the imported row.'));
   };
   const edit = r => {
     const e = r.entryNew;
@@ -961,6 +1066,7 @@ function statementImport() {
   };
   sumUp();
   return [zone, h('div', { className: 'card' }, h('b', {}, `${stm.file}: ${data.lines.length} lines, ${nice(first)} to ${nice(last)}`), h('div', { className: 'grid' }, al), totals, check),
+    impactBox,
     h('datalist', { id: 'stm-payees' }, (suppliers || []).map(v => new Option(v.name))),
     fresh.length ? h('div', { className: 'card scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ['Date', 'Type', 'Channel / account', 'Payee', 'Amount', '', 'Site', 'Ref', 'Notes', ''].map(c => h('th', {}, c)))), h('tbody', {}, fresh.map(edit)))) : h('p', {}, 'Nothing new to import.'),
     h('div', { className: 'bar' }, button, h('button', { type: 'button', onclick: () => { stm = null; draw(); } }, 'Cancel'), msg),
