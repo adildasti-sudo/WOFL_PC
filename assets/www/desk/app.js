@@ -3751,9 +3751,15 @@ function openingBalanceForm() {
   const impact = h('div', { className: 'erp-impact', role: 'status' });
   const refreshImpact = () => {
     const d = accounts.find(a => String(a.id) === debit.value), c = accounts.find(a => String(a.id) === credit.value), v = +amount.value || 0, p = first();
-    impact.textContent = d && c && v > 0
-      ? `Opening entry on ${nice(p.period_start)} · Debit ${d.code} ${d.name} +AED ${money(v)} · Credit ${c.code} ${c.name} −AED ${money(v)} · Branch: ${branch.value ? branch.options[branch.selectedIndex].text : 'Company-wide'}`
-      : 'Choose two accounts and an amount to preview the opening impact before saving.';
+    if (!d || !c || v <= 0) {
+      impact.replaceChildren(h('p', { className: 'erp-impact' }, 'Choose two accounts and an amount to preview the opening impact before saving.'));
+      return;
+    }
+    const branchLabel = branch.value ? branch.options[branch.selectedIndex].text : 'Company-wide';
+    impact.replaceChildren(postingImpactPreview('Opening balance', [
+      { account: d, source: 'Opening debit', debit: v, credit: 0, memo: memo.value, branch: branchLabel },
+      { account: c, source: 'Opening credit', debit: 0, credit: v, memo: memo.value, branch: branchLabel }
+    ], `First-day posting for ${nice(p.period_start)} · ${state.value === 'posted' ? 'will post now' : 'saved as a draft for review'}.`));
   };
   [debit, credit, amount, branch].forEach(i => { i.addEventListener('input', refreshImpact); i.addEventListener('change', refreshImpact); }); refreshImpact();
   const msg = h('span', { className: 'msg', role: 'status' });
