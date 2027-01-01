@@ -3979,6 +3979,8 @@ function procurementScreen() {
     picker.onchange = () => { if (picker.value) unit.value = picker.value; };
     return [ul, unit];
   };
+  const lineExtras = (description, vat, account, open = false, summary = 'Description, VAT and account coding') =>
+    h('details', { className: 'form-details procurement-line-details', open }, h('summary', {}, summary), h('div', { className: 'grid procurement-line-extra-grid' }, description, vat, account));
   const [vl, vendor] = coreSelect('Vendor', vendorOptions), [bl, branch] = coreSelect('Branch attribution', branchOptions), [rl, required] = field('Required by', 'date'), [nl, notes] = field('PO notes');
   required.value = today();
   const linesBox = h('div', {}), totalBox = h('p', { className: 'erp-impact' }), lineRows = [];
@@ -3995,7 +3997,7 @@ function procurementScreen() {
     const line = { item, description, qty, unit, price, vat, account };
     lineRows.push(line);
     const remove = h('button', { type: 'button', className: 'chip danger-chip', onclick: () => { lineRows.splice(lineRows.indexOf(line), 1); card.remove(); recalc(); } }, 'Remove line');
-    const card = h('div', { className: 'procurement-line-card' }, h('div', { className: 'procurement-line-head' }, h('strong', {}, 'Purchase line'), h('span', { className: 'msg' }, 'Choose a master item to prefill UOM and price, or enter a custom service.')), h('div', { className: 'grid procurement-line-grid' }, il, dl, ql, ul, pl, tl, al), h('div', { className: 'procurement-line-actions' }, remove));
+    const card = h('div', { className: 'procurement-line-card' }, h('div', { className: 'procurement-line-head' }, h('strong', {}, 'Purchase line'), h('span', { className: 'msg' }, 'Choose a master item to prefill UOM and price, or enter a custom service.')), h('div', { className: 'grid procurement-line-grid' }, il, ql, ul, pl), lineExtras(dl, tl, al, !!seed?.description || !!seed?.account), h('div', { className: 'procurement-line-actions' }, remove));
     [qty, price, vat].forEach(x => { x.oninput = recalc; x.onchange = recalc; });
     linesBox.append(card); recalc();
   };
@@ -4050,6 +4052,8 @@ function procurementScreen() {
   };
   const addDirectBillLine = seed => {
     const [ql, qty] = field('Quantity', 'number'), [ul, unit] = unitField(), [pl, price] = field('Unit price', 'number'), [dl, description] = field('Description'), [tl, vat] = coreSelect('VAT %', [['5', '5%'], ['0', '0%']]), [al, account] = coreSelect('Posting account', accountOptions);
+    let lineDetails;
+    const codingHint = h('span', { className: 'msg' }, 'Item-linked account maps automatically; expand details for VAT or direct account coding.');
     const linkedAccount = found => {
       const code = found?.posting_account_code;
       return code ? erpLedger.accounts.find(a => a.active && (String(a.code) === String(code) || same(a.name, code))) : null;
@@ -4059,6 +4063,8 @@ function procurementScreen() {
       account.value = mapped?.id || '';
       al.hidden = !!found;
       al.title = found ? (mapped ? `Linked automatically to ${mapped.code} · ${mapped.name}` : 'This item has no linked ERP account. Map it in Item Master before saving.') : '';
+      codingHint.textContent = found ? (mapped ? `Linked account · ${mapped.code} · ${mapped.name}` : 'Item selected · map its ERP account in Item Master before saving.') : 'Custom line · expand details to choose a posting account.';
+      if (lineDetails) lineDetails.open = !found;
     };
     const [il, item] = itemField('Item / service', unit, price, applyItemAccount);
     setValues([[item, seed?.item], [description, seed?.description], [qty, seed?.qty || 1], [unit, seed?.unit || 'each'], [price, seed?.price], [vat, String(seed?.vat ?? 5)], [account, seed?.account || '']]);
@@ -4066,7 +4072,8 @@ function procurementScreen() {
     const foundUnit = approvedUoms.find(x => same(x.name, unit.value)); if (foundUnit && unit.masterPicker) unit.masterPicker.value = foundUnit.name;
     const line = { item, description, qty, unit, price, vat, account, lineId: seed?.purchase_order_line_id || null }, remove = h('button', { type: 'button', className: 'chip', onclick: () => { directBillLineRows.splice(directBillLineRows.indexOf(line), 1); card.remove(); recalcDirectBill(); } }, 'Remove line');
     remove.classList.add('danger-chip');
-    const card = h('div', { className: 'procurement-line-card' }, h('div', { className: 'procurement-line-head' }, h('strong', {}, 'Bill line'), h('span', { className: 'msg' }, 'Use Item Master for a controlled item, or type a custom service for a direct expense.')), h('div', { className: 'grid procurement-line-grid' }, il, dl, ql, ul, pl, tl, al), h('div', { className: 'procurement-line-actions' }, remove));
+    lineDetails = lineExtras(dl, tl, al, !found, 'Description, VAT and direct account coding');
+    const card = h('div', { className: 'procurement-line-card' }, h('div', { className: 'procurement-line-head' }, h('strong', {}, 'Bill line'), codingHint), h('div', { className: 'grid procurement-line-grid' }, il, ql, ul, pl), lineDetails, h('div', { className: 'procurement-line-actions' }, remove));
     [qty, price, vat, account].forEach(x => { x.oninput = recalcDirectBill; x.onchange = recalcDirectBill; });
     directBillLineRows.push(line); directBillLinesBox.append(card); recalcDirectBill();
   };
