@@ -2475,7 +2475,6 @@ const screens = {
     const [bl, stmt] = field('Bank statement date', 'date'), [nl, notes] = field('Notes');
     payee.setAttribute('list', 'payees');
     const direction = () => { const d = setup.types.find(t => t.name === type.value)?.dir; way.disabled = d !== 'Either'; if (way.disabled) way.value = d; };
-    type.onchange = direction;
     if (row) {
       for (const [i, v] of [[day, row.day], [account, row.account], [type, row.type], [category, row.category], [site, row.site], [payee, row.payee], [ref, row.ref], [stmt, row.stmt_date], [notes, row.notes]]) {
         if (v && i.options && ![...i.options].some(o => o.value === v)) i.add(new Option(v, v));
@@ -2484,7 +2483,16 @@ const screens = {
       amount.value = row.money_in || row.money_out;
     } else day.value = today();
     direction(); if (row && way.disabled === false) way.value = row.money_in ? 'In' : 'Out';
-    const f = form(h('div', {}, h('p', { className: 'erp-transparency' }, 'Posting preview'), impactHint(category, site, way), h('div', { className: 'grid' }, dl, al, tl, wl, ml, cl, sl, pl, rl, bl, nl, names)), async () => {
+    const preview = h('div');
+    const refreshPreview = () => {
+      const value = +amount.value || 0, entry = { type: type.value, category: category.value, site: site.value, payee: payee.value, money_in: way.value === 'In' ? value : 0, money_out: way.value === 'Out' ? value : 0 };
+      const lines = value > 0 ? bankImpactLines([entry], account.value) : [];
+      preview.replaceChildren(lines.length ? postingImpactPreview('Banking entry', lines, 'Incoming money debits the selected bank account; outgoing money credits it. The counter-account is resolved from Type / Channel and branch.') : h('p', { className: 'erp-impact' }, 'Enter an amount to see the mapped ERP accounts and before / after balances.'));
+    };
+    type.onchange = () => { direction(); refreshPreview(); };
+    [account, type, amount, way, category, site, payee].forEach(i => ['input', 'change'].forEach(event => i.addEventListener(event, refreshPreview)));
+    refreshPreview();
+    const f = form(h('div', {}, h('p', { className: 'erp-transparency' }, 'Posting preview'), impactHint(category, site, way), preview, h('div', { className: 'grid' }, dl, al, tl, wl, ml, cl, sl, pl, rl, bl, nl, names)), async () => {
       if (!day.value || !(+amount.value > 0)) throw new Error('Enter a date and an amount.');
       await write('cd_bank', { day: day.value, account: account.value, type: type.value, category: category.value || null, site: site.value || null, payee: payee.value || null,
         money_in: way.value === 'In' ? +amount.value : null, money_out: way.value === 'Out' ? +amount.value : null, stmt_date: stmt.value || null, ref: ref.value || null, notes: notes.value || null }, row?.id);
