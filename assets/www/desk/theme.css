@@ -197,6 +197,8 @@ button:focus-visible,input:focus-visible,select:focus-visible{box-shadow:0 0 0 4
 .topbar{background:var(--glass);border-color:var(--glass-border);box-shadow:0 8px 30px color-mix(in srgb,var(--nav) 7%,transparent)}
 .appearance-toggle{display:grid;place-items:center;width:38px;min-height:38px;padding:0;border:1px solid var(--line);border-radius:12px;background:var(--surface-1);font-size:16px;color:var(--ink)}
 .appearance-toggle:hover{background:var(--brand-soft);color:var(--brand)}
+.density-toggle{display:grid;place-items:center;width:38px;min-height:38px;padding:0;border:1px solid var(--line);border-radius:12px;background:var(--surface-1);font-size:17px;color:var(--ink)}
+.density-toggle:hover{background:var(--brand-soft);color:var(--brand)}
 .welcome-panel,.erp-hero,.procurement-report-links{isolation:isolate}
 .welcome-panel::before,.erp-hero::before{content:'';position:absolute;inset:0;z-index:-1;pointer-events:none;background:linear-gradient(120deg,rgba(255,255,255,.15),transparent 45%);mix-blend-mode:screen}
 .scroll{scrollbar-color:color-mix(in srgb,var(--brand) 45%,var(--line)) transparent;scrollbar-width:thin}
@@ -210,6 +212,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{box-shadow:0 0 0 4
 .workspace-bank .smart-table,.workspace-cheques .smart-table,.workspace-settlements .smart-table{overflow:visible}.workspace-bank .table-tools,.workspace-cheques .table-tools,.workspace-settlements .table-tools{box-shadow:0 8px 20px color-mix(in srgb,var(--nav) 8%,transparent)}
 .workspace-monthly .month .tools{padding:12px 14px;border:1px solid var(--line);border-radius:14px;background:var(--surface-2);box-shadow:var(--lift)}.workspace-monthly .month .days{box-shadow:0 14px 32px color-mix(in srgb,var(--nav) 8%,transparent)}
 .workspace-procurement .procurement-workflow-shell,.workspace-procurement .procurement-master-workspace{box-shadow:0 16px 34px color-mix(in srgb,var(--brand) 8%,transparent)}
+.compact main{padding-bottom:32px}.compact .page-content{padding-top:16px}.compact .card{padding:12px;margin-bottom:10px;border-radius:13px}.compact .section-heading{margin:18px 0 9px}.compact .section-heading h3{font-size:16px}.compact .kpi-grid{gap:8px;margin-bottom:16px}.compact .kpi-grid>.card{min-height:96px}.compact th,.compact td{padding:8px 10px}.compact .table-tools{padding:7px;margin-bottom:7px}.compact .welcome-panel{min-height:136px;padding:20px 22px;margin-bottom:18px}.compact .erp-hero{padding:20px 22px;margin-bottom:15px}.compact .procurement-workflow-shell,.compact .procurement-master-workspace{padding:14px;margin-bottom:16px}
 .empty-state{display:grid;place-items:center;gap:8px;min-height:170px;padding:28px;text-align:center;color:var(--soft);border:1px dashed color-mix(in srgb,var(--brand) 30%,var(--line));border-radius:14px;background:linear-gradient(145deg,var(--surface-2),transparent)}
 .empty-state .empty-icon{display:grid;place-items:center;width:42px;height:42px;border-radius:14px;background:var(--brand-soft);color:var(--brand);font-size:20px}
 .empty-state strong{color:var(--ink);font-size:14px}.empty-state p{max-width:480px;margin:0;font-size:12px}.empty-state button{margin-top:4px}

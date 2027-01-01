@@ -36,6 +36,13 @@ function toggleAppearance() {
   toast(`${next === 'dark' ? 'Dark' : 'Light'} appearance enabled`);
   if (typeof draw === 'function' && setup) draw();
 }
+function toggleDensity() {
+  const compact = document.body.classList.toggle('compact');
+  try { localStorage.setItem('wofl-density', compact ? 'compact' : 'comfortable'); } catch (_) { /* private mode */ }
+  toast(compact ? 'Compact data view enabled' : 'Comfortable data view enabled');
+  if (typeof draw === 'function' && setup) draw();
+}
+try { if (localStorage.getItem('wofl-density') === 'compact') document.body.classList.add('compact'); } catch (_) { /* private mode */ }
 const ok = ({ data, error }) => { if (error) throw error; return data; };
 let errorLogBusy = false, errorLogLast = 0;
 function reportClientError(error, context) {
@@ -4420,9 +4427,10 @@ function draw(row) {
     main.querySelectorAll('.stack tbody tr, .report tbody tr').forEach(tr => { tr.hidden = !!query && !tr.textContent.toLowerCase().includes(query); });
   };
   const appearance = h('button', { type: 'button', className: 'appearance-toggle', title: 'Toggle light and dark appearance', ariaLabel: 'Toggle light and dark appearance', onclick: toggleAppearance }, document.documentElement.dataset.theme === 'dark' ? '☀' : '◐');
+  const density = h('button', { type: 'button', className: 'density-toggle', title: 'Toggle comfortable and compact data view', ariaLabel: 'Toggle comfortable and compact data view', onclick: toggleDensity }, document.body.classList.contains('compact') ? '↕' : '☷');
   const top = h('header', { className: 'topbar' }, menu,
     h('div', { className: 'topbar-heading' }, h('span', { className: 'eyebrow' }, 'WOFL ERP  /  ' + (NAV_GROUPS.find(g => g[1].includes(tab))?.[0] || 'Workspace')), h('h1', {}, title), h('p', {}, subtitle)),
-    h('div', { className: 'topbar-actions' }, search, appearance, h('span', { className: 'online-pill' }, h('span', { className: 'status-dot' }), 'Online')));
+    h('div', { className: 'topbar-actions' }, search, density, appearance, h('span', { className: 'online-pill' }, h('span', { className: 'status-dot' }), 'Online')));
   let body;
   try {
     body = screens[tab] ? screens[tab](row) : [h('div', { className: 'card erp-notice' }, h('b', {}, 'This workspace is not available'), h('p', {}, `The ${tab} module is not registered yet.`))];
