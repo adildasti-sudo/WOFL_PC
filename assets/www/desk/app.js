@@ -71,7 +71,7 @@ const downloadJson = (name, value) => {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 };
 const sum = a => a.reduce((t, x) => t + (+x || 0), 0);
-let oweOpen = '', owed, plan, dayPick = '', setup, sales, bank, suppliers, bills, cheques, statements, month = '', channelPick = '', checkAccount = '', report = 'Profit and loss', budget, planMonth = '', planView = 'Summary', tab = 'Home', homePeriod = today().slice(0, 7), homeBranchFilter = '';
+let oweOpen = '', owed, plan, dayPick = '', setup, sales, bank, suppliers, bills, cheques, statements, month = '', channelPick = '', checkAccount = '', report = 'Profit and loss', budget, planMonth = '', planView = 'Summary', calendarView = 'both', tab = 'Home', homePeriod = today().slice(0, 7), homeBranchFilter = '';
 let drill = ''; // the Home figure that is opened
 let moved = null; // last drag on the Monthly tab, kept for Undo
 let erpCore = { loaded: false, error: '', company: null, branches: [], departments: [], roles: [], permissions: [], rolePermissions: [], userRoles: [], userBranches: [], approvalRules: [], approvalRequests: [], attachments: [], clientErrors: [] };
@@ -1979,6 +1979,8 @@ const screens = {
     const [ml, pick] = monthField('Select month', [...new Set([...budget, ...plan.filter(p => p.day >= (setup.opening?.start || '2026-10-01'))].map(b => b.day.slice(0, 7)))].sort());
     if ([...pick.options].some(o => o.value === (month || today().slice(0, 7)))) pick.value = month || today().slice(0, 7);
     const m = pick.value; pick.onchange = () => { month = pick.value; dayPick = ''; draw(); };
+    const [vl, view] = field('Calendar view', '', [['both', 'Forecast + live'], ['forecast', 'Forecast only'], ['live', 'Live only']]);
+    view.value = calendarView; view.onchange = () => { calendarView = view.value || 'both'; draw(); };
     if (!m) return [h('p', { className: 'msg' }, 'Load the budget first.')];
     const r = books.monthly({ setup: { ...setup, suppliers }, bank, bills, cheques }, plan, budget, m, today());
     const day = row ? row.day : dayPick.startsWith(m) ? dayPick : today().startsWith(m) ? today() : m + '-01', d = r.days.find(x => x.day === day);
@@ -2055,14 +2057,19 @@ const screens = {
     const moneyIn = x => x.receipts + x.otherIn + x.expSales - x.expFee + x.expIn, moneyOut = x => x.paid + x.paidChq + x.dueSched + x.dueChq;
     const weekday = d => new Date(d + 'T00:00').toLocaleDateString('en-GB', { weekday: 'short' });
     const dayTable = () => {
-      const el = table([['Date', x => [`${weekday(x.day)} ${+x.day.slice(8)}`, x.day === today() ? h('small', {}, 'Today') : '']],
-        ['In', x => show(planIn(x)), 1], ['Out', x => show(planOut(x)), 1], ['Balance', x => amt(x.forecast), 1],
-        ['In', x => show(moneyIn(x)), 1], ['Out', x => show(moneyOut(x)), 1], ['Balance', x => amt(x.live), 1], ['Payments and cheques', x => h('div', { className: 'items' }, remarks(x))]],
+      const showForecast = calendarView !== 'live', showLive = calendarView !== 'forecast';
+      const cols = [['Date', x => [`${weekday(x.day)} ${+x.day.slice(8)}`, x.day === today() ? h('small', {}, 'Today') : '']]];
+      if (showForecast) cols.push(['In', x => show(planIn(x)), 1], ['Out', x => show(planOut(x)), 1], ['Balance', x => amt(x.forecast), 1]);
+      if (showLive) cols.push(['In', x => show(moneyIn(x)), 1], ['Out', x => show(moneyOut(x)), 1], ['Balance', x => amt(x.live), 1]);
+      cols.push(['Payments and cheques', x => h('div', { className: 'items' }, remarks(x))]);
+      const el = table(cols,
         r.days, x => { dayPick = x.day; draw(fresh(x.day)); });
       el.classList.add('days');
       const head = el.querySelector('thead tr'), date = head.firstChild, items = head.lastChild;
       date.rowSpan = items.rowSpan = 2;
-      head.before(h('tr', {}, date, h('th', { colSpan: 3, className: 'group' }, 'Forecast (plan)'), h('th', { colSpan: 3, className: 'group live' }, 'Live'), items));
+      head.before(h('tr', {}, date,
+        showForecast ? h('th', { colSpan: 3, className: 'group' }, 'Forecast (plan)') : [],
+        showLive ? h('th', { colSpan: 3, className: 'group live' }, 'Live') : [], items));
       el.querySelectorAll('tbody tr').forEach((tr, i) => {
         const d = r.days[i].day;
         if (['Sat', 'Sun'].includes(weekday(d))) tr.classList.add('weekend');
@@ -2074,7 +2081,11 @@ const screens = {
         tr.ondrop = e => { e.preventDefault(); tr.classList.remove('drop'); if (fits()) { const item = held; held = null; drop(item, d); } };
       });
       const tot = f => h('td', { className: 'n' }, money(sum(r.days.map(f)))), end = k => h('td', { className: 'n' }, amt(r.days.at(-1)[k]));
-      el.firstChild.append(h('tfoot', {}, h('tr', {}, h('td', { className: 'first' }, 'Total'), tot(planIn), tot(planOut), end('forecast'), tot(moneyIn), tot(moneyOut), end('live'), h('td'))));
+      const foot = [h('td', { className: 'first' }, 'Total')];
+      if (showForecast) foot.push(tot(planIn), tot(planOut), end('forecast'));
+      if (showLive) foot.push(tot(moneyIn), tot(moneyOut), end('live'));
+      foot.push(h('td'));
+      el.firstChild.append(h('tfoot', {}, h('tr', {}, foot)));
       return el;
     };
     const sched = plan.filter(p => p.status === 'Scheduled' && p.kind !== 'in'), left = books.remaining(sched, bank, p => p.ref || 'P' + p.id);
@@ -2321,7 +2332,7 @@ const screens = {
       h('div', { className: 'tools' }, ml, h('button', { type: 'button', className: 'main', onclick: () => draw(fresh(day)) }, '+ Add payment or receipt')),
       h('div', { className: 'top' }, summary, facts),
       moved?.month === m ? h('div', { className: 'bar', role: 'status' }, h('span', {}, `Moved ${moved.text} from ${nice(moved.from)} to ${nice(moved.to)}.`), chip('Undo', undoMove), chip('Dismiss', () => { moved = null; draw(); })) : [],
-      section('Daily balance', h('p', { className: 'hint' }, 'Live shows the bank up to today and expected figures after it. Weekends are shaded. Tap a day to add to it.' + (mouse ? ' Drag an unpaid payment to today or a later day to move it.' : '')), dayTable()),
+      section('Daily balance', h('div', { className: 'bar calendar-toolbar' }, h('p', { className: 'hint' }, 'Live is bank-to-date plus expected movements; forecast is the plan. Weekends are shaded.' + (mouse ? ' Drag an unpaid payment to another day.' : '')), vl), dayTable()),
       h('div', { className: 'pair' },
         section('Who we owe (tap to schedule)',
           vendorsOwed.length ? h('p', { className: 'hint' }, `${vendorsOwed.length} owed · AED ${money(sum(vendorsOwed.map(v => v.owe)))}`) : note('Nothing is owed.'),
