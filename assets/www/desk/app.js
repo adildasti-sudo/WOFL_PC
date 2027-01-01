@@ -3703,6 +3703,7 @@ function reportsScreen() {
     branch.value = repBranch; branch.onchange = () => { repBranch = branch.value; draw(); };
     filters.push(bl);
   }
+  if (['core', 'ledger', 'journal', 'finAlloc', 'procurement'].some(module => moduleLoading.has(module))) return [moduleBusy('ERP reporting')];
   const top = h('div', { className: 'card grid filters' }, filters);
   const title = REPORTS.flatMap(g => g[1]).find(x => x[0] === repId)[1];
   if (repFrom > repTo) return [top, h('p', { className: 'msg' }, 'The From date is after the To date.')];
@@ -3879,6 +3880,39 @@ async function loadProcurement() {
   } catch (e) { erpProcurement = { ...erpProcurement, loaded: false, error: e.message || String(e) }; }
   return erpProcurement;
 }
+// ERP datasets are intentionally loaded on demand. The Cash Desk can render
+// immediately; opening an ERP tab starts only the data needed by that tab.
+const moduleLoads = new Map(), moduleLoading = new Set();
+const tabModules = {
+  Company: ['core'], Administration: ['core'], Changes: ['core'], 'Sign documents': ['core'],
+  Accounts: ['core', 'ledger'], Journal: ['core', 'ledger', 'journal'],
+  Procurement: ['core', 'ledger', 'procurement'], Settlements: ['finAlloc'],
+  Reports: ['core', 'ledger', 'journal', 'finAlloc', 'procurement']
+};
+const moduleJobs = { core: loadCore, ledger: loadLedger, journal: loadJournal, finAlloc: loadFinAlloc, procurement: loadProcurement };
+const tabRefreshQueued = new Set();
+async function ensureTabData(name) {
+  const modules = tabModules[name] || [];
+  if (!modules.length) return;
+  const jobs = modules.map(module => {
+    if (!moduleLoads.has(module)) {
+      moduleLoading.add(module);
+      const job = Promise.resolve().then(() => moduleJobs[module]()).finally(() => moduleLoading.delete(module));
+      moduleLoads.set(module, job);
+    }
+    return moduleLoads.get(module);
+  });
+  await Promise.all(jobs);
+}
+function scheduleTabData(name) {
+  const modules = tabModules[name] || [];
+  if (!modules.length || tabRefreshQueued.has(name)) return;
+  if (modules.every(module => moduleLoads.has(module) && !moduleLoading.has(module))) return;
+  tabRefreshQueued.add(name);
+  ensureTabData(name).then(() => { tabRefreshQueued.delete(name); if (tab === name) draw(); })
+    .catch(e => { tabRefreshQueued.delete(name); reportClientError(e, { source: 'lazy-module-load', screen: name }); if (tab === name) draw(); });
+}
+const moduleBusy = name => moduleLoading.has(name) ? h('div', { className: 'card erp-notice' }, h('b', {}, `Loading ${name}…`), h('p', {}, 'The rest of Finance Desk is already available. This module is loading its own data.')) : '';
 const coreForm = (body, save) => {
   const msg = h('span', { className: 'msg', role: 'status' }), btn = h('button', { className: 'main' }, 'Save');
   const f = h('form', { className: 'card' }, body, h('div', { className: 'bar' }, btn, msg));
@@ -3894,15 +3928,15 @@ const coreSelect = (label, options) => {
   return [h('label', {}, label, i), i];
 };
 const coreNotice = () => h('div', { className: 'card erp-notice' },
-  h('b', {}, 'ERP foundation is not connected yet'),
-  h('p', {}, erpCore.error || 'Run app23.sql and app24.sql in the Finance Desk Supabase project, then expose the core and procurement schemas in the Data API.'),
+  h('b', {}, moduleLoading.has('core') ? 'Loading ERP foundation…' : 'ERP foundation is not connected yet'),
+  h('p', {}, moduleLoading.has('core') ? 'The workspace is ready; this module is loading its company, branch and access data.' : erpCore.error || 'Run app23.sql and app24.sql in the Finance Desk Supabase project, then expose the core and procurement schemas in the Data API.'),
   h('p', { className: 'msg' }, 'Your existing Cash Desk records and sign-in remain available while this foundation is staged.'));
 const roleName = code => erpCore.roles.find(r => r.code === code)?.name || code;
 const branchName = id => erpCore.branches.find(b => b.id === id)?.name || 'All branches';
 const documentName = type => ({ bill: 'Bill', payment: 'Payment', purchase_request: 'Purchase request', purchase_order: 'Purchase order', journal: 'Journal', payroll: 'Payroll', petty_topup: 'Petty cash top-up', petty_claim: 'Petty cash claim', vendor_bill: 'Vendor bill', vendor_payment: 'Vendor payment', bank_receipt: 'Bank receipt', bank_payment: 'Bank payment', sale: 'Daily sales', aggregator_payout: 'Aggregator payout', petty_expense: 'Petty cash expense', manual: 'Manual journal' }[type] || type);
 function settlementAllocationPanel() {
   const heading = h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Settlement bridge'), h('h3', {}, 'Match receipts to sales statements'), h('p', {}, 'Allocate each aggregator/card bank receipt to the statement days it covers. The preview shows the remaining unallocated amount before saving.')));
-  if (!finAlloc.loaded) return [heading, h('div', { className: 'card erp-notice' }, h('b', {}, 'Settlement allocation is not connected'), h('p', {}, finAlloc.error || 'Run cashdesk-db/app26.sql after app25.sql to enable receipt-to-statement allocation.'))];
+  if (!finAlloc.loaded) return [heading, moduleLoading.has('finAlloc') ? moduleBusy('settlement allocations') : h('div', { className: 'card erp-notice' }, h('b', {}, 'Settlement allocation is not connected'), h('p', {}, finAlloc.error || 'Run cashdesk-db/app26.sql after app25.sql to enable receipt-to-statement allocation.'))];
   const receipts = bank.filter(x => +x.money_in > 0 && /^(aggregator|card) settlement$/i.test(x.type));
   const statementsById = new Map(statements.map(x => [String(x.id), x]));
   const salesFor = s => sales.find(x => x.day === s?.day && x.branch === s?.branch);
@@ -4058,7 +4092,7 @@ function journalScreen() {
     h('div', {}, h('span', { className: 'eyebrow' }, 'Accounting control'), h('h2', {}, 'Journal and trial balance'),
       h('p', {}, 'Create a balanced entry, preview exactly which accounts and branch will change, then post it into the open period. Posted journals cannot be edited or deleted.' )),
     h('div', { className: 'erp-hero-stat' }, h('b', {}, `${erpJournal.entries.filter(e => e.status === 'posted').length}`), h('span', {}, 'posted journals')));
-  if (!erpJournal.loaded) return [intro, h('div', { className: 'card erp-notice' }, h('b', {}, 'Journal workflow is not connected'), h('p', {}, erpJournal.error || 'Run cashdesk-db/app27.sql to enable controlled journal posting.'))];
+  if (!erpJournal.loaded) return [intro, moduleLoading.has('journal') ? moduleBusy('journal register') : h('div', { className: 'card erp-notice' }, h('b', {}, 'Journal workflow is not connected'), h('p', {}, erpJournal.error || 'Run cashdesk-db/app27.sql to enable controlled journal posting.'))];
   const db = sb.schema('acct'), accounts = erpLedger.accounts.filter(a => a.active).sort((a, b) => a.code.localeCompare(b.code));
   const accountOptions = [['', 'Choose account'], ...accounts.map(a => [a.id, `${a.code} · ${a.name} (${a.account_type})`])];
   const branchOptions = [['', 'Company-wide'], ...erpCore.branches.filter(b => b.active).map(b => [b.id, b.name])];
@@ -4147,7 +4181,7 @@ function procurementScreen() {
     h('div', {}, h('span', { className: 'eyebrow' }, 'Procurement & payables'), h('h2', {}, 'Vendors, purchase orders and bills'),
       h('p', {}, 'Start with a direct purchase order and receive against it, or capture a bill directly. Posting and payment allocation stay traceable to the vendor and branch.')),
     h('div', { className: 'erp-hero-stat' }, h('b', {}, `${(suppliers || []).length}`), h('span', {}, 'vendors')));
-  if (!erpProcurement.loaded) return [intro, h('div', { className: 'card erp-notice' }, h('b', {}, 'Procurement workflow is not connected'), h('p', {}, erpProcurement.error || 'Run cashdesk-db/app29.sql in the Finance Desk Supabase project, then expose the procurement schema in the Data API.'))];
+  if (!erpProcurement.loaded) return [intro, moduleLoading.has('procurement') ? moduleBusy('procurement') : h('div', { className: 'card erp-notice' }, h('b', {}, 'Procurement workflow is not connected'), h('p', {}, erpProcurement.error || 'Run cashdesk-db/app29.sql in the Finance Desk Supabase project, then expose the procurement schema in the Data API.'))];
 
   const vendorOptions = [['', 'No vendor selected yet'], ...(suppliers || []).filter(x => x.active !== false).sort((a, b) => a.name.localeCompare(b.name)).map(x => [String(x.id), x.name])];
   const branchOptions = [['', 'Company-wide'], ...erpCore.branches.filter(x => x.active).map(x => [x.id, x.name])];
@@ -4751,6 +4785,7 @@ const NAV_GROUP_DEFAULTS = { Workspace: 'Home', 'Finance Desk': 'Sales', Plannin
 function draw(row) {
   if (row instanceof Event) row = undefined;
   cache = null;
+  scheduleTabData(tab);
   const kept = [...main.querySelectorAll('.scroll')].map(e => e.scrollTop);
   const available = n => Object.prototype.hasOwnProperty.call(screens, n)
     && (bills || !['Cheques', 'Vendors'].includes(n))
@@ -4764,7 +4799,10 @@ function draw(row) {
       const items = names.filter(available);
       if (!items.length) return [];
       const destination = NAV_GROUP_DEFAULTS[group] && available(NAV_GROUP_DEFAULTS[group]) ? NAV_GROUP_DEFAULTS[group] : items[0];
-      const openScreen = n => { tab = n; moved = null; openVendor = ''; mode = ''; itemEdit = null; if (phone()) document.body.classList.remove('side'); draw(); };
+      const openScreen = n => {
+        tab = n; moved = null; openVendor = ''; mode = ''; itemEdit = null; if (phone()) document.body.classList.remove('side');
+        draw();
+      };
       return [h('button', { className: 'nav-section nav-section-link', type: 'button', 'data-screen': destination, onclick: () => openScreen(destination) }, group), ...items.map(n => h('button', { className: n === tab ? 'on' : '', 'data-screen': n, onclick: () => openScreen(n) }, h('span', { className: 'nav-icon', 'aria-hidden': 'true' }, navIcon(n)), h('span', {}, NAV_META[n]?.[0] || n)))];
     }),
     h('div', { className: 'nav-footer' }, h('span', { className: 'status-dot' }), 'Connected to WOFL Cloud'));
@@ -4810,12 +4848,8 @@ async function open() {
   if (!session) return signIn('');
   if (!ok(await sb.from('cashdesk_admins').select('user_id')).length) { await sb.auth.signOut(); return signIn('This account has no Cash Desk access.'); }
   main.replaceChildren(skeletonShell());
+  moduleLoads.clear(); moduleLoading.clear();
   await reload();
-  await loadCore();
-  await loadLedger();
-  await loadJournal();
-  await loadFinAlloc();
-  await loadProcurement();
   draw();
 }
 function fail(e) {
