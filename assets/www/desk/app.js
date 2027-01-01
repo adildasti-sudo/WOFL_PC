@@ -2413,11 +2413,13 @@ const screens = {
     const forSales = () => Math.round(((+amount.value || 0) - (+extra.value || 0)) * 100) / 100;
     const difference = () => Math.round((forSales() - ticked()) * 100) / 100;
     const info = h('p', { className: 'dep-total', role: 'status' }), more = h('div', { className: 'grid' }, tl, wl, ocl), why = h('div', { className: 'grid' }, yl);
+    const reconciliation = h('details', { className: 'form-details' }, h('summary', {}, 'Notes and difference reason'), h('div', { className: 'grid' }, nl), why);
     const calc = () => {
       for (const x of rows) x.el.hidden = !shown(x);
       for (const c of cols) c.el.hidden = !rows.some(x => x.s.branch === c.b && shown(x));
       const d = difference(), over = !!amount.value && forSales() > 0 && Math.abs(d) > rules.limit;
       more.hidden = !(+extra.value > 0); why.hidden = !over;
+      reconciliation.open = over;
       info.textContent = `${picked().length} ticked: ${money(ticked())}` + (amount.value ? ` · for sales ${money(forSales())} · difference ${money(d)}` : '');
       info.classList.toggle('msg', over);
     };
@@ -2443,7 +2445,7 @@ const screens = {
     const f = form([h('b', {}, edit ? `Link or correct the deposit of ${nice(edit.day)}, ${money(edit.money_in)}` : 'New deposit'),
       h('div', { className: 'grid' }, dl, al, ml, rl, ol), depositPreview, more,
       h('b', {}, 'Which cash sales are in this deposit?'), h('div', { className: 'grid' }, bl, fl, ul), tools,
-      rows.length ? h('div', { className: 'dep-cols' }, cols.map(c => c.el)) : h('p', {}, 'No cash sales are waiting to be banked.'), why, h('div', { className: 'grid' }, nl), info], async () => {
+      rows.length ? h('div', { className: 'dep-cols' }, cols.map(c => c.el)) : h('p', {}, 'No cash sales are waiting to be banked.'), reconciliation, info], async () => {
       const sales_ = forSales(), rest = +extra.value || 0, d = difference();
       if (!(+amount.value > 0)) throw new Error('Enter the amount on the slip.');
       if (sales_ < 0) throw new Error('The other money is more than the slip amount.');
