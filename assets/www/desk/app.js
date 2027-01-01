@@ -659,13 +659,15 @@ function postingImpactPreview(title, lines, note = '') {
     return { ...x, before, delta, after: impactMoney(before + delta) };
   }).sort((a, b) => String(a.account?.code || a.source).localeCompare(String(b.account?.code || b.source)));
   const totalDebit = sum(rows.map(x => x.debit)), totalCredit = sum(rows.map(x => x.credit));
+  const unmapped = rows.filter(x => !x.account), balanced = Math.abs(totalDebit - totalCredit) <= 0.005;
+  const state = unmapped.length ? 'Mapping required' : balanced ? 'Mapped · balanced' : 'Out of balance';
   const head = h('div', { className: 'posting-impact-head' }, h('div', {}, h('span', { className: 'eyebrow' }, 'POSTING MAP'), h('b', {}, title), note ? h('p', {}, note) : []),
-    h('div', { className: 'posting-impact-total' }, h('span', {}, 'Balanced preview'), h('strong', {}, `${impactDisplay(totalDebit)} / ${impactDisplay(totalCredit)}`)));
+    h('div', { className: `posting-impact-total${unmapped.length || !balanced ? ' warn' : ' good'}` }, h('span', {}, state), h('strong', {}, `${impactDisplay(totalDebit)} / ${impactDisplay(totalCredit)}`)));
   const tableRows = rows.map(x => ({ ...x, accountLabel: x.account ? `${x.account.code} · ${x.account.name}` : `Unmapped · ${x.source}`,
     branchesLabel: [...x.branches].join(', ') }));
   wrap.append(head, table([['ERP account', x => x.accountLabel], ['Branch', x => x.branchesLabel], ['Debit', x => x.debit ? impactDisplay(x.debit) : '—', 1], ['Credit', x => x.credit ? impactDisplay(x.credit) : '—', 1], ['Before', x => impactDisplay(x.before), 1], ['After', x => impactDisplay(x.after), 1]], tableRows));
-  const unmapped = rows.filter(x => !x.account);
   if (unmapped.length) wrap.append(h('p', { className: 'msg' }, `${unmapped.length} account mapping${unmapped.length === 1 ? '' : 's'} is missing. Review ERP setup before importing.`));
+  if (!balanced) wrap.append(h('p', { className: 'msg' }, `Debit and credit totals differ by ${impactDisplay(totalDebit - totalCredit)}. Resolve the difference before posting.`));
   return wrap;
 }
 function salesImpactLines(rows) {
