@@ -18,6 +18,12 @@ function emptyState(title, detail = '', action, actionLabel = 'Try again') {
   if (action) body.push(h('button', { type: 'button', onclick: action }, actionLabel));
   return h('div', { className: 'empty-state' }, body);
 }
+function sparkline(values) {
+  const clean = values.map(v => Math.max(0, +v || 0));
+  if (!clean.length || !clean.some(Boolean)) return '';
+  const max = Math.max(...clean, 1);
+  return h('span', { className: 'sparkline', 'aria-hidden': 'true' }, clean.slice(-14).map(v => h('i', { style: `height:${Math.max(12, Math.round(v / max * 100))}%` })));
+}
 function skeletonShell() {
   return h('div', { className: 'page-content skeleton-shell', 'aria-label': 'Loading Finance Desk', role: 'status' },
     h('div', { className: 'skeleton skeleton-hero' }),
@@ -65,7 +71,7 @@ const downloadJson = (name, value) => {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 };
 const sum = a => a.reduce((t, x) => t + (+x || 0), 0);
-let oweOpen = '', owed, plan, dayPick = '', setup, sales, bank, suppliers, bills, cheques, statements, month = '', channelPick = '', checkAccount = '', report = 'Profit and loss', budget, planMonth = '', planView = 'Summary', tab = 'Home';
+let oweOpen = '', owed, plan, dayPick = '', setup, sales, bank, suppliers, bills, cheques, statements, month = '', channelPick = '', checkAccount = '', report = 'Profit and loss', budget, planMonth = '', planView = 'Summary', tab = 'Home', homePeriod = today().slice(0, 7), homeBranchFilter = '';
 let drill = ''; // the Home figure that is opened
 let moved = null; // last drag on the Monthly tab, kept for Undo
 let erpCore = { loaded: false, error: '', company: null, branches: [], departments: [], roles: [], permissions: [], rolePermissions: [], userRoles: [], userBranches: [], approvalRules: [], approvalRequests: [], attachments: [], clientErrors: [] };
@@ -1878,10 +1884,20 @@ const screens = {
   Reports: () => reportsScreen(),
   Journal: () => journalScreen(),
   Home() {
-    const month = today().slice(0, 7), m = sales.filter(s => s.day.startsWith(month));
+    const period = /^\d{4}-\d{2}$/.test(homePeriod) ? homePeriod : today().slice(0, 7);
+    if (homeBranchFilter && !salesBranches().includes(homeBranchFilter)) homeBranchFilter = '';
+    const branchMatch = row => !homeBranchFilter || row.branch === homeBranchFilter;
+    const m = sales.filter(s => s.day.startsWith(period) && branchMatch(s));
     const show = key => { drill = drill === key ? '' : key; draw(); main.querySelector('#drill')?.scrollIntoView({ block: 'nearest' }); };
-    const card = (key, t, v) => h('button', { type: 'button', className: 'card' + (drill === key ? ' on' : ''), ariaExpanded: String(drill === key), onclick: () => show(key) }, h('div', {}, t), h('div', { className: 'big' }, money(v)));
+    const daily = key => [...m.reduce((out, row) => out.set(row.day, (out.get(row.day) || 0) + key(row)), new Map()).values()];
+    const card = (key, t, v, trend = [], note = '') => h('button', { type: 'button', className: 'card' + (drill === key ? ' on' : ''), ariaExpanded: String(drill === key), onclick: () => show(key) },
+      h('div', { className: 'metric-head' }, h('span', {}, t), trend.length ? h('span', { className: 'metric-live' }, 'LIVE') : ''),
+      h('div', { className: 'metric-row' }, h('div', { className: 'big' }, money(v)), sparkline(trend)), note ? h('small', { className: 'metric-note' }, note) : '');
     const go = name => row => { tab = name; draw(row); };
+    const [periodLabel, periodPick] = field('Period', 'month'); periodPick.value = period; periodPick.onchange = () => { homePeriod = periodPick.value || today().slice(0, 7); draw(); };
+    const [branchLabel, branchPick] = field('Branch', '', ['', ...salesBranches()]); branchPick.value = homeBranchFilter; branchPick.onchange = () => { homeBranchFilter = branchPick.value; draw(); };
+    const clearFilters = h('button', { type: 'button', className: 'chip', disabled: !homeBranchFilter && period === today().slice(0, 7), onclick: () => { homePeriod = today().slice(0, 7); homeBranchFilter = ''; draw(); } }, 'Reset view');
+    const dashboardFilters = h('section', { className: 'dashboard-filters card' }, h('div', {}, h('span', { className: 'eyebrow' }, 'CONTROL VIEW'), h('strong', {}, 'Dashboard filters'), h('p', {}, 'Operational metrics follow the selected period and branch. Account balances remain company-wide.')), h('div', { className: 'dashboard-filter-fields' }, periodLabel, branchLabel, clearFilters));
     const pettyHeldPanel = () => {
       if (!pettyCashRows) return h('div', { className: 'card erp-notice' }, h('b', {}, 'Petty Cash balance is not connected'), h('p', {}, 'Sign in as a Petty Cash administrator, then reload Finance Desk to reconcile cash held by each person.'));
       const rows = pettyCashPeople();
@@ -1890,7 +1906,7 @@ const screens = {
         rows.length ? table([['Person / account', r => r.name], ['Received', r => money(r.received), 1], ['Spent', r => money(r.spent), 1], ['Transferred out', r => money(r.transferred), 1], ['Cash on hand', r => money(r.balance), 1]], rows) : h('div', { className: 'card' }, h('p', { className: 'msg' }, 'No active Petty Cash balances were found.')));
     };
     const openBill = b => { tab = 'Procurement'; procVendorId = String(suppliers.find(s => s.name === b.supplier)?.id || ''); openVendor = b.supplier; mode = ''; draw(b); };
-    const dueCheques = cheques ? cheques.filter(c => chequeStatus(c) === 'Pending' && (c.revised || c.day) <= later(30)) : [];
+    const dueCheques = cheques ? cheques.filter(c => chequeStatus(c) === 'Pending' && (c.revised || c.day) <= later(30) && branchMatch(c)) : [];
     const latest = list => [...list].sort((a, b) => b.day.localeCompare(a.day));
     const salesList = list => table([['Date', r => nice(r.day)], ['Branch', r => r.branch], ['Gross', r => money(gross(r)), 1], ['Commission', r => money(gross(r) - net(r)), 1], ['Net', r => money(net(r)), 1]], latest(list), go('Sales'));
     const billList = list => table([['Vendor', b => b.supplier], ['Invoice', b => b.invoice_no], ['Due', b => nice(dueDate(b))], ['Amount', b => money(b.amount), 1], ['Owing', b => money(owing(b)), 1], ['Status', billStatus]],
@@ -1937,10 +1953,10 @@ const screens = {
     const welcome = h('section', { className: 'welcome-panel' },
       h('div', { className: 'welcome-copy' }, h('span', { className: 'eyebrow' }, 'OPERATIONS OVERVIEW'), h('h2', {}, `Good ${new Date().getHours() < 12 ? 'morning' : new Date().getHours() < 18 ? 'afternoon' : 'evening'}`), h('p', {}, `${setup.company?.name || 'WOFL'} · ${nice(today())}`), h('p', { className: 'welcome-note' }, 'Your finance desk is ready. Review the latest position, approvals and cash movements below.')),
       h('div', { className: 'welcome-actions' }, h('button', { type: 'button', className: 'main', onclick: () => { tab = 'Bank'; draw(); } }, '+ Record bank entry'), h('button', { type: 'button', onclick: () => { tab = 'Reports'; draw(); } }, 'Open reports')));
-    return [welcome, h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'LIVE POSITION'), h('h3', {}, 'Business snapshot'), h('p', {}, 'Select any metric to open its underlying entries.'))), h('div', { className: 'grid kpi-grid' }, setup.accounts.map(a => card('account:' + a.name, isPettyCashAccount(a) && pettyCashRows ? 'Cash on Hand · Petty Cash' : a.name + ' balance', balance(a))),
-      card('sales', 'Sales this month', sum(m.map(gross))), card('net', 'Net after commission', sum(m.map(net))), card('cash', 'Cash not yet deposited', sum(waiting().map(cash))),
-      bills ? [card('unpaid', 'Bills unpaid', sum(bills.map(b => Math.max(0, owing(b))))), card('overdue', 'Bills overdue', sum(bills.filter(b => billStatus(b) === 'OVERDUE').map(owing))),
-        card('cheques', 'Cheques due in 30 days', sum(dueCheques.map(c => c.amount)))] : []),
+    return [welcome, dashboardFilters, h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'LIVE POSITION'), h('h3', {}, 'Business snapshot'), h('p', {}, 'Select any metric to open its underlying entries.'))), h('div', { className: 'grid kpi-grid' }, setup.accounts.map(a => card('account:' + a.name, isPettyCashAccount(a) && pettyCashRows ? 'Cash on Hand · Petty Cash' : a.name + ' balance', balance(a), [], 'Company-wide')),
+      card('sales', 'Sales this period', sum(m.map(gross)), daily(gross), homeBranchFilter || 'All branches'), card('net', 'Net after commission', sum(m.map(net)), daily(net), 'After channel commission'), card('cash', 'Cash not yet deposited', sum(waiting().filter(branchMatch).map(cash)), daily(s => waiting().some(x => x.day === s.day && branchMatch(x)) ? cash(s) : 0), 'Needs deposit matching'),
+      bills ? [card('unpaid', 'Bills unpaid', sum(bills.filter(branchMatch).map(b => Math.max(0, owing(b)))), [], 'Selected branch'), card('overdue', 'Bills overdue', sum(bills.filter(b => branchMatch(b) && billStatus(b) === 'OVERDUE').map(owing))),
+        card('cheques', 'Cheques due in 30 days', sum(dueCheques.map(c => c.amount)), [], 'Selected branch')] : []),
     pettyHeldPanel(),
     h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'CONTROL CENTRE'), h('h3', {}, 'Company and branch setup'), h('p', {}, 'Keep the master records that power every module in one place.'))), companyDetails(), ...branchDetails(),
     ...(tracking() ? [h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'PERFORMANCE'), h('h3', {}, 'Branch performance'))), branchTable()] : []), ...detail()];
