@@ -365,8 +365,8 @@ const impactHint = (category, branch, direction) => {
   const update = () => {
     const account = category.value || 'Uncategorised';
     const site = branch?.value || 'Company-wide';
-    const source = erpLedger.loaded ? 'Cash Desk source; ERP journal posts automatically to mapped ERP accounts after app48.sql' : 'Cash Desk source';
-    note.textContent = `${direction?.value || 'Entry'} → ${account} · branch: ${site}. ${source}. This choice changes the P&L / cashflow classification immediately.`;
+    const source = erpLedger.loaded ? 'ERP posting map is active' : 'ERP posting map is not loaded yet';
+    note.textContent = `${direction?.value || 'Entry'} → ${account} · branch: ${site}. ${source}. This choice controls the P&L and cashflow classification.`;
   };
   [category, branch, direction].filter(Boolean).forEach(i => i.addEventListener('change', update)); update();
   return note;
@@ -2354,7 +2354,7 @@ const screens = {
     }
     const impact = h('p', { className: 'erp-impact' }), preview = h('div');
     const updateImpact = () => {
-      impact.textContent = `Sales → revenue by channel; branch: ${branch.value || 'Company-wide'}. New rows post automatically to mapped ERP accounts after app48.sql; historical rows remain retained. Commission rates are applied from Company setup.`;
+      impact.textContent = `Sales by channel · branch: ${branch.value || 'Company-wide'} · VAT-inclusive amounts are split into revenue and output VAT. Historical rows remain retained.`;
       const amounts = Object.fromEntries(inputs.filter(x => +x[2].value).map(x => [x[0], +x[2].value]));
       const lines = salesImpactLines([{ amounts, branch: branch.value }]);
       preview.replaceChildren(lines.length ? postingImpactPreview('Sales entry', lines, 'Gross sales are debited to Sales clearing; net revenue and 5% output VAT are credited by channel.') : h('p', { className: 'erp-impact' }, 'Enter a channel amount to see the mapped ERP accounts and before / after balances.'));
