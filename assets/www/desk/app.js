@@ -3378,15 +3378,38 @@ Object.assign(builders, {
 function reportTable(model) {
   const numeric = model.head.map((_, i) => model.rows.some(r => typeof r.c[i] === 'number'));
   const cell = (v, i, content) => h('td', { className: (numeric[i] ? 'n' : '') + (i ? '' : ' first') }, content ?? shown(v, model, i));
-  return h('div', { className: 'card scroll' }, h('table', {},
-    h('thead', {}, h('tr', {}, model.head.map((t, i) => h('th', { className: (numeric[i] ? 'n' : '') + (i ? '' : ' first') }, t)))),
-    h('tbody', {}, model.rows.map(r => {
-      const tr = h('tr', { className: r.strong ? 'strong' : '' }, r.c.map((v, i) => cell(v, i, r.d?.[i] && v
-        ? h('button', { type: 'button', className: 'link', onclick: () => drillInto(r.d[i]()) }, shown(v, model, i)) : null)));
-      if (r.open) { tr.tabIndex = 0; tr.onclick = r.open; tr.onkeydown = e => { if (e.key === 'Enter' && e.target === tr) r.open(); }; }
-      return tr;
-    })),
-    model.total ? h('tfoot', {}, h('tr', {}, model.total.map((v, i) => cell(v, i)))) : ''));
+  let query = '', sort = 0, descending = false;
+  const search = h('input', { type: 'search', placeholder: 'Filter report rows…', ariaLabel: 'Filter report rows' });
+  const sortBy = h('select', { ariaLabel: 'Sort report rows' }, model.head.map((t, i) => new Option(`Sort by ${t}`, String(i))));
+  const direction = h('button', { type: 'button' }, 'Ascending'), count = h('span', { className: 'table-count' }), body = h('div');
+  const textFor = r => r.c.map(v => String(v ?? '')).join(' ').toLowerCase();
+  const compare = (a, b) => {
+    const av = a.c[sort], bv = b.c[sort];
+    if (typeof av === 'number' && typeof bv === 'number') return av - bv;
+    return String(av ?? '').localeCompare(String(bv ?? ''), undefined, { numeric: true, sensitivity: 'base' });
+  };
+  const render = () => {
+    const rows = model.rows.filter(r => !query || textFor(r).includes(query));
+    rows.sort((a, b) => (descending ? -1 : 1) * compare(a, b));
+    count.textContent = `${rows.length} of ${model.rows.length}`;
+    const foot = model.total ? h('tfoot', {}, h('tr', {}, model.total.map((v, i) => cell(v, i)))) : '';
+    const reportGrid = h('table', {},
+      h('thead', {}, h('tr', {}, model.head.map((t, i) => h('th', { className: (numeric[i] ? 'n' : '') + (i ? '' : ' first') }, t)))),
+      h('tbody', {}, rows.map(r => {
+        const tr = h('tr', { className: r.strong ? 'strong' : '' }, r.c.map((v, i) => {
+          const td = cell(v, i, r.d?.[i] && v ? h('button', { type: 'button', className: 'link', onclick: () => drillInto(r.d[i]()) }, shown(v, model, i)) : null);
+          td.setAttribute('data-label', model.head[i]); return td;
+        }));
+        if (r.open) { tr.tabIndex = 0; tr.onclick = r.open; tr.onkeydown = e => { if (e.key === 'Enter' && e.target === tr) r.open(); }; }
+        return tr;
+      })), foot);
+    body.replaceChildren(h('div', { className: 'scroll' }, reportGrid));
+  };
+  search.oninput = () => { query = search.value.trim().toLowerCase(); render(); };
+  sortBy.onchange = () => { sort = +sortBy.value; render(); };
+  direction.onclick = () => { descending = !descending; direction.textContent = descending ? 'Descending' : 'Ascending'; render(); };
+  render();
+  return h('div', { className: 'card report-table' }, h('div', { className: 'table-tools' }, search, sortBy, direction, count), body);
 }
 const tools = (model, title, period) => {
   const bar = h('div', { className: 'bar' });
