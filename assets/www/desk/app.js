@@ -3843,18 +3843,21 @@ function journalScreen() {
   const [al, amount] = field('Amount (AED)', 'number'), [ml, memo] = field('Memo / source reference');
   date.value = today(); amount.min = '0.01'; amount.step = '0.01';
   const [sl, state] = coreSelect('Save as', [['draft', 'Draft for review'], ['posted', 'Post now']]);
-  const impact = h('div', { className: 'erp-impact', role: 'status' });
+  const impact = h('div', { className: 'erp-impact', role: 'status' }), ledgerPreview = h('div');
   const refreshImpact = () => {
     const d = accounts.find(a => String(a.id) === debit.value), c = accounts.find(a => String(a.id) === credit.value), v = +amount.value || 0;
     impact.textContent = d && c && v > 0
       ? `Debit ${d.code} ${d.name} +AED ${money(v)} · Credit ${c.code} ${c.name} −AED ${money(v)} · Branch: ${branch.value ? branch.options[branch.selectedIndex].text : 'Company-wide'}`
       : 'Choose two accounts and an amount to preview the exact ledger impact.';
+    const branchLabel = branch.value ? branch.options[branch.selectedIndex].text : 'Company-wide';
+    ledgerPreview.replaceChildren(d && c && v > 0
+      ? postingImpactPreview('Manual journal', [{ account: d, source: 'Manual debit', debit: v, credit: 0, memo: memo.value, branch: branchLabel }, { account: c, source: 'Manual credit', debit: 0, credit: v, memo: memo.value, branch: branchLabel }], 'This is a balanced preview only; the entry is posted after you submit the form.')
+      : h('p', { className: 'erp-impact' }, 'Choose two accounts and an amount to see before / after balances.'));
   };
-  [debit, credit, amount, branch].forEach(i => i.addEventListener('input', refreshImpact));
-  [debit, credit, amount, branch].forEach(i => i.addEventListener('change', refreshImpact)); refreshImpact();
+  [debit, credit, amount, branch, memo].forEach(i => { i.addEventListener('input', refreshImpact); i.addEventListener('change', refreshImpact); }); refreshImpact();
   const msg = h('span', { className: 'msg', role: 'status' });
   const form = h('form', { className: 'card' }, h('h3', {}, 'New journal entry'), h('p', { className: 'msg' }, 'This controlled form creates two balanced lines. Use the source reference so another reviewer can trace the posting.'),
-    h('div', { className: 'grid' }, dl, xl, bl, dal, cal, al, ml, sl), impact, h('div', { className: 'bar' }, h('button', { className: 'main' }, 'Save journal'), msg));
+    h('div', { className: 'grid' }, dl, xl, bl, dal, cal, al, ml, sl), impact, ledgerPreview, h('div', { className: 'bar' }, h('button', { className: 'main' }, 'Save journal'), msg));
   form.onsubmit = async e => {
     e.preventDefault(); msg.textContent = 'Saving…'; form.querySelector('button').disabled = true;
     try {
