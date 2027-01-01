@@ -1975,18 +1975,29 @@ const screens = {
     ...(tracking() ? [h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'PERFORMANCE'), h('h3', {}, 'Branch performance'))), branchTable()] : []), ...detail()];
   },
   Monthly(row) {
-    // months with a budget, and any month with planned entries, so its lapsed payments can be reached
-    const [ml, pick] = monthField('Select month', [...new Set([...budget, ...plan.filter(p => p.day >= (setup.opening?.start || '2026-10-01'))].map(b => b.day.slice(0, 7)))].sort());
-    if ([...pick.options].some(o => o.value === (month || today().slice(0, 7)))) pick.value = month || today().slice(0, 7);
-    const m = pick.value; pick.onchange = () => { month = pick.value; dayPick = ''; draw(); };
+    // months with a budget or planned entries are quick choices; any valid month can also be opened directly
+    const budgetRows = budget || [], planRows = plan || [];
+    const knownMonths = [...new Set([...budgetRows, ...planRows.filter(p => p.day >= (setup.opening?.start || '2026-10-01'))].map(b => b.day.slice(0, 7)))].sort();
+    const [ml, pick] = monthField('Select month', knownMonths);
+    const [jl, jump] = field('Open any month', 'month');
+    jump.min = (setup.opening?.start || '2026-10-01').slice(0, 7);
+    const requestedMonth = /^\d{4}-\d{2}$/.test(month) ? month : '';
+    if (requestedMonth) jump.value = requestedMonth;
+    else if ([...pick.options].some(o => o.value === today().slice(0, 7))) pick.value = today().slice(0, 7);
+    const m = requestedMonth || pick.value || today().slice(0, 7);
+    pick.onchange = () => { month = pick.value; jump.value = month; dayPick = ''; draw(); };
+    jump.onchange = () => {
+      if (!/^\d{4}-\d{2}$/.test(jump.value)) return;
+      if (jump.value < jump.min) return void (jump.value = jump.min);
+      month = jump.value; pick.value = knownMonths.includes(month) ? month : ''; dayPick = ''; draw();
+    };
     const [vl, view] = field('Calendar view', '', [['both', 'Forecast + live'], ['forecast', 'Forecast only'], ['live', 'Live only']]);
     view.value = calendarView; view.onchange = () => { calendarView = view.value || 'both'; draw(); };
-    if (!m) return [h('p', { className: 'msg' }, 'Load the budget first.')];
-    const r = books.monthly({ setup: { ...setup, suppliers }, bank, bills, cheques }, plan, budget, m, today());
+    const r = books.monthly({ setup: { ...setup, suppliers }, bank, bills, cheques }, planRows, budgetRows, m, today());
     const day = row ? row.day : dayPick.startsWith(m) ? dayPick : today().startsWith(m) ? today() : m + '-01', d = r.days.find(x => x.day === day);
     const glance = [['Opening balance', 'opening'], ['Sales receipts', 'receipts'], ['Other money in', 'other'], ['Total money in', 'inflows'], ['Payments and bills', 'pay'], ['Cheques', 'chq'], ['Commission', 'fee'], ['Total money out', 'outflows'], ['Closing balance', 'closing']];
     const low = r.days.reduce((a, x) => x.live < a.live ? x : a);
-    const outs_ = plan.filter(p => p.kind !== 'in' && p.status === 'Scheduled'), stillDue = books.remaining(outs_, bank, p => p.ref || 'P' + p.id);
+    const outs_ = planRows.filter(p => p.kind !== 'in' && p.status === 'Scheduled'), stillDue = books.remaining(outs_, bank, p => p.ref || 'P' + p.id);
     const todayDue = sum(outs_.filter(p => p.day === today() && p.day.startsWith(m)).map(p => stillDue.get(p)));
     const show = v => v ? money(v) : '';
     const chip = (text, go) => h('button', { type: 'button', className: 'chip', onclick: e => { e.stopPropagation(); go(); } }, text);
@@ -2025,11 +2036,11 @@ const screens = {
     const edit = row?.id && !row.typed ? row : null;
     if (row && !row.typed) setValues([[kind, row.kind], [payee, row.payee], [amount, row.amount], [category, row.category], [site, row.site], [status, row.status], [ref, row.ref], [notes, row.notes]]);
     const same = (x, y) => String(x || '').trim().toLowerCase() === String(y || '').trim().toLowerCase();
-    const names = h('datalist', { id: 'plan-payees' }, [...new Set([...suppliers.map(s => s.name), ...owed.map(o => o.payee), ...plan.map(p => p.payee)])].sort().map(v => new Option(v)));
+    const names = h('datalist', { id: 'plan-payees' }, [...new Set([...suppliers.map(s => s.name), ...owed.map(o => o.payee), ...planRows.map(p => p.payee)])].sort().map(v => new Option(v)));
     payee.setAttribute('list', 'plan-payees');
     const hint = h('p');
     const known = () => {
-      const sup = suppliers.find(s => same(s.name, payee.value)), past = [...bank, ...plan].filter(x => same(x.payee, payee.value)).sort((a, b) => b.day.localeCompare(a.day));
+      const sup = suppliers.find(s => same(s.name, payee.value)), past = [...bank, ...planRows].filter(x => same(x.payee, payee.value)).sort((a, b) => b.day.localeCompare(a.day));
       const last = key => past.find(x => x[key])?.[key] || '';
       const typedDue = books.remaining(owed, bank, o => 'O' + o.id), balance = owed.find(o => same(o.payee, payee.value) && typedDue.get(o) > 0);
       const due = sum(bills.filter(b => same(b.supplier, payee.value)).map(b => Math.max(0, owing(b)))) + sum(owed.filter(o => same(o.payee, payee.value)).map(o => typedDue.get(o)));
@@ -2088,7 +2099,7 @@ const screens = {
       el.firstChild.append(h('tfoot', {}, h('tr', {}, foot)));
       return el;
     };
-    const sched = plan.filter(p => p.status === 'Scheduled' && p.kind !== 'in'), left = books.remaining(sched, bank, p => p.ref || 'P' + p.id);
+    const sched = planRows.filter(p => p.status === 'Scheduled' && p.kind !== 'in'), left = books.remaining(sched, bank, p => p.ref || 'P' + p.id);
     const booked = ref => sum(sched.filter(p => p.day >= today() && p.ref?.toLowerCase() === ref.toLowerCase()).map(p => left.get(p)));
     const balances = books.remaining(owed, bank, o => 'O' + o.id);
     // what pending cheques already cover, invoice by invoice
@@ -2257,7 +2268,7 @@ const screens = {
       main.append(sheet);
     };
     // a receipt is matched only against money coming in; sales settlements are not offered
-    const coming = plan.filter(p => p.status === 'Scheduled' && p.kind === 'in'), awaited = books.awaited(coming, bank);
+    const coming = planRows.filter(p => p.status === 'Scheduled' && p.kind === 'in'), awaited = books.awaited(coming, bank);
     const incoming = bank.filter(b => +b.money_in && !b.plan_id && !/settlement$|^cash deposit$|^inter-account transfer$/i.test(b.type) && !coming.some(p => lc(b.ref) === keyOf(p)));
     const matchReceipt = p => matcher('', p.left, incoming, b => ({ plan_id: p.id, ...(p.ref ? reref(b, p.ref) : {}) }), false, 'money_in', 'Match with money received');
     const late = cheques.filter(c => chequeStatus(c) === 'Pending' && (c.revised || c.day) <= today());
@@ -2329,7 +2340,7 @@ const screens = {
       ['Projected close', amt(r.live.closing)], ['Lowest day', nice(low.day)], ['Owed to vendors', money(sum(vendorsOwed.map(v => v.owe)))]
     ]);
     return [hero, h('div', { className: 'month' }, panel || [], typed ? editBalance() : [],
-      h('div', { className: 'tools' }, ml, h('button', { type: 'button', className: 'main', onclick: () => draw(fresh(day)) }, '+ Add payment or receipt')),
+      h('div', { className: 'tools' }, ml, jl, h('span', { className: 'hint' }, knownMonths.includes(m) ? 'Open any month to review future periods before budget is loaded.' : 'Future month: add budget values in Planning or enter scheduled movements below.'), h('button', { type: 'button', className: 'main', onclick: () => draw(fresh(day)) }, '+ Add payment or receipt')),
       h('div', { className: 'top' }, summary, facts),
       moved?.month === m ? h('div', { className: 'bar', role: 'status' }, h('span', {}, `Moved ${moved.text} from ${nice(moved.from)} to ${nice(moved.to)}.`), chip('Undo', undoMove), chip('Dismiss', () => { moved = null; draw(); })) : [],
       section('Daily balance', h('div', { className: 'bar calendar-toolbar' }, h('p', { className: 'hint' }, 'Live is bank-to-date plus expected movements; forecast is the plan. Weekends are shaded.' + (mouse ? ' Drag an unpaid payment to another day.' : '')), vl), dayTable()),
@@ -2794,14 +2805,29 @@ const screens = {
     const [vl, view] = field('Report', '', ['Summary', 'Budget vs actual', 'Edit budget', 'Health check', 'Settings']);
     view.value = planView; view.onchange = () => { planView = view.value; draw(); };
     const head = h('div', { className: 'card grid' }, vl), out = [head, ...pettyWarning()];
-    const now = today().slice(0, 7), months = [...new Set(budget.map(b => b.day.slice(0, 7)))].sort();
+    const budgetRows = budget || [];
+    const now = today().slice(0, 7), months = [...new Set(budgetRows.map(b => b.day.slice(0, 7)))].sort();
     if (planView === 'Cash forecast') planView = 'Summary';
     if (planView === 'Health check') return [...out, ...healthCheck()];
     if (planView === 'Settings') return [...out, ...planSettings({ h, ok, sb, money, sum, monthName, saveSetup, reload, draw, setup, budget, bank })];
     if (!months.length) return [...out, h('p', { className: 'msg' }, 'No budget loaded yet. Run the budget import file in Supabase.')];
-    const plan = (m, line) => sum(budget.filter(b => b.day.startsWith(m) && b.line === line).map(b => b.amount));
+    const plan = (m, line) => sum(budgetRows.filter(b => b.day.startsWith(m) && b.line === line).map(b => b.amount));
     const monthEnd = m => new Date(Date.UTC(+m.slice(0, 4), +m.slice(5), 0)).toISOString().slice(0, 10);
-    const chooser = () => { const [ml, pick] = monthField('Select month', months); planMonth = months.includes(planMonth) ? planMonth : months.includes(now) ? now : months[0]; pick.value = planMonth; pick.onchange = () => { planMonth = pick.value; draw(); }; head.append(ml); };
+    const chooser = () => {
+      const [ml, pick] = monthField('Select month', months), [fl, future] = field('Open / create month', 'month');
+      planMonth = /^\d{4}-\d{2}$/.test(planMonth) ? planMonth : (months.includes(now) ? now : months[0]);
+      future.min = (setup.opening?.start || '2026-10-01').slice(0, 7);
+      pick.value = months.includes(planMonth) ? planMonth : '';
+      future.value = planMonth;
+      pick.onchange = () => { planMonth = pick.value; future.value = planMonth; draw(); };
+      future.onchange = () => {
+        if (!/^\d{4}-\d{2}$/.test(future.value)) return;
+        if (future.value < future.min) return void (future.value = future.min);
+        planMonth = future.value; pick.value = months.includes(planMonth) ? planMonth : ''; draw();
+      };
+      head.append(h('div', { className: 'grid plan-month-picker' }, ml, fl));
+      if (!months.includes(planMonth)) head.append(h('p', { className: 'hint' }, 'This month has no budget rows yet. Enter values in Edit budget and save to create the month.'));
+    };
     if (planView === 'Summary') {
       const t = books(data, today()), before = books(data, new Date(Date.parse(now + '-01') - 864e5).toISOString().slice(0, 10));
       const card = (label, value) => h('div', { className: 'card' }, h('div', {}, label), h('div', { className: 'big' }, value));
@@ -2839,9 +2865,9 @@ const screens = {
       if (planMonth === now) out.push(h('p', {}, 'This month is not finished: actuals are up to today, the budget is for the whole month.'));
     } else {
       chooser();
-      const lines = [...new Set(budget.map(b => b.line))];
+      const lines = [...new Set(budgetRows.map(b => b.line))];
       const inputs = lines.map(l => { const [el, i] = field(l); i.inputMode = 'decimal'; i.value = plan(planMonth, l); return [l, el, i]; });
-      out.push(form(h('div', { className: 'grid' }, inputs.map(x => x[1])), async () => {
+      out.push(form([h('p', { className: 'hint' }, 'For a new future month, the fields start at zero. Save the month once to make it available in Cash Calendar and future cash forecasts.'), h('div', { className: 'grid' }, inputs.map(x => x[1]))], async () => {
         const rows = inputs.map(([line, , i]) => ({ day: planMonth + '-01', line, amount: Number(i.value.replace(/,/g, '') || 0) }));
         if (rows.some(r => Number.isNaN(r.amount))) throw new Error('Use numbers only.');
         ok(await sb.from('cd_budget').upsert(rows, { onConflict: 'day,line' }));
@@ -2854,9 +2880,10 @@ const screens = {
 // lowest expected cash in each month from today, taken from the Monthly screen's own live balance
 function expectedCash() {
   if (!plan) return [];
-  const last = [...budget, ...plan].map(x => x.day.slice(0, 7)).sort().pop(), out = [];
+  const budgetRows = budget || [], planRows = plan || [];
+  const last = [...budgetRows, ...planRows].map(x => x.day.slice(0, 7)).sort().pop(), out = [];
   for (let m = today().slice(0, 7); last && m <= last; m = new Date(Date.UTC(+m.slice(0, 4), +m.slice(5), 1)).toISOString().slice(0, 7)) {
-    const days = books.monthly({ setup: { ...setup, suppliers }, bank, bills, cheques }, plan, budget, m, today()).days.filter(d => d.day >= today());
+    const days = books.monthly({ setup: { ...setup, suppliers }, bank, bills, cheques }, planRows, budgetRows, m, today()).days.filter(d => d.day >= today());
     if (days.length) out.push({ month: m, closing: Math.min(...days.map(d => d.live)) });
   }
   return out;
