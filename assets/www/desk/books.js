@@ -975,6 +975,13 @@ books.bankStatement = bankStatement;
 books.matchStatement = matchStatement;
 books.suggestEntry = suggestEntry;
 books.vatPart = vatPart;
+// VAT inside a Cash Desk bill (amounts include VAT): from its lines, else from its VAT rate; null when none was recorded
+books.billVat = bill => {
+  const lines = [...(bill.lines || []), ...(bill.account_lines || [])], c = v => Math.round(v * 100) / 100;
+  if (lines.length && lines.every(l => l.vat != null)) return c(lines.reduce((a, l) => a + +l.vat, 0));
+  const rate = +bill.vat_rate || 0;
+  return rate ? c(+bill.amount * rate / (100 + rate)) : null;
+};
 root.books = books;
 if (typeof module !== 'undefined') module.exports = books;
 })(typeof window === 'undefined' ? {} : window);

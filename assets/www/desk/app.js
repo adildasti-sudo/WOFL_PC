@@ -171,7 +171,7 @@ async function reload() {
 // payments are never typed twice: they are read from the bank ledger by invoice or cheque number
 const outs = () => bank.filter(b => +b.money_out && b.type !== 'Inter-account transfer');
 const paid = (ref, type) => ref ? sum(outs().filter(b => b.ref === ref && (!type || b.type === type)).map(b => b.money_out)) : 0;
-let cache = null, openVendor = '', mode = '', billType = '', pos = [], credits = [], vendorQuery = '', vendorScope = 'Active', procureMode = 'po', procVendorId = '', paymentEdit = null;
+let cache = null, openVendor = '', mode = '', billType = '', pos = [], credits = [], vendorQuery = '', vendorScope = 'Active', procureMode = 'po', procVendorId = '', paymentEdit = null, procurementBillEdit = null;
 const alloc = () => cache ||= books.allocate(bank, bills, cheques, suppliers);
 const settled = b => alloc().paid.get(b) || 0;
 const owing = b => Math.round((b.amount - settled(b)) * 100) / 100;
@@ -1623,9 +1623,10 @@ function vendorErpHistory(vendor) {
   const openLegacyBill = row => { tab = 'Vendors'; openVendor = vendor.name; mode = ''; draw(row); };
   const openLegacyPayment = row => { tab = row?.cheque_no ? 'Cheques' : 'Bank'; mode = ''; draw(row); };
   const openPaymentEdit = row => { paymentEdit = row; procVendorId = id; tab = 'Procurement'; mode = ''; draw(); };
+  const editErpBill = bill => { if (!['submitted', 'approved'].includes(bill.status)) return alert('Posted, cancelled and void ERP bills cannot be edited. Use the credit-note or void workflow.'); procurementBillEdit = bill; procVendorId = id; procureMode = 'bill'; tab = 'Procurement'; mode = ''; draw(); };
   const postBill = b => h('button', { type: 'button', onclick: async e => { e.stopPropagation(); if (!confirm(`Post ${b.invoice_no} to Accounts Payable?`)) return; try { ok(await sb.schema('acct').rpc('post_vendor_bill', { p_bill_id: b.id })); await Promise.all([loadProcurement(), loadJournal()]); draw(); } catch (e2) { alert(e2.message || String(e2)); } } }, 'Post');
   const poRows = orders.map(o => ({ ...o, branch: branchName(o.branch_id), state: h('span', { className: 'status-badge ' + (o.status === 'approved' ? 'good' : o.status === 'rejected' || o.status === 'cancelled' ? 'muted' : 'warn') }, o.status), action: goProcurement('Open PO workflow') }));
-  const billRows = bills_.map(b => { const s = statuses.get(b.id), m = matches.get(b.id); return { ...b, branch: branchName(b.branch_id), outstanding: s ? +s.outstanding_amount : +b.total_amount, match: m?.match_state || 'Not matched', state: h('span', { className: 'status-badge ' + (b.status === 'posted' ? 'good' : b.status === 'rejected' || b.status === 'cancelled' || b.status === 'void' ? 'muted' : 'warn') }, b.status), action: h('div', { className: 'row-actions' }, b.status === 'approved' ? postBill(b) : '', goProcurement('Open')) }; });
+  const billRows = bills_.map(b => { const s = statuses.get(b.id), m = matches.get(b.id); return { ...b, branch: branchName(b.branch_id), outstanding: s ? +s.outstanding_amount : +b.total_amount, match: m?.match_state || 'Not matched', state: h('span', { className: 'status-badge ' + (b.status === 'posted' ? 'good' : b.status === 'rejected' || b.status === 'cancelled' || b.status === 'void' ? 'muted' : 'warn') }, b.status), action: h('div', { className: 'row-actions' }, ['submitted', 'approved'].includes(b.status) ? h('button', { type: 'button', onclick: e => { e.stopPropagation(); editErpBill(b); } }, 'Edit') : '', b.status === 'approved' ? postBill(b) : '', goProcurement('Open')) }; });
   const paymentRows = (erpProcurement.payments || []).filter(p => bills_.some(b => b.id === p.vendor_bill_id)).map(p => {
     const bankRow = (bank || []).find(x => String(x.id) === String(p.bank_id)), chequeRow = (cheques || []).find(x => String(x.id) === String(p.cheque_id));
     return { ...p, invoice: bills_.find(b => b.id === p.vendor_bill_id)?.invoice_no || p.vendor_bill_id, source: bankRow ? `Bank · ${bankRow.ref || bankRow.account || bankRow.id}` : chequeRow ? `Cheque · ${chequeRow.cheque_no || chequeRow.id}` : 'Payment source', state: h('span', { className: 'status-badge ' + (p.status === 'allocated' ? 'good' : 'muted') }, p.status), action: h('div', { className: 'row-actions' }, p.status === 'allocated' ? h('button', { type: 'button', onclick: e => { e.stopPropagation(); openPaymentEdit(p); } }, 'Edit') : '', bankRow || chequeRow ? h('button', { type: 'button', onclick: e => { e.stopPropagation(); openLegacyPayment(bankRow || chequeRow); } }, 'Open source') : '') };
@@ -1634,7 +1635,7 @@ function vendorErpHistory(vendor) {
   const legacyBills = (bills || []).filter(b => b.supplier === vendor.name), legacyPayments = paymentsTo(vendor.name);
   const activityRows = [
     ...orders.map(o => ({ day: o.ordered_on, type: 'Purchase order', ref: o.po_no, branch: branchName(o.branch_id), debit: +o.total_amount || 0, credit: 0, state: o.status, open: () => { tab = 'Procurement'; procVendorId = id; draw(); } })),
-    ...bills_.map(b => ({ day: b.invoice_date, type: 'ERP bill', ref: b.invoice_no, branch: branchName(b.branch_id), debit: +b.total_amount || 0, credit: 0, state: b.status, open: () => { tab = 'Procurement'; procVendorId = id; draw(); } })),
+    ...bills_.map(b => ({ day: b.invoice_date, type: 'ERP bill', ref: b.invoice_no, branch: branchName(b.branch_id), debit: +b.total_amount || 0, credit: 0, state: b.status, open: () => editErpBill(b) })),
     ...paymentRows.map(p => ({ day: p.paid_on, type: 'ERP payment', ref: p.invoice, branch: '—', debit: 0, credit: Math.abs(+p.amount || 0), state: p.status, open: p.status === 'allocated' ? () => openPaymentEdit(p) : null })),
     ...legacyBills.map(b => ({ day: b.day, type: 'Historical bill', ref: b.invoice_no, branch: b.branch || '—', debit: +b.gross || +b.amount || 0, credit: 0, state: billStatus(b), open: () => openLegacyBill(b) })),
     ...creditRows.map(c => ({ day: c.day, type: 'Credit note', ref: c.invoice_no, branch: c.branch || '—', debit: 0, credit: Math.abs(+c.amount || 0), state: 'Recorded', open: () => openLegacyBill(c) })),
@@ -2629,7 +2630,8 @@ window.woflClient = () => sb; // export.js prints who made the file
 const REPORTS = [
   ['Management', window.WoflMgmt.LIST],
   ['Financial statements', [['pl', 'Profit and loss'], ['bs', 'Balance sheet'], ['cf', 'Cash flow'], ['branch', 'Profit by branch']]],
-  ['Sales', [['sday', 'Sales by day'], ['sbranch', 'Sales by branch'], ['schannel', 'Sales by channel'], ['svat', 'VAT on sales']]],
+  ['Sales', [['smonth', 'Sales summary by month'], ['sday', 'Sales by day'], ['sbranch', 'Sales by branch'], ['schannel', 'Sales by channel'], ['sreg', 'Sales register'], ['sacct', 'Sales by ERP account']]],
+  ['VAT', [['vret', 'VAT return summary'], ['svat', 'Output VAT on sales'], ['vin', 'Input VAT register'], ['vsup', 'Input VAT by supplier'], ['vledger', 'VAT check against ERP ledger']]],
   ['Vendors and bills', [['ageing', 'Amounts owed (ageing)'], ['bills', 'Bills'], ['vpay', 'Payments to vendors'], ['cheques', 'Cheques']]],
   ['Bank and expenses', [['statement', 'Account statement'], ['spend', 'Spending by category'], ['types', 'Money in and out by type']]],
   ['Procurement', [['erpprocvendor', 'Spend by vendor'], ['erpprocitem', 'Spend by item'], ['erpprocaccount', 'Spend by account'], ['erpprocpo', 'Purchase order register'], ['erpprocpayables', 'Payables register'], ['erpap', 'Accounts payable ageing']]],
@@ -3079,6 +3081,86 @@ function exportModel(model, title, period) {
   return { brand: 'WOFL Finance Desk', title: `${title} · ${period}`, name: `${title} ${repFrom} to ${repTo}`.replace(/[^\p{L}\p{N} ._-]+/gu, ' ').replace(/\s+/g, ' '),
     head: model.head, rows: model.rows.map(r => r.c), total: model.total, counts: model.counts };
 }
+// Sales and VAT reports. Every sales amount includes 5% VAT.
+const salesIn = () => sales.filter(s => inRange(s.day));
+const salesFigures = list => { const total = cents(sum(list.map(gross))), fee = cents(sum(list.map(feeOf))); return [total, vatOf(total), exVat(total), fee, cents(total - fee)]; };
+const SALES_HEAD = ['Sales incl. VAT', 'Output VAT', 'Sales excl. VAT', 'Commission', 'Net receivable'];
+// purchases with their VAT: Cash Desk bills and credit notes, posted ERP bills not already among them, petty cash
+function purchaseVat() {
+  const supplier = name => (suppliers || []).find(s => s.name === name), out = [];
+  const add = (day, source, ref, name, trn, total, vat) => out.push({ day, source, ref: ref || '', name: name || '', trn: trn || '', total: cents(total), vat: vat == null ? 0 : cents(vat), none: vat == null });
+  const ofBill = new Map((bills || []).map(b => [b.invoice_no, { ...b, amount: b.gross ?? b.amount }]));
+  for (const b of ofBill.values()) add(b.day, 'Bill', b.invoice_no, b.supplier, supplier(b.supplier)?.trn, b.amount, books.billVat(b));
+  for (const c of credits || []) {
+    const b = ofBill.get(c.credit_of), vat = b && books.billVat(b);
+    add(c.day, 'Credit note', c.invoice_no, c.supplier, supplier(c.supplier)?.trn, c.amount, vat == null ? null : vat * c.amount / b.amount);
+  }
+  for (const b of erpProcurement.bills || []) {
+    if (b.status !== 'posted' || ofBill.has(b.invoice_no)) continue;
+    const v = (suppliers || []).find(s => String(s.id) === String(b.vendor_id));
+    add(b.invoice_date, 'ERP bill', b.invoice_no, v?.name, v?.trn, procurementBillGross(b), procurementBillVat(b));
+  }
+  for (const t of pettySpent || []) add(t.txn_date, 'Petty cash', t.invoice_number, t.notes || t.employee_name, '', +t.amount, +t.vat_amount ? +t.vat_amount : null);
+  return out.filter(x => inRange(x.day)).sort((a, b) => a.day.localeCompare(b.day));
+}
+const missingSources = () => [pettySpent ? '' : 'Petty cash is not loaded, so it is left out.', erpProcurement.loaded ? '' : 'ERP procurement bills are not loaded, so they are left out.'].filter(Boolean).join(' ');
+const ledgerLines = () => (erpJournal.entries || []).filter(e => e.status === 'posted' && inRange(e.entry_date)).flatMap(e => (erpJournal.lines || []).filter(l => l.journal_entry_id === e.id));
+Object.assign(builders, {
+  smonth: () => {
+    const list = salesIn(), head = ['Month', 'Branch', ...SALES_HEAD];
+    const rows = [...new Set(list.map(s => s.day.slice(0, 7) + '|' + s.branch))].sort().map(k => {
+      const own = list.filter(s => s.day.slice(0, 7) + '|' + s.branch === k), [month, branch] = k.split('|');
+      return { c: [month, branch, ...salesFigures(own)], d: { 2: () => entries(`Sales · ${branch} · ${month}`, own.map(s => [s, gross(s)])) } };
+    });
+    return { head, rows, total: totalRow(head, rows, 2) };
+  },
+  sreg: () => {
+    const head = ['Date', 'Branch', 'Deposit ref', ...SALES_HEAD];
+    const rows = salesIn().sort((a, b) => a.day.localeCompare(b.day) || a.branch.localeCompare(b.branch))
+      .map(s => ({ c: [nice(s.day), s.branch, s.deposit_ref || '', ...salesFigures([s])], open: () => { tab = 'Sales'; draw(s); } }));
+    return { head, rows, total: totalRow(head, rows, 3) };
+  },
+  sacct: () => {
+    const list = salesIn(), lines = ledgerLines(), head = ['Channel', 'ERP revenue account', 'Sales incl. VAT', 'Posted in ERP', 'Difference'];
+    const rows = [...new Set(list.flatMap(s => Object.keys(s.amounts)))].sort().map(name => {
+      const account = (erpLedger.accounts || []).find(a => a.source_category === `LEGACY:sales-revenue:${name}`);
+      const total = cents(sum(list.map(s => s.amounts[name]))), posted = account ? cents(sum(lines.filter(l => l.account_id === account.id).map(l => (+l.credit || 0) - (+l.debit || 0)))) : 0;
+      return { c: [name, account ? `${account.code} · ${account.name}` : 'No account mapped', total, posted, cents(total - posted)] };
+    }).filter(r => r.c[2] || r.c[3]);
+    return { head, rows, total: totalRow(head, rows, 2), note: erpJournal.loaded ? 'The ERP posts sales including VAT to revenue; output VAT is not split into its own account.' : 'The ERP journal register is not loaded, so posted amounts show as zero.' };
+  },
+  vret: () => {
+    const [total, output, net] = salesFigures(salesIn()), buys = purchaseVat().filter(x => !x.none);
+    const spend = cents(sum(buys.map(x => x.total - x.vat))), input = cents(sum(buys.map(x => x.vat)));
+    const rows = [['1b', 'Standard rated supplies in Dubai', net, output], ['8', 'Total sales and output tax', net, output],
+      ['9', 'Standard rated expenses', spend, input], ['11', 'Total expenses and recoverable tax', spend, input],
+      ['14', output >= input ? 'Net VAT payable' : 'Net VAT refundable', '', cents(output - input)]].map((c, i) => ({ c, strong: i === 4 }));
+    return { head: ['Box', 'Description', 'Amount excl. VAT', 'VAT'], rows, note: `Working paper, not a filed return. Treats all sales (${money(total)}) as Dubai standard rated. Excludes commission VAT, bank charges, reverse charge, imports and adjustments: check those and the tax invoices before filing. ${missingSources()}` };
+  },
+  vin: () => {
+    const list = purchaseVat(), head = ['Date', 'Source', 'Invoice', 'Supplier / detail', 'TRN', 'Total', 'VAT', 'Check'];
+    const seen = list.reduce((m, x) => x.ref ? m.set(x.ref, (m.get(x.ref) || 0) + 1) : m, new Map());
+    const rows = list.map(x => ({ c: [nice(x.day), x.source, x.ref, x.name, x.trn, x.total, x.vat,
+      [x.none ? 'No VAT recorded' : '', x.vat && !x.trn ? 'No TRN' : '', seen.get(x.ref) > 1 ? 'Invoice number repeats' : ''].filter(Boolean).join(', ')] }));
+    return { head, rows, total: ['Total', '', '', '', '', columnTotal(rows, 5), columnTotal(rows, 6), ''], note: missingSources() };
+  },
+  vsup: () => {
+    const list = purchaseVat().filter(x => x.source !== 'Petty cash'), head = ['Supplier', 'TRN', 'Total', 'VAT', 'Excl. VAT'];
+    const rows = [...new Set(list.map(x => x.name))].map(name => {
+      const own = list.filter(x => x.name === name), total = cents(sum(own.map(x => x.total))), vat = cents(sum(own.map(x => x.vat)));
+      return { c: [name, own[0].trn, total, vat, cents(total - vat)] };
+    }).sort((a, b) => b.c[3] - a.c[3]);
+    return { head, rows, total: totalRow(head, rows, 2), note: 'Petty cash is listed in the input VAT register.' };
+  },
+  vledger: () => {
+    const account = (erpLedger.accounts || []).find(a => a.code === 'ERP-117000');
+    const posted = cents(sum(ledgerLines().filter(l => account && l.account_id === account.id).map(l => (+l.debit || 0) - (+l.credit || 0))));
+    const input = cents(sum(purchaseVat().map(x => x.vat))), output = salesFigures(salesIn())[1];
+    const rows = [['Input VAT', 'ERP-117000 Input VAT Recoverable', input, posted, cents(input - posted)], ['Output VAT', 'No output VAT account', output, 0, output]].map(c => ({ c }));
+    return { head: ['Tax', 'ERP account', 'Per Cash Desk', 'Posted in ERP', 'Difference'], rows, note: `${erpJournal.loaded ? '' : 'The ERP journal register is not loaded. '}${missingSources()}` };
+  },
+});
+
 function reportTable(model) {
   const numeric = model.head.map((_, i) => model.rows.some(r => typeof r.c[i] === 'number'));
   const cell = (v, i, content) => h('td', { className: (numeric[i] ? 'n' : '') + (i ? '' : ' first') }, content ?? shown(v, model, i));
@@ -3112,7 +3194,7 @@ function drillInto(model) {
 
 function reportsScreen() {
   const now = today(), month = now.slice(0, 7), last = dayBefore(month + '-01').slice(0, 7), quarter = `${now.slice(0, 4)}-${String(Math.floor((+now.slice(5, 7) - 1) / 3) * 3 + 1).padStart(2, '0')}`;
-  const ranges = { 'This month': [month + '-01', now], 'Last month': [last + '-01', monthEnd(last)], 'This quarter': [quarter + '-01', now], 'This year': [now.slice(0, 4) + '-01-01', now],
+  const ranges = { 'This month': [month + '-01', now], 'Last month': [last + '-01', monthEnd(last)], 'This quarter': [quarter + '-01', now], 'Last quarter': (() => { const end = dayBefore(quarter + '-01'), m = +end.slice(5, 7); return [`${end.slice(0, 4)}-${String(m - 2).padStart(2, '0')}-01`, end]; })(), 'This year': [now.slice(0, 4) + '-01-01', now],
     'All entries': [[setup.opening?.start || '2026-10-01', sales[0]?.day, bank[0]?.day].filter(Boolean).sort()[0], now] };
   if (!repFrom) [repFrom, repTo] = ranges['This month'];
   const [rl, pick] = field('Report', '', []);
@@ -3632,16 +3714,23 @@ function procurementScreen() {
     setValues([[item, seed?.item], [description, seed?.description], [qty, seed?.qty || 1], [unit, seed?.unit || 'each'], [price, seed?.price], [vat, String(seed?.vat ?? 5)], [account, seed?.account || '']]);
     const found = activeItems.find(x => same(x.name, item.value)); if (found && item.masterPicker) item.masterPicker.value = found.id; applyItemAccount(found || null);
     const foundUnit = approvedUoms.find(x => same(x.name, unit.value)); if (foundUnit && unit.masterPicker) unit.masterPicker.value = foundUnit.name;
-    const line = { item, description, qty, unit, price, vat, account }, remove = h('button', { type: 'button', className: 'chip', onclick: () => { directBillLineRows.splice(directBillLineRows.indexOf(line), 1); card.remove(); recalcDirectBill(); } }, 'Remove line');
+    const line = { item, description, qty, unit, price, vat, account, lineId: seed?.purchase_order_line_id || null }, remove = h('button', { type: 'button', className: 'chip', onclick: () => { directBillLineRows.splice(directBillLineRows.indexOf(line), 1); card.remove(); recalcDirectBill(); } }, 'Remove line');
     remove.classList.add('danger-chip');
     const card = h('div', { className: 'procurement-line-card' }, h('div', { className: 'procurement-line-head' }, h('strong', {}, 'Bill line'), h('span', { className: 'msg' }, 'Use Item Master for a controlled item, or type a custom service for a direct expense.')), h('div', { className: 'grid procurement-line-grid' }, il, dl, ql, ul, pl, tl, al), h('div', { className: 'procurement-line-actions' }, remove));
     [qty, price, vat].forEach(x => { x.oninput = recalcDirectBill; x.onchange = recalcDirectBill; });
     directBillLineRows.push(line); directBillLinesBox.append(card); recalcDirectBill();
   };
-  addDirectBillLine();
+  const editingDirectBill = procurementBillEdit && vendorBills.find(b => String(b.id) === String(procurementBillEdit.id));
+  if (editingDirectBill) {
+    const sourceLines = vendorBillLines.filter(x => String(x.vendor_bill_id) === String(editingDirectBill.id));
+    const poLines = purchaseOrderLines.filter(x => String(x.purchase_order_id) === String(editingDirectBill.purchase_order_id));
+    directBillVendor.value = String(editingDirectBill.vendor_id || ''); directBillVendor.disabled = true; directBillBranch.value = editingDirectBill.branch_id || ''; directBillInvoice.value = editingDirectBill.invoice_no || '';
+    directBillDate.value = editingDirectBill.invoice_date || today(); directBillDue.value = editingDirectBill.due_date || ''; directBillNotes.value = editingDirectBill.notes || '';
+    sourceLines.forEach(line => { const po = poLines.find(x => String(x.id) === String(line.purchase_order_line_id)); addDirectBillLine({ purchase_order_line_id: line.purchase_order_line_id, item: line.item_label, description: po?.description || '', qty: line.quantity, unit: line.unit, price: line.unit_price, vat: line.vat_rate, account: line.account_id || '' }); });
+  } else addDirectBillLine();
   const directBillMsg = h('span', { className: 'msg', role: 'status' });
-  const directBillForm = h('form', { className: 'card' }, h('h3', {}, 'Enter bill directly'), h('p', {}, 'Use this route when there is no purchase order or receiving step. The bill is saved ready for controlled ledger posting.'), h('div', { className: 'grid' }, dvl, dbl, dil, ddl, dul, dnl), directBillLinesBox,
-    h('button', { type: 'button', onclick: () => addDirectBillLine() }, '+ Add line'), directBillTotalBox, h('div', { className: 'bar' }, h('button', { className: 'main' }, 'Save direct bill'), directBillMsg));
+  const directBillForm = h('form', { className: 'card' }, h('h3', {}, editingDirectBill ? `Edit ERP bill · ${editingDirectBill.invoice_no}` : 'Enter bill directly'), h('p', {}, editingDirectBill ? 'Only submitted or approved, unposted bills can be edited. The full bill header and line coding will be recalculated and audited.' : 'Use this route when there is no purchase order or receiving step. The bill is saved ready for controlled ledger posting.'), h('div', { className: 'grid' }, dvl, dbl, dil, ddl, dul, dnl), directBillLinesBox,
+    h('button', { type: 'button', onclick: () => addDirectBillLine() }, '+ Add line'), directBillTotalBox, h('div', { className: 'bar' }, h('button', { className: 'main' }, editingDirectBill ? 'Save bill edit' : 'Save direct bill'), editingDirectBill ? h('button', { type: 'button', onclick: () => { procurementBillEdit = null; draw(); } }, 'Cancel edit') : '', directBillMsg));
   directBillForm.onsubmit = async e => {
     e.preventDefault(); directBillMsg.textContent = 'Saving…'; directBillForm.querySelector('button.main').disabled = true;
     try {
@@ -3649,12 +3738,18 @@ function procurementScreen() {
         const selected = activeItems.find(i => String(i.id) === String(x.item.masterPicker?.value));
         const mapped = selected?.posting_account_code ? erpLedger.accounts.find(a => a.active && (String(a.code) === String(selected.posting_account_code) || same(a.name, selected.posting_account_code))) : null;
         if (selected && !mapped) throw new Error(`Map ${selected.name} to an ERP account in Item Master before saving this bill.`);
-        return { item_label: x.item.value.trim(), description: x.description.value.trim(), quantity: +x.qty.value, unit: x.unit.value.trim() || 'each', unit_price: +x.price.value, vat_rate: +x.vat.value, account_id: mapped?.id || x.account.value || null };
+        return { purchase_order_line_id: x.lineId || null, item_label: x.item.value.trim(), description: x.description.value.trim(), quantity: +x.qty.value, unit: x.unit.value.trim() || 'each', unit_price: +x.price.value, vat_rate: +x.vat.value, account_id: mapped?.id || x.account.value || null };
       });
       if (!directBillVendor.value || !directBillInvoice.value.trim()) throw new Error('Choose a vendor and enter the vendor invoice number.');
       if (!lines.length || lines.some(x => !x.item_label || !(x.quantity > 0) || !(x.unit_price >= 0))) throw new Error('Every bill line needs an item, positive quantity and a non-negative unit price.');
-      ok(await sb.schema('procurement').rpc('create_vendor_bill_direct', { p_vendor_id: +directBillVendor.value, p_branch_id: directBillBranch.value || null, p_invoice_no: directBillInvoice.value.trim(), p_invoice_date: directBillDate.value || today(), p_due_date: directBillDue.value || null, p_notes: directBillNotes.value.trim(), p_lines: lines }));
-      directBillMsg.textContent = 'Direct bill saved.'; await loadProcurement(); draw();
+      if (editingDirectBill) {
+        ok(await sb.schema('procurement').rpc('update_vendor_bill', { p_bill_id: editingDirectBill.id, p_branch_id: directBillBranch.value || null, p_invoice_no: directBillInvoice.value.trim(), p_invoice_date: directBillDate.value || today(), p_due_date: directBillDue.value || null, p_notes: directBillNotes.value.trim(), p_lines: lines }));
+        procurementBillEdit = null; directBillMsg.textContent = 'Bill edit saved.';
+      } else {
+        ok(await sb.schema('procurement').rpc('create_vendor_bill_direct', { p_vendor_id: +directBillVendor.value, p_branch_id: directBillBranch.value || null, p_invoice_no: directBillInvoice.value.trim(), p_invoice_date: directBillDate.value || today(), p_due_date: directBillDue.value || null, p_notes: directBillNotes.value.trim(), p_lines: lines }));
+        directBillMsg.textContent = 'Direct bill saved.';
+      }
+      await loadProcurement(); draw();
     } catch (e) { directBillMsg.textContent = e.message || String(e); directBillForm.querySelector('button.main').disabled = false; }
   };
 
@@ -3705,7 +3800,7 @@ function procurementScreen() {
     const target = main.querySelector('#procurement-bill-editor'); target.replaceWith(f); f.id = 'procurement-bill-editor'; f.scrollIntoView({ behavior: 'smooth', block: 'center' });
   };
   const orderRows = purchaseOrders.map(o => { const match = matchForOrder(o.id), activeBill = billForOrder(o.id); return { ...o, vendorName: vendorName(o.vendor_id), branch: branchName(o.branch_id), receiptState: match?.receipt_state || 'No lines', received: `${money(match?.received_qty || 0)} / ${money(match?.ordered_qty || 0)}`, state: h('span', { className: 'status-badge ' + (o.status === 'approved' ? 'good' : o.status === 'rejected' || o.status === 'cancelled' ? 'muted' : 'warn') }, o.status), action: h('div', { className: 'row-actions' }, o.status === 'approved' ? h('button', { type: 'button', onclick: () => openReceipt(o) }, 'Receive') : '', o.status === 'approved' && !activeBill ? h('button', { type: 'button', onclick: () => openBill(o) }, 'Capture bill') : '', h('button', { type: 'button', onclick: () => openErpAttachments('procurement', 'purchase_orders', o.id, `Documents · ${o.po_no}`) }, 'Documents')) }; });
-  const billRows = vendorBills.map(b => { const match = matchForBill(b.id); const post = b.status === 'approved' ? h('button', { type: 'button', onclick: async () => { if (!confirm(`Post ${b.invoice_no} to Accounts Payable and the ledger?`)) return; try { ok(await sb.schema('acct').rpc('post_vendor_bill', { p_bill_id: b.id })); await Promise.all([loadProcurement(), loadJournal()]); draw(); } catch (e) { alert(e.message || String(e)); } } }, 'Post to ledger') : b.status === 'posted' ? h('span', { className: 'status-badge good' }, 'Posted') : ''; return { ...b, vendorName: vendorName(b.vendor_id), branch: branchName(b.branch_id), matchState: match?.match_state || 'Not matched', state: h('span', { className: 'status-badge ' + (b.status === 'approved' || b.status === 'posted' ? 'good' : b.status === 'rejected' || b.status === 'cancelled' || b.status === 'void' ? 'muted' : 'warn') }, b.status), action: h('div', { className: 'row-actions' }, post, h('button', { type: 'button', onclick: () => openErpAttachments('procurement', 'vendor_bills', b.id, `Documents · ${b.invoice_no}`) }, 'Documents')) }; });
+  const billRows = vendorBills.map(b => { const match = matchForBill(b.id); const post = b.status === 'approved' ? h('button', { type: 'button', onclick: async () => { if (!confirm(`Post ${b.invoice_no} to Accounts Payable and the ledger?`)) return; try { ok(await sb.schema('acct').rpc('post_vendor_bill', { p_bill_id: b.id })); await Promise.all([loadProcurement(), loadJournal()]); draw(); } catch (e) { alert(e.message || String(e)); } } }, 'Post to ledger') : b.status === 'posted' ? h('span', { className: 'status-badge good' }, 'Posted') : ''; const edit = ['submitted', 'approved'].includes(b.status) ? h('button', { type: 'button', onclick: () => { procurementBillEdit = b; procVendorId = String(b.vendor_id); procureMode = 'bill'; draw(); } }, 'Edit') : ''; return { ...b, vendorName: vendorName(b.vendor_id), branch: branchName(b.branch_id), matchState: match?.match_state || 'Not matched', state: h('span', { className: 'status-badge ' + (b.status === 'approved' || b.status === 'posted' ? 'good' : b.status === 'rejected' || b.status === 'cancelled' || b.status === 'void' ? 'muted' : 'warn') }, b.status), action: h('div', { className: 'row-actions' }, edit, post, h('button', { type: 'button', onclick: () => openErpAttachments('procurement', 'vendor_bills', b.id, `Documents · ${b.invoice_no}`) }, 'Documents')) }; });
   const editingBill = paymentEdit ? vendorBills.find(b => String(b.id) === String(paymentEdit.vendor_bill_id)) : null;
   const billPaymentOptions = paymentStatusRows.filter(x => vendorBills.some(b => b.id === x.vendor_bill_id && b.status === 'posted') && (+x.outstanding_amount > 0 || String(x.vendor_bill_id) === String(paymentEdit?.vendor_bill_id))).map(x => [x.vendor_bill_id, `${x.invoice_no} · outstanding AED ${money(x.outstanding_amount)}${String(x.vendor_bill_id) === String(paymentEdit?.vendor_bill_id) ? ' · editing allocation' : ''}`]);
   if (editingBill && !billPaymentOptions.some(x => String(x[0]) === String(editingBill.id))) billPaymentOptions.push([editingBill.id, `${editingBill.invoice_no} · editing allocation`]);
@@ -3750,7 +3845,7 @@ function procurementScreen() {
     h('div', {}, h('span', { className: 'eyebrow' }, 'Procurement reporting'), h('h3', {}, 'See the full purchasing picture'), h('p', {}, 'Open a filtered report for vendor spend, item consumption, account coding, payables, ageing or purchase-order commitments.')),
     h('div', { className: 'bar' }, ...[['erpprocvendor', 'Spend by vendor'], ['erpprocitem', 'Spend by item'], ['erpprocaccount', 'Spend by account'], ['erpprocpayables', 'Payables'], ['erpap', 'Ageing'], ['erpprocpo', 'PO register']].map(([id, label]) => h('button', { type: 'button', onclick: () => { repId = id; tab = 'Reports'; draw(); } }, label))));
   const workflowTabs = h('div', { className: 'procurement-switcher' },
-    h('button', { type: 'button', className: procureMode === 'po' ? 'on' : '', onclick: () => { procureMode = 'po'; draw(); } }, 'Purchase order'),
+    h('button', { type: 'button', className: procureMode === 'po' ? 'on' : '', onclick: () => { procureMode = 'po'; procurementBillEdit = null; draw(); } }, 'Purchase order'),
     h('button', { type: 'button', className: procureMode === 'bill' ? 'on' : '', onclick: () => { procureMode = 'bill'; draw(); } }, 'Direct bill'));
   const orderHeading = h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Order and receipt control'), h('h3', {}, 'Purchase orders'), h('p', {}, 'Create direct POs, receive partial deliveries, and trace PO-linked bills against confirmed receipts.')));
   const billHeading = h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Payables control'), h('h3', {}, 'Vendor bills and posting'), h('p', {}, 'Review direct and PO-linked bills, then post approved bills to Accounts Payable.')));

@@ -359,3 +359,9 @@ test('card: leftovers with the same total are grouped by branch and day', () => 
   assert.equal(rest.length, 0);
   assert.deepStrictEqual([g.orders.length, g.sales.length, g.x.total, g.x.txn_no], [4, 2, 146, 't1 + t2']);
 });
+
+test('bill VAT: from lines, then from the rate, else not recorded', () => {
+  assert.equal(books.billVat({ amount: 210, lines: [{ vat: 5 }], account_lines: [{ vat: 5 }] }), 10);
+  assert.equal(books.billVat({ amount: 105, vat_rate: 5 }), 5);
+  assert.equal(books.billVat({ amount: 105, vat_rate: 0 }), null);
+});
