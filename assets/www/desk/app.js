@@ -2350,10 +2350,15 @@ const screens = {
       day.value = !last ? today() : left || next > today() ? last : next;
       branch.value = left && last ? left : recent[0] || open[0] || '';
     }
-    const impact = h('p', { className: 'erp-impact' });
-    const updateImpact = () => { impact.textContent = `Sales → revenue by channel; branch: ${branch.value || 'Company-wide'}. New rows post automatically to mapped ERP accounts after app48.sql; historical rows remain retained. Commission rates are applied from Company setup.`; };
-    branch.addEventListener('change', updateImpact); updateImpact();
-    const f = form([h('p', { className: 'erp-transparency' }, 'Posting preview'), impact, h('div', { className: 'grid', oninput: add }, dl, bl, inputs.map(x => x[1]), nl), total], async () => {
+    const impact = h('p', { className: 'erp-impact' }), preview = h('div');
+    const updateImpact = () => {
+      impact.textContent = `Sales → revenue by channel; branch: ${branch.value || 'Company-wide'}. New rows post automatically to mapped ERP accounts after app48.sql; historical rows remain retained. Commission rates are applied from Company setup.`;
+      const amounts = Object.fromEntries(inputs.filter(x => +x[2].value).map(x => [x[0], +x[2].value]));
+      const lines = salesImpactLines([{ amounts, branch: branch.value }]);
+      preview.replaceChildren(lines.length ? postingImpactPreview('Sales entry', lines, 'Gross sales are debited to Sales clearing; net revenue and 5% output VAT are credited by channel.') : h('p', { className: 'erp-impact' }, 'Enter a channel amount to see the mapped ERP accounts and before / after balances.'));
+    };
+    branch.addEventListener('change', updateImpact); inputs.forEach(x => x[2].addEventListener('input', updateImpact)); updateImpact();
+    const f = form([h('p', { className: 'erp-transparency' }, 'Posting preview'), impact, preview, h('div', { className: 'grid', oninput: () => { add(); updateImpact(); } }, dl, bl, inputs.map(x => x[1]), nl), total], async () => {
       const amounts = Object.fromEntries(inputs.filter(x => +x[2].value).map(x => [x[0], +x[2].value]));
       if (!day.value || !branch.value || !Object.keys(amounts).length) throw new Error('Enter a date, a branch and at least one amount.');
       await write('cd_sales', { day: day.value, branch: branch.value, amounts, notes: notes.value || null }, row?.id);
