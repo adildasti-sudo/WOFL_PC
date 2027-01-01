@@ -2542,7 +2542,8 @@ const screens = {
     if (row) setValues([[kind, row.lease_type], [from, row.expense_from], [upto, row.expense_to], [invs, row.bill_refs]]);
     if (row) setValues([[day, row.day], [num, row.cheque_no], [payee, row.payee], [amount, row.amount], [account, row.account], [site, row.site], [category, row.category], [status, row.status], [revised, row.revised], [notes, row.notes]]);
     else day.value = today();
-    const f = form(h('div', { className: 'grid' }, dl, no, pl, al, bl, sl, cl, tl, rl, kl, fl, ul, il, nl), async () => {
+    const f = form([h('div', { className: 'grid' }, dl, no, pl, al, bl, sl, cl, tl, rl),
+      h('details', { className: 'form-details' }, h('summary', {}, 'Service period, invoice links and notes'), h('div', { className: 'grid' }, kl, fl, ul, il, nl))], async () => {
       if (!day.value || !payee.value.trim() || !(+amount.value > 0)) throw new Error('Enter date, payee and amount.');
       if (!from.value !== !upto.value || upto.value < from.value) throw new Error('Enter both service dates, in order.');
       const missing = invs.value.split(',').map(x => x.trim()).filter(x => x && !bills.some(b => b.invoice_no.toLowerCase() === x.toLowerCase()));
