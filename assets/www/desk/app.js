@@ -2415,8 +2415,18 @@ const screens = {
       }),
       button('Select all shown', () => rows.filter(shown).forEach(x => { x.box.checked = true; })),
       button('Clear', () => rows.forEach(x => { x.box.checked = false; })));
+    const depositPreview = h('div');
+    const refreshDepositPreview = () => {
+      const slip = +amount.value || 0, rest = Math.max(0, +extra.value || 0), salesAmount = Math.max(0, slip - rest), entries = [];
+      if (salesAmount) entries.push({ type: 'Cash deposit', payee: 'Cash sales', money_in: salesAmount, site: '' });
+      if (rest) entries.push({ type: kind.value || 'Other receipt', category: otherCategory.value || 'Unclassified', payee: what.value || 'Other money', money_in: rest, site: '' });
+      const lines = bankImpactLines(entries, account.value);
+      depositPreview.replaceChildren(lines.length ? postingImpactPreview('Deposit posting', lines, 'The full slip debits the selected bank account. Cash sales credit Sales clearing; other money credits the selected posting account.') : h('p', { className: 'erp-impact' }, 'Enter the slip amount to see the mapped ERP accounts and before / after balances.'));
+    };
+    [account, amount, extra, kind, otherCategory, what].forEach(i => ['input', 'change'].forEach(event => i.addEventListener(event, refreshDepositPreview)));
+    refreshDepositPreview();
     const f = form([h('b', {}, edit ? `Link or correct the deposit of ${nice(edit.day)}, ${money(edit.money_in)}` : 'New deposit'),
-      h('div', { className: 'grid' }, dl, al, ml, rl, ol), more,
+      h('div', { className: 'grid' }, dl, al, ml, rl, ol), depositPreview, more,
       h('b', {}, 'Which cash sales are in this deposit?'), h('div', { className: 'grid' }, bl, fl, ul), tools,
       rows.length ? h('div', { className: 'dep-cols' }, cols.map(c => c.el)) : h('p', {}, 'No cash sales are waiting to be banked.'), why, h('div', { className: 'grid' }, nl), info], async () => {
       const sales_ = forSales(), rest = +extra.value || 0, d = difference();
@@ -2441,7 +2451,7 @@ const screens = {
       }
     });
     if (edit) f.lastChild.append(h('button', { type: 'button', onclick: () => draw() }, 'Cancel'));
-    f.oninput = f.onchange = calc; calc();
+    f.oninput = f.onchange = () => { calc(); refreshDepositPreview(); }; calc();
 
     const held = branches.map(b => { const list = waiting().filter(s => s.branch === b); return { b, n: list.length, amount: sum(list.map(cash)), days: Math.max(0, ...list.map(age)) }; }).filter(x => x.n).sort((a, b) => b.days - a.days);
     const uncollected = smartTable({ title: 'Cash not yet banked', file: 'wofl-deposit-cash-not-banked', cols: [['Branch', x => x.b], ['Oldest', x => h('span', { className: x.days > rules.days ? 'neg' : '' }, `${x.days} day${x.days === 1 ? '' : 's'}${x.days > rules.days ? ', late' : ''}`)], ['Entries', x => x.n, 1], ['Cash', x => money(x.amount), 1]],
