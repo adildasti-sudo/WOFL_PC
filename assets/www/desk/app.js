@@ -2805,6 +2805,7 @@ const screens = {
     const [vl, view] = field('Report', '', ['Summary', 'Budget vs actual', 'Edit budget', 'Health check', 'Settings']);
     view.value = planView; view.onchange = () => { planView = view.value; draw(); };
     const head = h('div', { className: 'card grid' }, vl), out = [head, ...pettyWarning()];
+    head.append(h('div', { className: 'bar planning-export-bar' }, h('button', { type: 'button', className: 'main', onclick: () => exportCurrentYearForecast().catch(e => alert(e.message)) }, 'Export current-year forecast workbook')));
     const budgetRows = budget || [];
     const now = today().slice(0, 7), months = [...new Set(budgetRows.map(b => b.day.slice(0, 7)))].sort();
     if (planView === 'Cash forecast') planView = 'Summary';
@@ -3344,6 +3345,75 @@ function fullPack(period) {
     ...list.flatMap(({ title, model }) => [h('h3', {}, title), model.rows.length ? reportTable(model) : h('p', {}, model.note || 'Nothing in these dates.')])));
   main.querySelector('.over')?.remove();
   main.append(panel);
+}
+
+// Export the current calendar year as a planning workbook. This keeps the
+// assumptions and the source rows beside the calculated forecast so the file
+// can be reviewed or handed off without relying on the app session.
+async function exportCurrentYearForecast() {
+  await window.woflLoadXlsx();
+  const year = today().slice(0, 4), from = `${year}-01-01`, to = `${year}-12-31`;
+  const budgetRows = budget || [], planRows = plan || [], bankRows = bank || [], billRows = bills || [], chequeRows = cheques || [];
+  const data = { setup: { ...setup, suppliers }, bank: bankRows, bills: billRows, cheques: chequeRows };
+  const openingMonth = (setup.opening?.start || '2026-10-01').slice(0, 7);
+  const months = Array.from({ length: 12 }, (_, i) => `${year}-${String(i + 1).padStart(2, '0')}`);
+  const clean = value => value == null ? '' : typeof value === 'object' ? JSON.stringify(value) : value;
+  const append = (book, name, head, rows, note = '') => {
+    const body = [note ? [note] : [], head, ...rows.map(row => row.map(clean))].filter(row => row.length);
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(body), name.slice(0, 31));
+  };
+  const flatten = (value, path = '', out = []) => {
+    if (value && typeof value === 'object' && !Array.isArray(value)) Object.entries(value).forEach(([key, item]) => flatten(item, path ? `${path}.${key}` : key, out));
+    else if (Array.isArray(value)) out.push([path, JSON.stringify(value)]);
+    else out.push([path, value]);
+    return out;
+  };
+  const book = XLSX.utils.book_new();
+  append(book, 'Read me', ['Topic', 'Details'], [
+    ['Workbook', `WOFL current-year forecast for ${year}`],
+    ['Forecast', 'Forecast columns use the saved budget, weekday sales weights, scheduled planned movements and pending cheques.'],
+    ['Live', 'Live columns use bank-to-date values and expected future movements after today.'],
+    ['Actual', 'Actual values remain blank for future dates and populate as bank activity is entered.'],
+    ['Assumptions', 'The Assumptions sheet is a snapshot of the planning inputs used for this export.'],
+    ['Source rows', 'Budget, planned movements, sales, banking, cheques, bills and payroll are included for traceability.']
+  ]);
+  append(book, 'Assumptions', ['Path', 'Value'], [
+    ...flatten(setup.company || {}, 'company'),
+    ...flatten(setup.opening || {}, 'opening'),
+    ...flatten(setup.assumptions || {}, 'planning assumptions'),
+    ...flatten(setup.channels || [], 'sales channels'),
+    ...flatten(setup.weights || [], 'weekday weights'),
+    ...flatten(setup.branches || [], 'branches'),
+    ...flatten(setup.accounts || [], 'accounts'),
+    ...flatten(setup.types || [], 'bank entry types'),
+    ...flatten(setup.sites || [], 'sites')
+  ]);
+  const monthly = [], daily = [];
+  for (const m of months) {
+    if (m < openingMonth) {
+      monthly.push([m, 'Before opening period', '', '', '', '', '', '', '', '', '', '', '']);
+      continue;
+    }
+    const r = books.monthly(data, planRows, budgetRows, m, today()), days = r.days || [];
+    const planIn = x => x.sales + x.other, planOut = x => x.sched + x.chq + x.fee;
+    const moneyIn = x => x.receipts + x.otherIn + x.expSales - x.expFee + x.expIn, moneyOut = x => x.paid + x.paidChq + x.dueSched + x.dueChq;
+    const lowest = days.reduce((low, x) => !low || x.live < low.live ? x : low, null);
+    monthly.push([m, r.forecast.opening, r.forecast.inflows, r.forecast.outflows, r.forecast.closing, r.live.opening, r.live.inflows, r.live.outflows, r.live.closing,
+      r.actual.inflows, r.actual.outflows, r.actual.closing, lowest?.live ?? '']);
+    days.forEach(x => daily.push([x.day, new Date(`${x.day}T00:00:00`).toLocaleDateString('en-GB', { weekday: 'short' }), planIn(x), planOut(x), x.forecast,
+      x.actual === null ? '' : x.receipts + x.otherIn, x.actual === null ? '' : x.paid + x.paidChq, x.actual ?? '', moneyIn(x), moneyOut(x), x.live,
+      [...x.planned.map(p => `${p.payee} · AED ${money(p.amount)}`), ...x.cheques.map(c => `Cheque ${c.payee} · AED ${money(c.amount)}`)].join(' | ')]));
+  }
+  append(book, 'Monthly forecast', ['Month', 'Forecast opening', 'Forecast in', 'Forecast out', 'Forecast closing', 'Live opening', 'Live in', 'Live out', 'Live closing', 'Actual in', 'Actual out', 'Actual closing', 'Lowest live'], monthly);
+  append(book, 'Daily cash calendar', ['Date', 'Day', 'Forecast in', 'Forecast out', 'Forecast balance', 'Actual in', 'Actual out', 'Actual balance', 'Live in', 'Live out', 'Live balance', 'Planned movements'], daily);
+  append(book, 'Budget detail', ['Month', 'Budget line', 'Amount'], budgetRows.filter(x => x.day >= from && x.day <= to).sort((a, b) => a.day.localeCompare(b.day) || a.line.localeCompare(b.line)).map(x => [x.day, x.line, x.amount]));
+  append(book, 'Planned movements', ['Date', 'Kind', 'Payee', 'Amount', 'Status', 'Category', 'Site', 'Reference', 'Notes'], planRows.filter(x => x.day >= from && x.day <= to).sort((a, b) => a.day.localeCompare(b.day)).map(x => [x.day, x.kind, x.payee, x.amount, x.status, x.category, x.site, x.ref, x.notes]));
+  append(book, 'Sales', ['Date', 'Branch', 'Channel amounts', 'Deposit reference', 'Notes'], sales.filter(x => x.day >= from && x.day <= to).map(x => [x.day, x.branch, x.amounts, x.deposit_ref, x.notes]));
+  append(book, 'Banking', ['Date', 'Account', 'Type', 'Payee', 'Money in', 'Money out', 'Reference', 'Statement date', 'Notes'], bankRows.filter(x => x.day >= from && x.day <= to).map(x => [x.day, x.account, x.type, x.payee, x.money_in, x.money_out, x.ref, x.stmt_date, x.notes]));
+  append(book, 'Cheques', ['Date', 'Revised date', 'Payee', 'Amount', 'Status', 'Cheque number', 'Bill references', 'Notes'], chequeRows.filter(x => (x.revised || x.day || '').slice(0, 4) === year).map(x => [x.day, x.revised, x.payee, x.amount, x.status, x.cheque_no, x.bill_refs, x.notes]));
+  append(book, 'Bills', ['Invoice date', 'Due date', 'Supplier', 'Invoice', 'Amount', 'Paid', 'Notes'], billRows.filter(x => (x.day || '').slice(0, 4) === year || (x.due || '').slice(0, 4) === year).map(x => [x.day, x.due, x.supplier, x.invoice_no, x.amount, settled(x), x.notes]));
+  if (wageData) append(book, 'Payroll', ['Period', 'Employee', 'Code', 'Branch', 'Gross', 'Deductions', 'Net', 'Paid at'], (wageData.slips || []).filter(x => (x.period || '').slice(0, 4) === year).map(x => [x.period, x.employee_name, x.employee_code, x.branch, x.gross, x.total_deductions, x.net, x.paid_at]));
+  XLSX.writeFile(book, `WOFL-current-year-forecast-${year}.xlsx`);
 }
 
 // commission as the accounts count it: the aggregator statement if there is one, otherwise the channel rate
