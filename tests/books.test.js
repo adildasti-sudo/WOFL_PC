@@ -225,14 +225,20 @@ test('Deliveroo report: commission includes VAT', () => {
 });
 
 test('card report: total lines skipped, VAT added to commission', () => {
-  const rows = [[' Terminal', ' Txn Date', 'Voucher Nbr / RRN', 'Card Type', 'Txn Amount', 'Comm Amount', 'VAT  Amount', ' Net Amount'],
+  const rows = [[' Terminal', ' Txn Date', 'Voucher Nbr / RRN', 'Card Type', 'Bill Amount', 'Comm Amount', 'VAT  Amount', ' Net Amount'],
     ['00283358', '22/12/2026', '=CONCATENATE("0022", " ")', 'VISA', '16.00', '.37', '.02', '15.61'], ['', 'Total', '', '', '=SUBTOTAL(9,k2:k2)', '', '', '']];
   const orders = books.cardReport(rows);
   assert.deepStrictEqual([orders.length, orders[0].id, orders[0].day, orders[0].commission], [1, '0022', '2026-12-22', 0.39]);
 });
 
+test('card report: a foreign-currency card counts at the AED bill amount', () => {
+  const [o] = books.cardReport([['Terminal', 'Txn Date', 'Voucher Nbr / RRN', 'Card Type', 'Txn Ccy', 'Txn Amount', 'Bill CCy', 'Bill Amount', 'Comm Amount', 'VAT Amount', 'Net Amount'],
+    ['00283358', '30/12/2026', '1', 'VISA', 'INR', '961.92', 'AED', '35.00', '1.17', '.06', '33.77']]);
+  assert.deepStrictEqual([o.subtotal, o.commission, o.net], [35, 1.23, 33.77]);
+});
+
 test('card report: branch goes by terminal, sales after midnight stay with their batch', () => {
-  const head = ['Terminal', 'Txn Date', 'Voucher Nbr / RRN', 'Card Type', 'Txn Amount', 'Comm Amount', 'VAT Amount', 'Net Amount'];
+  const head = ['Terminal', 'Txn Date', 'Voucher Nbr / RRN', 'Card Type', 'Bill Amount', 'Comm Amount', 'VAT Amount', 'Net Amount'];
   const row = (terminal, date, id) => [terminal, date, id, 'VISA', '10', '0', '0', '10'];
   const orders = books.cardReport([head, ...Array.from({ length: 11 }, (_, i) => row('00283358', '25/12/2026', String(i))), row('00287837', '26/12/2026', 'late')]);
   assert.deepStrictEqual([orders[0].restaurant, orders[11].restaurant, orders[11].day], ['Terminal 283358', 'Terminal 287837', '2026-12-25']);
@@ -344,4 +350,12 @@ test('a petty category finds its account', () => {
   assert.equal(books.pettyAccount({ Drivers: 'Utilities' }, 'Drivers', 'Fuel', list), 'Utilities');
   assert.equal(books.pettyAccount({ Drivers: 'Utilities', 'Drivers / Fuel': 'Fuel' }, 'Drivers', 'Fuel', list), 'Fuel');
   assert.equal(books.pettyAccount(undefined, 'PRO', '', list), 'Petty cash: PRO');
+});
+
+test('card: leftovers with the same total are grouped by branch and day', () => {
+  const o = (id, subtotal, branch = 'A') => ({ id, branch, day: '2026-12-30', subtotal });
+  const s = (txn_no, total, branch = 'A') => ({ txn_no, branch, day: '2026-12-30', total });
+  const [g, ...rest] = books.groupLeftovers([o('1', 64), o('2', 30), o('3', 32), o('4', 20), o('5', 10, 'B')], [s('t1', 104), s('t2', 42), s('t3', 11, 'B')]);
+  assert.equal(rest.length, 0);
+  assert.deepStrictEqual([g.orders.length, g.sales.length, g.x.total, g.x.txn_no], [4, 2, 146, 't1 + t2']);
 });

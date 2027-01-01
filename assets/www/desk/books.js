@@ -234,7 +234,7 @@ function deliverooReport(rows) {
 // The bank's card transaction report: tab-separated text named .xls. It gives the date of each sale but no time.
 function cardReport(rows) {
   const head = (rows[0] || []).map(c => String(c ?? '').trim().replace(/\s+/g, ' ')), col = Object.fromEntries(head.map((c, i) => [c, i]));
-  for (const c of ['Terminal', 'Txn Date', 'Voucher Nbr / RRN', 'Card Type', 'Txn Amount', 'Comm Amount', 'VAT Amount', 'Net Amount'])
+  for (const c of ['Terminal', 'Txn Date', 'Voucher Nbr / RRN', 'Card Type', 'Bill Amount', 'Comm Amount', 'VAT Amount', 'Net Amount'])
     if (!(c in col)) throw new Error(`Not a card transaction report: no "${c}" column.`);
   // total lines have no date
   const orders = rows.slice(1).filter(r => /^\d\d\/\d\d\/\d{4}$/.test(String(r[col['Txn Date']] ?? '').trim())).map(r => {
@@ -243,7 +243,7 @@ function cardReport(rows) {
     const [d, m, y] = get('Txn Date').split('/');
     // one merchant has several machines in different places, so the branch goes by the terminal
     return { id: get('Voucher Nbr / RRN'), restaurant: `Terminal ${get('Terminal').replace(/^0+/, '')}`, day: `${y}-${m}-${d}`, time: '', payment: get('Card Type'), cancelled: false,
-      subtotal: num('Txn Amount'), less: 0, commission: Math.round((num('Comm Amount') + num('VAT Amount')) * 100) / 100, net: num('Net Amount'), pending: false };
+      subtotal: num('Bill Amount'), less: 0, commission: Math.round((num('Comm Amount') + num('VAT Amount')) * 100) / 100, net: num('Net Amount'), pending: false };
   });
   if (!orders.length) throw new Error('The report has no transactions.');
   // a day's batch can hold a few sales made after midnight: they belong to the batch's day
@@ -365,6 +365,21 @@ function splitSwipes(loose, spare) {
     };
     pick(0, [], 0);
     if (best) { best.forEach(o => taken.add(o)); open.delete(x); groups.push({ x, orders: best }); }
+  }
+  return groups;
+}
+
+// Card only, last pass: what is still open at a branch on one day, when the charges and the sales add to the same
+// total to the fils. It cannot say which charge paid which sale, so it is only a suggestion for review.
+function groupLeftovers(loose, spare) {
+  const cents = v => Math.round(v * 100), sum = (list, f) => list.reduce((a, v) => a + cents(f(v)), 0), groups = [];
+  for (const k of new Set(loose.map(o => `${o.day}|${o.branch}`))) {
+    const mine = v => `${v.day}|${v.branch}` === k, orders = loose.filter(mine), sales = spare.filter(mine);
+    const total = sum(sales, x => +x.total);
+    if (!sales.length || !(total > 0) || sum(orders, o => o.subtotal) !== total) continue;
+    const txn_no = sales.map(x => x.txn_no).join(' + ');
+    groups.push({ key: `group|${k}|${txn_no}|${orders.map(o => o.id).join()}`, orders, sales,
+      x: { day: sales[0].day, branch: sales[0].branch, time: '', txn_no, total: total / 100 } });
   }
   return groups;
 }
@@ -953,6 +968,7 @@ books.deliverooReport = deliverooReport;
 books.matchOrders = matchOrders;
 books.splitSwipes = splitSwipes;
 books.nearAmounts = nearAmounts;
+books.groupLeftovers = groupLeftovers;
 books.reviewMatches = reviewMatches;
 books.matchName = matchName;
 books.bankStatement = bankStatement;

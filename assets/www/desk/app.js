@@ -747,8 +747,13 @@ function talabatImport() {
   // card only: several swipes can pay one till sale
   const onDay = x => x.channel === channel && x.status === 'PAID' && orders.some(o => o.day === x.day && o.branch === x.branch);
   const split = name === 'Card' ? books.splitSwipes(orders.filter(o => !o.cancelled && !found.has(o)), tal.txns.filter(x => onDay(x) && !used.has(x))) : [];
-  const splitOf = new Map(split.flatMap(g => g.orders.map(o => [o, g.x])));
+  // card only: what is left but adds to the same total is offered as one group
+  const inSplit = new Set(split.flatMap(g => [g.x, ...g.orders]));
+  const groups = name === 'Card' ? books.groupLeftovers(orders.filter(o => !o.cancelled && !found.has(o) && !rejected.has(o) && !inSplit.has(o)), tal.txns.filter(x => onDay(x) && !used.has(x) && !inSplit.has(x))) : [];
+  const accepted = groups.filter(g => tal.answers[g.key] === true), open = waiting + groups.filter(g => tal.answers[g.key] === undefined).length;
+  const splitOf = new Map([...split, ...accepted].flatMap(g => g.orders.map(o => [o, g.x])));
   for (const g of split) used.add(g.x);
+  for (const g of accepted) for (const x of g.sales) used.add(x);
   const matchedOrder = o => found.has(o) || splitOf.has(o);
   const why = o => {
     if (rejected.has(o)) return 'You rejected the suggested match';
@@ -808,7 +813,7 @@ function talabatImport() {
   }
   const save = list.filter(d => !d.pending && !held(d)), had = d => statements.find(x => x.day === d.day && x.branch === d.branch && x.channel === channel);
   const msg = h('span', { className: 'msg', role: 'status' });
-  const go = h('button', { type: 'button', className: 'main', disabled: !ready || !save.length || !!waiting, onclick: async () => {
+  const go = h('button', { type: 'button', className: 'main', disabled: !ready || !save.length || !!open, onclick: async () => {
     go.disabled = true; msg.textContent = 'Saving…';
     try {
       ok(await sb.from('cd_statements').upsert(save.map(d => ({ day: d.day, branch: d.branch, channel, gross: cents2(d.gross), commission: cents2(d.commission), other: cents2(d.gross - d.commission - d.net), variances: d.lines,
@@ -818,12 +823,12 @@ function talabatImport() {
       tal = { done: `Saved ${save.length} day statements.` };
       await reload(); draw();
     } catch (e) { msg.textContent = /variances/.test(e.message) ? 'Run cashdesk-db/app20.sql in the Cash Desk project first.' : e.message; go.disabled = false; }
-  } }, waiting ? `Accept or reject ${waiting} match${waiting === 1 ? '' : 'es'} to save` : `Save ${save.length} days and update sales`);
+  } }, open ? `Accept or reject ${open} match${open === 1 ? '' : 'es'} to save` : `Save ${save.length} days and update sales`);
   const exportMatch = h('button', { type: 'button', onclick: async () => {
     exportMatch.disabled = true;
     try {
       const days = list.map(d => d.day).sort(), [from, to] = [days[0], days[days.length - 1]];
-      const report = books.matchReport(name, orders.filter(o => !o.cancelled), found, missing.map(o => [o, why(o)]), extra, nice, split);
+      const report = books.matchReport(name, orders.filter(o => !o.cancelled), found, missing.map(o => [o, why(o)]), extra, nice, [...split, ...accepted]);
       await window.woflExcel({ ...report, title: `${name} matching · ${nice(from)} to ${nice(to)}`, file: `${name}_matching_${from}_to_${to}` });
     } catch (e) { msg.textContent = `Could not create the file: ${e.message}`; }
     exportMatch.disabled = false;
@@ -859,6 +864,10 @@ function talabatImport() {
         table([['Date', g => nice(g.orders[0].day)], ['Branch', g => g.orders[0].branch], ['Order ID', g => g.orders.map(o => o.id).join(', ')], ['Amount', g => money(sum(g.orders.map(o => o.subtotal))), 1], ['How it matched', g => farApart(g) > 30 ? h('span', {}, g.note, h('b', { className: 'recon-far' }, ` Sales are ${Math.floor(farApart(g) / 60)}h ${farApart(g) % 60}m apart: check the receipts.`)) : g.note],
           ['Your decision', g => h('div', { className: 'bar' }, ...[true, false].map(yes => h('button', { type: 'button', className: g.answer === yes ? 'main' : '', ariaPressed: String(g.answer === yes),
             onclick: () => { tal.answers[g.key] = yes; draw(); } }, yes ? 'Accept' : 'Reject')))]], reviews)) : [],
+      groups.length ? h('details', { open: true }, h('summary', {}, `Same total, but charges cannot be tied to bills (${groups.length})`),
+        table([['Date', g => nice(g.x.day)], ['Branch', g => g.x.branch], ['Card charges', g => g.orders.map(o => money(o.subtotal)).join(' + ')], ['POS bills', g => g.sales.map(x => `${x.txn_no}: ${money(x.total)}`).join(', ')], ['Total', g => money(g.x.total), 1],
+          ['Your decision', g => h('div', { className: 'bar' }, ...[true, false].map(yes => h('button', { type: 'button', className: tal.answers[g.key] === yes ? 'main' : '', ariaPressed: String(tal.answers[g.key] === yes),
+            onclick: () => { tal.answers[g.key] = yes; draw(); } }, yes ? 'Accept' : 'Reject')))]], groups)) : [],
       h('details', { open: true }, h('summary', {}, `Matching evidence (${found.size + splitOf.size})`), table([...orderCols, ['POS transaction', o => found.get(o)?.txn_no || splitOf.get(o)?.txn_no || 'Split swipe'], ['POS amount', o => money(found.get(o)?.total || splitOf.get(o)?.total || 0), 1], ['POS time', o => found.get(o)?.time || splitOf.get(o)?.time || '']], orders.filter(o => found.has(o) || splitOf.has(o)))),
     ] : h('p', { className: 'msg' }, 'Choose the branch and channel to see the matching.'),
     name === 'Careem' ? h('label', { className: 'pick' }, h('input', { type: 'checkbox', checked: !!tal.lastComplete, onchange: e => { tal.lastComplete = e.target.checked; draw(); } }), `${nice(lastDay)} is complete: the report was downloaded after that day ended`) : [],
