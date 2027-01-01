@@ -2515,7 +2515,9 @@ const screens = {
     type.onchange = () => { direction(); refreshPreview(); };
     [account, type, amount, way, category, site, payee].forEach(i => ['input', 'change'].forEach(event => i.addEventListener(event, refreshPreview)));
     refreshPreview();
-    const f = form(h('div', {}, h('p', { className: 'erp-transparency' }, 'Posting preview'), impactHint(category, site, way), preview, h('div', { className: 'grid' }, dl, al, tl, wl, ml, cl, sl, pl, rl, bl, nl, names)), async () => {
+    const f = form([h('div', {}, h('p', { className: 'erp-transparency' }, 'Posting preview'), impactHint(category, site, way), preview,
+      h('div', { className: 'grid' }, dl, al, tl, wl, ml, cl, sl, pl),
+      h('details', { className: 'form-details' }, h('summary', {}, 'Reference, statement date and notes'), h('div', { className: 'grid' }, rl, bl, nl, names)))], async () => {
       if (!day.value || !(+amount.value > 0)) throw new Error('Enter a date and an amount.');
       await write('cd_bank', { day: day.value, account: account.value, type: type.value, category: category.value || null, site: site.value || null, payee: payee.value || null,
         money_in: way.value === 'In' ? +amount.value : null, money_out: way.value === 'Out' ? +amount.value : null, stmt_date: stmt.value || null, ref: ref.value || null, notes: notes.value || null }, row?.id);
