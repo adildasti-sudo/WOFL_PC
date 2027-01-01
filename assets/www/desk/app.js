@@ -72,6 +72,7 @@ const downloadJson = (name, value) => {
 };
 const sum = a => a.reduce((t, x) => t + (+x || 0), 0);
 let oweOpen = '', owed, plan, dayPick = '', setup, sales, bank, suppliers, bills, cheques, statements, month = '', channelPick = '', checkAccount = '', report = 'Profit and loss', budget, planMonth = '', planView = 'Summary', calendarView = 'both', tab = 'Home', homePeriod = today().slice(0, 7), homeBranchFilter = '';
+let forecastPlanId = '';
 let drill = ''; // the Home figure that is opened
 let moved = null; // last drag on the Monthly tab, kept for Undo
 let erpCore = { loaded: false, error: '', company: null, branches: [], departments: [], roles: [], permissions: [], rolePermissions: [], userRoles: [], userBranches: [], approvalRules: [], approvalRequests: [], attachments: [], clientErrors: [] };
@@ -270,6 +271,41 @@ const monthField = (label, months, all) => {
   for (const m of months) i.add(new Option(monthName(m), m));
   return [el, i];
 };
+
+const copyJson = value => JSON.parse(JSON.stringify(value));
+const forecastSnapshot = source => ({ assumptions: copyJson(source.assumptions), channels: copyJson(source.channels || []), weights: copyJson(source.weights || [1, 1, 1, 1, 1, 1, 1]), accounts: copyJson(source.accounts || []), types: copyJson(source.types || []), sites: copyJson(source.sites || []) });
+const planMonths = plan => plan?.assumptions?.months || [];
+function forecastPlans() {
+  if (!setup?.assumptions) return [];
+  const stored = Array.isArray(setup.forecast_plans) ? setup.forecast_plans.filter(p => p?.assumptions?.months?.length) : [];
+  const year = today().slice(0, 4), existing = stored.find(p => String(p.year) === year);
+  const base = existing || { id: `forecast-${year}`, year, name: `${year} Forecast (current)`, ...forecastSnapshot(setup) };
+  return [base, ...stored.filter(p => p.id !== base.id)];
+}
+const selectedForecastPlan = () => {
+  const list = forecastPlans(), found = list.find(p => p.id === forecastPlanId);
+  return found || list[0] || null;
+};
+const setupForForecastPlan = p => p ? { ...setup, ...copyJson({ assumptions: p.assumptions, channels: p.channels, weights: p.weights, accounts: p.accounts, types: p.types, sites: p.sites }) } : setup;
+const budgetForForecastPlan = p => {
+  const months = new Set(planMonths(p));
+  return (budget || []).filter(row => months.has(String(row.day || '').slice(0, 7)));
+};
+const monthsForYear = year => Array.from({ length: 12 }, (_, i) => `${year}-${String(i + 1).padStart(2, '0')}`);
+function newForecastPlan(source, year) {
+  const snapshot = forecastSnapshot(setupForForecastPlan(source)), a = snapshot.assumptions;
+  const oldMonths = a.months || [], oldValues = new Map(oldMonths.map((m, i) => [m.slice(5), i]));
+  a.months = monthsForYear(year);
+  for (const line of a.lines || []) {
+    const values = Array.isArray(line.values) ? line.values : [];
+    line.values = a.months.map(m => values[oldValues.get(m.slice(5))] ?? values[0] ?? 0);
+  }
+  for (const values of Object.values(a.funding || {})) {
+    if (!Array.isArray(values)) continue;
+    const old = values.slice(); values.splice(0, values.length, ...a.months.map(m => old[oldValues.get(m.slice(5))] ?? old[0] ?? 0));
+  }
+  return { id: `forecast-${year}`, year, name: `${year} Forecast`, ...snapshot };
+}
 
 // an inactive branch keeps its old entries but is no longer offered for new ones
 const inactive = () => setup.inactive || [];
@@ -1976,8 +2012,9 @@ const screens = {
   },
   Monthly(row) {
     // months with a budget or planned entries are quick choices; any valid month can also be opened directly
-    const budgetRows = budget || [], planRows = plan || [];
-    const knownMonths = [...new Set([...budgetRows, ...planRows.filter(p => p.day >= (setup.opening?.start || '2026-10-01'))].map(b => b.day.slice(0, 7)))].sort();
+    const forecastPlanList = forecastPlans(), activeForecast = selectedForecastPlan(), calendarSetup = setupForForecastPlan(activeForecast);
+    const budgetRows = budgetForForecastPlan(activeForecast), planRows = plan || [];
+    const knownMonths = [...new Set([...budgetRows, ...planRows.filter(p => p.day >= (calendarSetup.opening?.start || '2026-10-01'))].map(b => b.day.slice(0, 7)))].sort();
     const [ml, pick] = monthField('Select month', knownMonths);
     const [jl, jump] = field('Open any month', 'month');
     jump.min = (setup.opening?.start || '2026-10-01').slice(0, 7);
@@ -1993,7 +2030,10 @@ const screens = {
     };
     const [vl, view] = field('Calendar view', '', [['both', 'Forecast + live'], ['forecast', 'Forecast only'], ['live', 'Live only']]);
     view.value = calendarView; view.onchange = () => { calendarView = view.value || 'both'; draw(); };
-    const r = books.monthly({ setup: { ...setup, suppliers }, bank, bills, cheques }, planRows, budgetRows, m, today());
+    const [cpl, calendarPlan] = field('Forecast plan', '', forecastPlanList.map(p => [p.id, `${p.name || `${p.year} Forecast`} · ${planMonths(p).length} months`]));
+    calendarPlan.value = activeForecast?.id || '';
+    calendarPlan.onchange = () => { forecastPlanId = calendarPlan.value; month = ''; dayPick = ''; draw(); };
+    const r = books.monthly({ setup: { ...calendarSetup, suppliers }, bank, bills, cheques }, planRows, budgetRows, m, today());
     const day = row ? row.day : dayPick.startsWith(m) ? dayPick : today().startsWith(m) ? today() : m + '-01', d = r.days.find(x => x.day === day);
     const glance = [['Opening balance', 'opening'], ['Sales receipts', 'receipts'], ['Other money in', 'other'], ['Total money in', 'inflows'], ['Payments and bills', 'pay'], ['Cheques', 'chq'], ['Commission', 'fee'], ['Total money out', 'outflows'], ['Closing balance', 'closing']];
     const low = r.days.reduce((a, x) => x.live < a.live ? x : a);
@@ -2329,7 +2369,7 @@ const screens = {
     const summary = table([['AED', x => x[0]], ['Forecast (plan)', x => amt(r.forecast[x[1]]), 1], ['Actual to date', x => amt(r.actual[x[1]]), 1], ['Projected month-end (live)', x => amt(r.live[x[1]]), 1], ['Variance (live - plan)', x => amt(r.live[x[1]] - r.forecast[x[1]]), 1]], glance);
     summary.querySelectorAll('tbody tr').forEach((tr, i) => { if (['inflows', 'outflows', 'closing'].includes(glance[i][1])) tr.classList.add('sum'); });
     const facts = h('div', { className: 'card facts' },
-      fact('Lowest expected balance', amt(low.live), 'on ' + nice(low.day) + (low.live < (+setup.assumptions?.general.minCash || 0) ? `, below your minimum buffer of ${money(+setup.assumptions?.general.minCash || 0)}` : '')),
+      fact('Lowest expected balance', amt(low.live), 'on ' + nice(low.day) + (low.live < (+calendarSetup.assumptions?.general.minCash || 0) ? `, below your minimum buffer of ${money(+calendarSetup.assumptions?.general.minCash || 0)}` : '')),
       todayDue ? fact('Planned for today', money(todayDue), 'Counted in the live balance once it is in Bank') : [],
       h('p', {}, 'Not counted in the balance'),
       fact('Overdue payments', total(lapsed.map(p => p.left))),
@@ -2340,7 +2380,7 @@ const screens = {
       ['Projected close', amt(r.live.closing)], ['Lowest day', nice(low.day)], ['Owed to vendors', money(sum(vendorsOwed.map(v => v.owe)))]
     ]);
     return [hero, h('div', { className: 'month' }, panel || [], typed ? editBalance() : [],
-      h('div', { className: 'tools' }, ml, jl, h('span', { className: 'hint' }, knownMonths.includes(m) ? 'Open any month to review future periods before budget is loaded.' : 'Future month: add budget values in Planning or enter scheduled movements below.'), h('button', { type: 'button', className: 'main', onclick: () => draw(fresh(day)) }, '+ Add payment or receipt')),
+      h('div', { className: 'tools' }, ml, jl, cpl, h('span', { className: 'hint' }, knownMonths.includes(m) ? 'Open any month to review future periods before budget is loaded.' : 'Future month: add budget values in Planning or enter scheduled movements below.'), h('button', { type: 'button', className: 'main', onclick: () => draw(fresh(day)) }, '+ Add payment or receipt')),
       h('div', { className: 'top' }, summary, facts),
       moved?.month === m ? h('div', { className: 'bar', role: 'status' }, h('span', {}, `Moved ${moved.text} from ${nice(moved.from)} to ${nice(moved.to)}.`), chip('Undo', undoMove), chip('Dismiss', () => { moved = null; draw(); })) : [],
       section('Daily balance', h('div', { className: 'bar calendar-toolbar' }, h('p', { className: 'hint' }, 'Live is bank-to-date plus expected movements; forecast is the plan. Weekends are shaded.' + (mouse ? ' Drag an unpaid payment to another day.' : '')), vl), dayTable()),
@@ -2801,18 +2841,46 @@ const screens = {
     return out;
   },
   Plan() {
-    const data = bookData();
+    const plans = forecastPlans(), activePlan = selectedForecastPlan();
+    const planSetup = setupForForecastPlan(activePlan), data = { ...bookData(), setup: { ...planSetup, suppliers } };
     const [vl, view] = field('Report', '', ['Summary', 'Budget vs actual', 'Edit budget', 'Health check', 'Settings']);
     view.value = planView; view.onchange = () => { planView = view.value; draw(); };
-    const head = h('div', { className: 'card grid' }, vl), out = [head, ...pettyWarning()];
+    const head = h('div', { className: 'card planning-head' }, vl), out = [head, ...pettyWarning()];
+    if (activePlan) {
+      const [yl, yearPick] = field('Forecast plan', '', plans.map(p => [p.id, `${p.name || `${p.year} Forecast`} · ${planMonths(p).length} months`]));
+      yearPick.value = activePlan.id;
+      yearPick.onchange = () => { forecastPlanId = yearPick.value; planMonth = ''; draw(); };
+      const startYear = String((+activePlan.year || +today().slice(0, 4)) + 1);
+      const [newYearLabel, newYear] = field('New plan year', 'number');
+      newYear.value = startYear; newYear.min = '2000'; newYear.max = '2099'; newYear.step = '1';
+      const create = h('button', { type: 'button', onclick: async () => {
+        const year = String(newYear.value).trim();
+        if (!/^20\d{2}$/.test(year)) return void alert('Enter a four-digit year, for example 2028.');
+        if (plans.some(p => String(p.year) === year)) { forecastPlanId = plans.find(p => String(p.year) === year).id; planMonth = ''; draw(); return; }
+        try {
+          const next = newForecastPlan(activePlan, year);
+          await saveSetup('forecast_plans', [...plans, next].map(copyJson));
+          forecastPlanId = next.id; planMonth = ''; await reload(); draw();
+        } catch (e) { alert(e.message); }
+      } }, `Start ${startYear} forecast plan`);
+      head.append(h('div', { className: 'bar forecast-plan-toolbar' }, yl, newYearLabel, create), h('p', { className: 'hint' }, 'Each year is a separate forecast plan. Switching plans keeps the current year available while you prepare the next year without extending its months.'));
+    }
     head.append(h('div', { className: 'bar planning-export-bar' }, h('button', { type: 'button', className: 'main', onclick: () => exportCurrentYearForecast().catch(e => alert(e.message)) }, 'Export current-year forecast workbook')));
-    const budgetRows = budget || [];
-    const now = today().slice(0, 7), months = [...new Set(budgetRows.map(b => b.day.slice(0, 7)))].sort();
+    const budgetRows = budgetForForecastPlan(activePlan), planRows = plan || [], now = today().slice(0, 7), months = [...new Set(planMonths(activePlan).concat(budgetRows.map(b => b.day.slice(0, 7))))].sort();
     if (planView === 'Cash forecast') planView = 'Summary';
-    if (planView === 'Health check') return [...out, ...healthCheck()];
-    if (planView === 'Settings') return [...out, ...planSettings({ h, ok, sb, money, sum, monthName, saveSetup, reload, draw, setup, budget, bank })];
-    if (!months.length) return [...out, h('p', { className: 'msg' }, 'No budget loaded yet. Run the budget import file in Supabase.')];
-    const plan = (m, line) => sum(budgetRows.filter(b => b.day.startsWith(m) && b.line === line).map(b => b.amount));
+    if (planView === 'Health check') return [...out, ...healthCheck(planSetup, budgetRows, planRows)];
+    if (planView === 'Settings') {
+      const saveForecastPlan = async snapshot => {
+        const all = forecastPlans().map(p => p.id === activePlan.id ? { ...p, ...copyJson(snapshot) } : p);
+        await saveSetup('forecast_plans', all);
+        // Keep legacy screens and imports aligned with the current-year plan.
+        if (String(activePlan.year) === today().slice(0, 4)) for (const [key, value] of Object.entries(snapshot)) if (key !== 'assumptions') await saveSetup(key, value);
+        if (String(activePlan.year) === today().slice(0, 4)) await saveSetup('assumptions', snapshot.assumptions);
+      };
+      return [...out, ...planSettings({ h, ok, sb, money, sum, monthName, saveSetup, reload, draw, setup: planSetup, budget: budgetRows, bank, saveForecastPlan })];
+    }
+    if (!activePlan || !months.length) return [...out, h('p', { className: 'msg' }, 'No forecast plan is configured yet. Open Settings or start a new year plan.')];
+    const budgetAmount = (m, line) => sum(budgetRows.filter(b => b.day.startsWith(m) && b.line === line).map(b => b.amount));
     const monthEnd = m => new Date(Date.UTC(+m.slice(0, 4), +m.slice(5), 0)).toISOString().slice(0, 10);
     const chooser = () => {
       const [ml, pick] = monthField('Select month', months), [fl, future] = field('Open / create month', 'month');
@@ -2832,14 +2900,14 @@ const screens = {
     if (planView === 'Summary') {
       const t = books(data, today()), before = books(data, new Date(Date.parse(now + '-01') - 864e5).toISOString().slice(0, 10));
       const card = (label, value) => h('div', { className: 'card' }, h('div', {}, label), h('div', { className: 'big' }, value));
-      const ahead = expectedCash(), low = ahead.reduce((a, r) => !a || r.closing < a.closing ? r : a, null);
+      const ahead = expectedCash(planSetup, budgetRows, planRows), low = ahead.reduce((a, r) => !a || r.closing < a.closing ? r : a, null);
       const cleared = c => chequeStatus(c) === 'Cleared', open = cheques.filter(c => c.status === 'Pending' && !cleared(c));
       const soon = open.filter(c => (c.revised || c.day) <= later(90));
       const share = +today().slice(8) / +monthEnd(now).slice(8);
-      const dueDays = +setup.assumptions?.general.dueSoon || 0, buffer = +setup.assumptions?.general.minCash || 0;
+      const dueDays = +planSetup.assumptions?.general.dueSoon || 0, buffer = +planSetup.assumptions?.general.minCash || 0;
       const coming = open.filter(c => (c.revised || c.day) >= today() && (c.revised || c.day) <= later(dueDays));
       out.push(h('div', { className: 'grid' }, card('Cash and bank today', money(t.cash)), card('Profit to date (actual)', money(t.profit)),
-        card('Sales this month', money(t.revenue - before.revenue)), card('Budget to today', money(plan(now, 'Sales') * share)),
+        card('Sales this month', money(t.revenue - before.revenue)), card('Budget to today', money(budgetAmount(now, 'Sales') * share)),
         card('Cheques due in 90 days', money(sum(soon.map(c => c.amount)))), card('Bills unpaid', money(t.billsDue)),
         low ? card('Lowest forecast cash, ' + monthName(low.month), money(low.closing)) : []));
       const alerts = [
@@ -2856,18 +2924,18 @@ const screens = {
       const t = books(data, monthEnd(planMonth) > today() ? today() : monthEnd(planMonth));
       const before = books(data, planMonth === months[0] ? '1900-01-01' : new Date(Date.parse(planMonth + '-01') - 864e5).toISOString().slice(0, 10));
       const started = planMonth <= now, actual = get => started ? get(t) - get(before) : 0;
-      const costs = [...new Set([...budget.map(b => b.line).filter(l => !['Sales', 'Commission', 'Capex', 'Owner funding', 'Loans (net in)'].includes(l)), ...Object.keys(t.costs)])];
+      const costs = [...new Set([...budgetRows.map(b => b.line).filter(l => !['Sales', 'Commission', 'Capex', 'Owner funding', 'Loans (net in)'].includes(l)), ...Object.keys(t.costs)])];
       const row = (label, b, a, costLine) => ({ label, b, a, diff: costLine ? b - a : a - b });
-      const rows = [row('Sales', plan(planMonth, 'Sales'), actual(x => x.revenue)), row('Commission', plan(planMonth, 'Commission'), actual(x => x.commission), true),
-        ...costs.map(c => row(c, plan(planMonth, c), actual(x => x.costs[c] || 0), true)).filter(r => r.a || r.b)];
+      const rows = [row('Sales', budgetAmount(planMonth, 'Sales'), actual(x => x.revenue)), row('Commission', budgetAmount(planMonth, 'Commission'), actual(x => x.commission), true),
+        ...costs.map(c => row(c, budgetAmount(planMonth, c), actual(x => x.costs[c] || 0), true)).filter(r => r.a || r.b)];
       const net = k => rows[0][k] - sum(rows.slice(1).map(r => r[k]));
       rows.push(row('NET PROFIT', net('b'), net('a')));
       out.push(table([['AED', r => r.label], ['Budget', r => money(r.b), 1], ['Actual', r => started ? money(r.a) : '', 1], ['Better / worse', r => started ? money(r.diff) : '', 1]], rows));
       if (planMonth === now) out.push(h('p', {}, 'This month is not finished: actuals are up to today, the budget is for the whole month.'));
     } else {
       chooser();
-      const lines = [...new Set(budgetRows.map(b => b.line))];
-      const inputs = lines.map(l => { const [el, i] = field(l); i.inputMode = 'decimal'; i.value = plan(planMonth, l); return [l, el, i]; });
+      const lines = [...new Set([...(planSetup.assumptions?.lines || []).map(l => l.name), ...budgetRows.map(b => b.line), 'Sales', 'Commission', 'Capex', 'Owner funding', 'Loans (net in)'])];
+      const inputs = lines.map(l => { const [el, i] = field(l); i.inputMode = 'decimal'; i.value = budgetAmount(planMonth, l); return [l, el, i]; });
       out.push(form([h('p', { className: 'hint' }, 'For a new future month, the fields start at zero. Save the month once to make it available in Cash Calendar and future cash forecasts.'), h('div', { className: 'grid' }, inputs.map(x => x[1]))], async () => {
         const rows = inputs.map(([line, , i]) => ({ day: planMonth + '-01', line, amount: Number(i.value.replace(/,/g, '') || 0) }));
         if (rows.some(r => Number.isNaN(r.amount))) throw new Error('Use numbers only.');
@@ -2879,12 +2947,12 @@ const screens = {
 };
 
 // lowest expected cash in each month from today, taken from the Monthly screen's own live balance
-function expectedCash() {
-  if (!plan) return [];
-  const budgetRows = budget || [], planRows = plan || [];
+function expectedCash(forecastSetup = setup, forecastBudget = budget || [], forecastPlan = plan || []) {
+  if (!forecastPlan) return [];
+  const budgetRows = forecastBudget || [], planRows = forecastPlan || [];
   const last = [...budgetRows, ...planRows].map(x => x.day.slice(0, 7)).sort().pop(), out = [];
   for (let m = today().slice(0, 7); last && m <= last; m = new Date(Date.UTC(+m.slice(0, 4), +m.slice(5), 1)).toISOString().slice(0, 7)) {
-    const days = books.monthly({ setup: { ...setup, suppliers }, bank, bills, cheques }, planRows, budgetRows, m, today()).days.filter(d => d.day >= today());
+    const days = books.monthly({ setup: { ...forecastSetup, suppliers }, bank, bills, cheques }, planRows, budgetRows, m, today()).days.filter(d => d.day >= today());
     if (days.length) out.push({ month: m, closing: Math.min(...days.map(d => d.live)) });
   }
   return out;
@@ -3357,14 +3425,43 @@ async function exportCurrentYearForecast() {
   const data = { setup: { ...setup, suppliers }, bank: bankRows, bills: billRows, cheques: chequeRows };
   const openingMonth = (setup.opening?.start || '2026-10-01').slice(0, 7);
   const months = Array.from({ length: 12 }, (_, i) => `${year}-${String(i + 1).padStart(2, '0')}`);
-  const clean = value => value == null ? '' : typeof value === 'object' ? JSON.stringify(value) : value;
-  const append = (book, name, head, rows, note = '') => {
-    const body = [note ? [note] : [], head, ...rows.map(row => row.map(clean))].filter(row => row.length);
-    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(body), name.slice(0, 31));
+  const asDate = value => /^\d{4}-\d\d-\d\d$/.test(String(value || '')) ? new Date(`${value}T00:00:00`) : value ?? '';
+  const clean = value => value == null ? '' : value instanceof Date ? value : typeof value === 'object' ? JSON.stringify(value) : value;
+  const moneyHeaders = new Set(['Forecast opening', 'Forecast in', 'Forecast out', 'Forecast closing', 'Live opening', 'Live in', 'Live out', 'Live closing', 'Actual in', 'Actual out', 'Actual closing', 'Lowest live', 'Forecast balance', 'Actual in', 'Actual out', 'Actual balance', 'Live in', 'Live out', 'Live balance', 'Amount', 'Paid', 'Gross', 'Deductions', 'Net', 'Total incl. VAT', 'VAT 5%', 'Excl. VAT']);
+  const dateHeaders = new Set(['Date', 'Month', 'Invoice date', 'Due date', 'Revised date', 'Statement date', 'Paid at', 'Period']);
+  const lastColumn = count => XLSX.utils.encode_col(Math.max(0, count - 1));
+  const styleSheet = (sheet, head, rows) => {
+    const ref = XLSX.utils.decode_range(sheet['!ref'] || 'A1:A1'), headerRow = 4, finalRow = ref.e.r + 1;
+    sheet['!cols'] = head.map((label, i) => ({ wch: Math.min(42, Math.max(12, String(label).length + 3, ...rows.slice(0, 150).map(r => String(r[i] ?? '').length + 2))) }));
+    sheet['!rows'] = [{ hpt: 24 }, { hpt: 20 }, { hpt: 30 }, { hpt: 8 }, { hpt: 22 }];
+    sheet['!autofilter'] = { ref: `A${headerRow + 1}:${lastColumn(head.length)}${finalRow}` };
+    sheet['!freeze'] = { xSplit: 0, ySplit: headerRow + 1 };
+    const primary = { font: { name: 'Museo', sz: 11, bold: true, color: { rgb: 'FFFFFF' } }, fill: { fgColor: { rgb: 'C9293B' } }, alignment: { vertical: 'center' } };
+    const title = { font: { name: 'Museo', sz: 14, bold: true, color: { rgb: '291C22' } }, alignment: { vertical: 'center' } };
+    const note = { font: { name: 'Museo', sz: 10, italic: true, color: { rgb: '69545C' } }, alignment: { vertical: 'center', wrapText: true } };
+    for (const [address, style] of [['A1', title], ['A2', title], ['A3', note]]) if (sheet[address]) sheet[address].s = style;
+    for (let c = 0; c < head.length; c++) { const cell = sheet[`${XLSX.utils.encode_col(c)}${headerRow + 1}`]; if (cell) cell.s = primary; }
+    for (let c = 0; c < head.length; c++) {
+      const key = String(head[c] || ''), letter = XLSX.utils.encode_col(c);
+      for (let r = headerRow + 1; r <= finalRow; r++) {
+        const cell = sheet[`${letter}${r}`];
+        if (!cell) continue;
+        if (moneyHeaders.has(key) || /amount|balance|in$|out$|closing|opening|total|paid|gross|deduction|net|vat|price|cost/i.test(key)) cell.z = '#,##0.00;[Red]-#,##0.00';
+        if (dateHeaders.has(key) && cell.v instanceof Date) cell.z = 'dd-mmm-yyyy';
+      }
+    }
+  };
+  const append = (book, name, head, rawRows, note = '') => {
+    const rows = rawRows.map(row => row.map(clean));
+    const body = [['WOFL Finance Desk'], [`${name} · ${year}`], [note || 'Prepared from the current Finance Desk planning data.'], [], head, ...rows];
+    const sheet = XLSX.utils.aoa_to_sheet(body);
+    sheet['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: Math.max(0, head.length - 1) } }, { s: { r: 1, c: 0 }, e: { r: 1, c: Math.max(0, head.length - 1) } }, { s: { r: 2, c: 0 }, e: { r: 2, c: Math.max(0, head.length - 1) } }];
+    styleSheet(sheet, head, rows);
+    XLSX.utils.book_append_sheet(book, sheet, name.slice(0, 31));
   };
   const flatten = (value, path = '', out = []) => {
     if (value && typeof value === 'object' && !Array.isArray(value)) Object.entries(value).forEach(([key, item]) => flatten(item, path ? `${path}.${key}` : key, out));
-    else if (Array.isArray(value)) out.push([path, JSON.stringify(value)]);
+    else if (Array.isArray(value)) value.forEach((item, i) => flatten(item, `${path}[${i + 1}]`, out));
     else out.push([path, value]);
     return out;
   };
@@ -3404,16 +3501,20 @@ async function exportCurrentYearForecast() {
       x.actual === null ? '' : x.receipts + x.otherIn, x.actual === null ? '' : x.paid + x.paidChq, x.actual ?? '', moneyIn(x), moneyOut(x), x.live,
       [...x.planned.map(p => `${p.payee} · AED ${money(p.amount)}`), ...x.cheques.map(c => `Cheque ${c.payee} · AED ${money(c.amount)}`)].join(' | ')]));
   }
-  append(book, 'Monthly forecast', ['Month', 'Forecast opening', 'Forecast in', 'Forecast out', 'Forecast closing', 'Live opening', 'Live in', 'Live out', 'Live closing', 'Actual in', 'Actual out', 'Actual closing', 'Lowest live'], monthly);
-  append(book, 'Daily cash calendar', ['Date', 'Day', 'Forecast in', 'Forecast out', 'Forecast balance', 'Actual in', 'Actual out', 'Actual balance', 'Live in', 'Live out', 'Live balance', 'Planned movements'], daily);
-  append(book, 'Budget detail', ['Month', 'Budget line', 'Amount'], budgetRows.filter(x => x.day >= from && x.day <= to).sort((a, b) => a.day.localeCompare(b.day) || a.line.localeCompare(b.line)).map(x => [x.day, x.line, x.amount]));
-  append(book, 'Planned movements', ['Date', 'Kind', 'Payee', 'Amount', 'Status', 'Category', 'Site', 'Reference', 'Notes'], planRows.filter(x => x.day >= from && x.day <= to).sort((a, b) => a.day.localeCompare(b.day)).map(x => [x.day, x.kind, x.payee, x.amount, x.status, x.category, x.site, x.ref, x.notes]));
-  append(book, 'Sales', ['Date', 'Branch', 'Channel amounts', 'Deposit reference', 'Notes'], sales.filter(x => x.day >= from && x.day <= to).map(x => [x.day, x.branch, x.amounts, x.deposit_ref, x.notes]));
-  append(book, 'Banking', ['Date', 'Account', 'Type', 'Payee', 'Money in', 'Money out', 'Reference', 'Statement date', 'Notes'], bankRows.filter(x => x.day >= from && x.day <= to).map(x => [x.day, x.account, x.type, x.payee, x.money_in, x.money_out, x.ref, x.stmt_date, x.notes]));
-  append(book, 'Cheques', ['Date', 'Revised date', 'Payee', 'Amount', 'Status', 'Cheque number', 'Bill references', 'Notes'], chequeRows.filter(x => (x.revised || x.day || '').slice(0, 4) === year).map(x => [x.day, x.revised, x.payee, x.amount, x.status, x.cheque_no, x.bill_refs, x.notes]));
-  append(book, 'Bills', ['Invoice date', 'Due date', 'Supplier', 'Invoice', 'Amount', 'Paid', 'Notes'], billRows.filter(x => (x.day || '').slice(0, 4) === year || (x.due || '').slice(0, 4) === year).map(x => [x.day, x.due, x.supplier, x.invoice_no, x.amount, settled(x), x.notes]));
-  if (wageData) append(book, 'Payroll', ['Period', 'Employee', 'Code', 'Branch', 'Gross', 'Deductions', 'Net', 'Paid at'], (wageData.slips || []).filter(x => (x.period || '').slice(0, 4) === year).map(x => [x.period, x.employee_name, x.employee_code, x.branch, x.gross, x.total_deductions, x.net, x.paid_at]));
-  XLSX.writeFile(book, `WOFL-current-year-forecast-${year}.xlsx`);
+  append(book, 'Monthly forecast', ['Month', 'Forecast opening', 'Forecast in', 'Forecast out', 'Forecast closing', 'Live opening', 'Live in', 'Live out', 'Live closing', 'Actual in', 'Actual out', 'Actual closing', 'Lowest live'], monthly.map(row => [asDate(row[0]), ...row.slice(1)]));
+  append(book, 'Daily cash calendar', ['Date', 'Day', 'Forecast in', 'Forecast out', 'Forecast balance', 'Actual in', 'Actual out', 'Actual balance', 'Live in', 'Live out', 'Live balance', 'Planned movements'], daily.map(row => [asDate(row[0]), ...row.slice(1)]));
+  append(book, 'Budget detail', ['Month', 'Budget line', 'Amount'], budgetRows.filter(x => x.day >= from && x.day <= to).sort((a, b) => a.day.localeCompare(b.day) || a.line.localeCompare(b.line)).map(x => [asDate(x.day), x.line, x.amount]));
+  append(book, 'Planned movements', ['Date', 'Kind', 'Payee', 'Amount', 'Status', 'Category', 'Site', 'Reference', 'Notes'], planRows.filter(x => x.day >= from && x.day <= to).sort((a, b) => a.day.localeCompare(b.day)).map(x => [asDate(x.day), x.kind, x.payee, x.amount, x.status, x.category, x.site, x.ref, x.notes]));
+  const channels = (setup.channels || []).map(c => c.name), salesHead = ['Date', 'Branch', ...channels, 'Total incl. VAT', 'Deposit reference', 'Notes'];
+  append(book, 'Sales', salesHead, sales.filter(x => x.day >= from && x.day <= to).map(x => [asDate(x.day), x.branch, ...channels.map(c => +(x.amounts?.[c] || 0)), gross(x), x.deposit_ref, x.notes]));
+  append(book, 'Banking', ['Date', 'Account', 'Type', 'Payee', 'Money in', 'Money out', 'Reference', 'Statement date', 'Notes'], bankRows.filter(x => x.day >= from && x.day <= to).map(x => [asDate(x.day), x.account, x.type, x.payee, x.money_in, x.money_out, x.ref, asDate(x.stmt_date), x.notes]));
+  append(book, 'Cheques', ['Date', 'Revised date', 'Payee', 'Amount', 'Status', 'Cheque number', 'Bill references', 'Notes'], chequeRows.filter(x => (x.revised || x.day || '').slice(0, 4) === year).map(x => [asDate(x.day), asDate(x.revised), x.payee, x.amount, x.status, x.cheque_no, x.bill_refs, x.notes]));
+  append(book, 'Bills', ['Invoice date', 'Due date', 'Supplier', 'Invoice', 'Amount', 'Paid', 'Notes'], billRows.filter(x => (x.day || '').slice(0, 4) === year || (x.due || '').slice(0, 4) === year).map(x => [asDate(x.day), asDate(x.due), x.supplier, x.invoice_no, x.amount, settled(x), x.notes]));
+  if (wageData) append(book, 'Payroll', ['Period', 'Employee', 'Code', 'Branch', 'Gross', 'Deductions', 'Net', 'Paid at'], (wageData.slips || []).filter(x => (x.period || '').slice(0, 4) === year).map(x => [x.period, x.employee_name, x.employee_code, x.branch, x.gross, x.total_deductions, x.net, asDate(x.paid_at)]));
+  book.Props = { Title: `WOFL current-year forecast ${year}`, Subject: 'Planning forecast and source traceability', Author: 'WOFL Finance Desk' };
+  const bytes = XLSX.write(book, { bookType: 'xlsx', type: 'array', compression: true, cellStyles: true });
+  const link = document.createElement('a'); link.href = URL.createObjectURL(new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })); link.download = `WOFL-current-year-forecast-${year}.xlsx`; link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1500);
 }
 
 // commission as the accounts count it: the aggregator statement if there is one, otherwise the channel rate
@@ -3630,9 +3731,9 @@ const menu = h('button', { id: 'menu', type: 'button', textContent: '☰ Menu', 
 menu.setAttribute('aria-expanded', document.body.classList.contains('side'));
 
 addEventListener('keydown', e => { if (e.key === 'Escape' && main.querySelector('.over')) draw(); });
-function healthCheck() {
-  const data = { setup: { ...setup, suppliers }, bank, bills, cheques }, copy = setup.monthly_baseline, result = h('div', {});
-  const items = books.health({ setup, suppliers, plan: plan || [], budget });
+function healthCheck(forecastSetup = setup, forecastBudget = budget || [], forecastPlan = plan || []) {
+  const data = { setup: { ...forecastSetup, suppliers }, bank, bills, cheques }, copy = setup.monthly_baseline, result = h('div', {});
+  const items = books.health({ setup: forecastSetup, suppliers, plan: forecastPlan, budget: forecastBudget });
   const fix = x => h('button', { type: 'button', onclick: () => {
     if (x.area === 'Vendor') { tab = 'Procurement'; procVendorId = String(x.row?.id || ''); mode = ''; draw(x.row); }
     else if (x.area === 'Planned payment') { tab = 'Monthly'; month = x.row.day.slice(0, 7); dayPick = x.row.day; draw(x.row); }

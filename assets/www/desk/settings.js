@@ -4,7 +4,7 @@ const planOpen = new Set(['Budget lines']);
 // compares values whatever order the database returns their keys in
 const stable = v => JSON.stringify(v, (k, x) => x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map(key => [key, x[key]])) : x);
 const sameValue = (x, y) => stable(x) === stable(y);
-function planSettings({ h, ok, sb, money, sum, monthName, saveSetup, reload, draw, setup, budget, bank }) {
+function planSettings({ h, ok, sb, money, sum, monthName, saveSetup, reload, draw, setup, budget, bank, saveForecastPlan }) {
   if (!setup.assumptions) return [h('p', { className: 'msg' }, 'Settings are not loaded yet. Run the assumptions.sql file made by cashdesk-db/import_assumptions.py in Supabase.')];
   const fromSaved = () => JSON.parse(JSON.stringify({ a: setup.assumptions, channels: setup.channels, weights: setup.weights || [1, 1, 1, 1, 1, 1, 1], accounts: setup.accounts, types: setup.types, sites: setup.sites }));
   // an untouched draft is thrown away, so the screen always shows the latest saved values
@@ -91,7 +91,9 @@ function planSettings({ h, ok, sb, money, sum, monthName, saveSetup, reload, dra
       if (clash.length) { message.textContent = `Not saved: ${clash.join(', ')} changed since you opened this screen. Press Discard changes, then make your edit again.`; return; }
       // the budget goes first: if it fails, the settings stay as they were and Save can be pressed again
       ok(await sb.from('cd_budget').upsert(calculated, { onConflict: 'day,line' }));
-      for (const [key, value] of [...edited.map(k => [k, d[k]]), ['assumptions', a]]) await saveSetup(key, value);
+      const snapshot = { assumptions: a, channels: d.channels, weights: d.weights, accounts: d.accounts, types: d.types, sites: d.sites };
+      if (saveForecastPlan) await saveForecastPlan(snapshot);
+      else for (const [key, value] of [...edited.map(k => [k, d[k]]), ['assumptions', a]]) await saveSetup(key, value);
       planDraft = null; await reload(); draw();
     } catch (e) { message.textContent = e.message; }
   }
