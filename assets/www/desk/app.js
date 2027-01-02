@@ -3935,12 +3935,18 @@ function cashflowSituationScreen(reportPicker) {
   planPick.onchange = () => { forecastPlanId = planPick.value; draw(); };
   const liveNow = model.rows.find(x => x.month === today().slice(0, 7)) || model.rows.at(-1), risk = model.rows.filter(x => x.c[7] < -0.005).length;
   const period = `${monthName(model.start)} to ${monthName(model.end)}`;
+  const monthCard = row => h('article', { className: `cashflow-month-card${row.strong ? ' risk' : ''}`, role: 'listitem' },
+    h('div', { className: 'cashflow-month-head' }, h('div', {}, h('span', { className: 'eyebrow' }, 'CASH CALENDAR'), h('h3', {}, monthName(row.month))), h('span', { className: `status-badge ${row.strong ? 'warn' : row.c[8] === 'Current month' ? 'good' : 'muted'}` }, row.c[8])),
+    h('dl', {}, [['Opening balance', row.c[1]], ['Actual in', row.c[2]], ['Actual out', row.c[3]], ['Expected in', row.c[4]], ['Expected out', row.c[5]], ['Live closing', row.c[6]], ['Lowest live', row.c[7]]].map(([label, value]) => h('div', {}, h('dt', {}, label), h('dd', { className: label.includes('Lowest') && value < 0 ? 'neg' : '' }, money(value))))),
+    h('button', { type: 'button', className: 'main cashflow-month-open', onclick: row.open }, 'Open in Cash Calendar'));
   const hero = workspaceHero('CASHFLOW CONTROL', 'Cashflow Situation', 'A month-by-month live view of the Cash Calendar: bank-to-date actuals plus expected movements, with the lowest projected balance highlighted.', [
     ['Live closing', liveNow ? money(liveNow.c[6]) : money(0), liveNow?.c[8] === 'Below zero' ? 'warn' : 'good'],
     ['Lowest live', liveNow ? money(Math.min(...model.rows.map(x => x.c[7]))) : money(0), risk ? 'warn' : 'good'],
     ['Months at risk', String(risk), risk ? 'warn' : 'good']
   ]);
-  return [h('div', { className: 'report cashflow-situation' }, hero, h('div', { className: 'card grid filters cashflow-situation-filters' }, reportPicker.closest('label'), pl), h('p', { className: 'paper' }, `${setup.company?.name || 'WOFL Finance Desk'} · ${period}`), tools(model, 'Cashflow Situation', period), h('p', { className: 'cashflow-situation-note' }, model.note), model.rows.length ? reportTable(model) : h('p', {}, 'No Cash Calendar months are available yet. Open Planning or Cash Calendar to create a forecast plan.'))];
+  const board = model.rows.length ? h('div', { className: 'cashflow-situation-board', role: 'list', 'aria-label': 'Cashflow Situation by month' }, model.rows.map(monthCard)) : h('p', {}, 'No Cash Calendar months are available yet. Open Planning or Cash Calendar to create a forecast plan.');
+  const detail = model.rows.length ? h('details', { className: 'cashflow-situation-detail' }, h('summary', {}, 'Open sortable detailed table'), reportTable(model)) : '';
+  return [h('div', { className: 'report cashflow-situation' }, hero, h('div', { className: 'card grid filters cashflow-situation-filters' }, reportPicker.closest('label'), pl), h('p', { className: 'paper' }, `${setup.company?.name || 'WOFL Finance Desk'} · ${period}`), tools(model, 'Cashflow Situation', period), h('p', { className: 'cashflow-situation-note' }, model.note), board, detail)];
 }
 
 function reportsScreen() {
