@@ -64,7 +64,7 @@
     const save = async (key, value) => { await desk.saveSetup(key, value); await desk.reload(); };
 
     const choose = b => {
-      const pre = new Set(suggest(b.money_out, open, b.ref)), total = h('p', {}), ticks = [];
+      const suggested = suggest(b.money_out, open, b.ref), suggestedSet = new Set(suggested), total = h('p', {}), ticks = [];
       const picked = () => ticks.filter(t => t.box.checked).map(t => ({ ...t.x, amount: Math.round((+t.amount.value || 0) * 100) / 100 }));
       const go = button('Match and mark paid', () => run(async () => {
         const list = picked(), settled = x => x.originalAmount == null || x.amount >= x.originalAmount - 0.005, fresh = list.filter(x => !x.paid && settled(x));
@@ -75,18 +75,34 @@
       }), 'main');
       const count = () => {
         const sum = picked().reduce((t, x) => t + cents(x.amount), 0), left = cents(b.money_out) - sum;
-        total.textContent = `Ticked AED ${money(sum / 100)} of ${money(b.money_out)}. Difference ${money(left / 100)}.`;
+        total.textContent = `Selected AED ${money(sum / 100)} of ${money(b.money_out)} · Difference ${money(left / 100)}.`;
         go.disabled = !sum || left < 0;
       };
+      const select = set => { ticks.forEach(t => { t.box.checked = set.has(t.x); }); count(); };
+      const suggestedTotal = suggested.reduce((t, x) => t + cents(x.amount), 0) / 100;
+      const suggestion = h('div', { className: 'payroll-match-tools' },
+        h('div', {}, h('b', {}, suggested.length ? `Exact suggestion: ${suggested.length} line(s) · AED ${money(suggestedTotal)}` : 'No exact suggestion'),
+          h('small', {}, suggested.length ? 'Nothing is selected yet. Review the suggestion before applying it.' : 'Search and select only the payroll lines covered by this bank payment.')),
+        h('div', { className: 'bar' },
+          button(suggested.length ? 'Use exact suggestion' : 'No exact suggestion', () => select(suggestedSet), suggested.length ? '' : 'muted'),
+          button('Clear selection', () => select(new Set()))));
+      const search = h('input', { type: 'search', placeholder: 'Find employee, month, payment type or reference…', ariaLabel: 'Find payroll line' });
+      search.oninput = () => {
+        const q = search.value.trim().toLowerCase();
+        ticks.forEach(t => { t.row.hidden = !!q && !t.search.includes(q); });
+      };
+      const list = h('div', { className: 'payroll-match-list' });
       const rows = [...open].sort((a, z) => z.period.localeCompare(a.period) || a.name.localeCompare(z.name)).map(x => {
-        const box = h('input', { type: 'checkbox', checked: pre.has(x), onchange: count });
+        const box = h('input', { type: 'checkbox', onchange: count });
         const amount = h('input', { type: 'number', step: '0.01', min: '0', max: x.amount, value: x.amount.toFixed(2), ariaLabel: `Amount to match for ${x.name}`, oninput: count });
-        ticks.push({ box, x });
-        ticks[ticks.length - 1].amount = amount;
-        return h('label', { className: 'pick payroll-match-row' }, box, h('span', {}, `${x.name}, ${x.period.slice(0, 7)} · ${x.payment_kind} · Remaining AED ${money(x.amount)}${x.matchedAmount ? ` · Matched AED ${money(x.matchedAmount)}` : ''}${x.transfer_ref ? ` · ${x.transfer_ref}` : ''}${x.paid ? ' (batch marked paid)' : ''}`), amount);
+        const label = `${x.name}, ${x.period.slice(0, 7)} · ${x.payment_kind} · Remaining AED ${money(x.amount)}${x.matchedAmount ? ` · Matched AED ${money(x.matchedAmount)}` : ''}${x.transfer_ref ? ` · ${x.transfer_ref}` : ''}${x.paid ? ' (batch marked paid)' : ''}`;
+        const row = h('label', { className: 'pick payroll-match-row' }, box, h('span', {}, label), amount);
+        ticks.push({ box, x, amount, row, search: label.toLowerCase() });
+        return row;
       });
+      list.replaceChildren(...rows);
       count();
-      drawer(`Bank payment ${b.day}`, [h('p', {}, pre.size ? 'The ticked payslips add up exactly. Check the names before matching.' : 'No exact total found. Tick the people this payment covered.'), total, ...rows], go);
+      drawer(`Bank payment ${b.day} · AED ${money(b.money_out)}`, [h('p', {}, 'Select the employees paid by this bank transfer. The exact suggestion is optional and never selected automatically.'), suggestion, search, total, list], go);
     };
     const undo = m => run(async () => {
       const mine = (m.parts || []).filter(p => p.marked);
