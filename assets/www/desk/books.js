@@ -998,5 +998,33 @@ books.billVat = bill => {
   return rate ? c(+bill.amount * rate / (100 + rate)) : null;
 };
 root.books = books;
+// DEWA Green Bill text. Values can come before or after their labels. Only this month's charges are billed,
+// never "Total Due", which can include an earlier unpaid balance already entered.
+books.dewaBill = text => {
+  const t = String(text || '').replace(/\s+/g, ' ');
+  if (!/Dubai Electricity (&|and) Water Authority/i.test(t) || !/Green Bill/i.test(t)) return null;
+  const num = label => { const m = t.match(new RegExp(label + '[^0-9]{0,8}([0-9][0-9,]*\\.[0-9]{2})', 'i')); return m ? +m[1].replace(/,/g, '') : 0; };
+  const near = (value, label) => (t.match(new RegExp('(' + value + ')\\s*' + label, 'i')) || t.match(new RegExp(label + '\\s*(' + value + ')(?![0-9])', 'i')) || [])[1] || '';
+  const iso = d => d ? d.split('/').reverse().join('-') : '';
+  const date = '\\d{2}/\\d{2}/\\d{4}', period = t.match(/Period:\s*(\d{2}\/\d{2}\/\d{4})\s*to\s*(\d{2}\/\d{2}\/\d{4})/i);
+  const use = { Electricity: (t.match(/Electricity ([0-9,]+) Kilowatt/i) || [])[1], Water: (t.match(/Water ([0-9.]+) Cubic/i) || [])[1] };
+  const lines = [['Electricity', 'Electricity', 5, 'kWh'], ['Water', 'Water', 5, 'm³'], ['Sewerage', 'Sewerage', 0], ['Housing', 'Housing', 0], ['Additional charges', 'Additional charges:', 0]].map(([kind, label, rate, unit]) => {
+    const gross = num(label), net = Math.round(gross * 100 / (1 + rate / 100)) / 100;
+    return { kind, gross, item: `DEWA · ${kind}`, unitPrice: net, vatRate: rate, description: [use[kind] && `${use[kind]} ${unit}`, period && `${period[1]} to ${period[2]}`].filter(Boolean).join(' · ') };
+  }).filter(l => l.gross > 0);
+  return { invoice: near('\\d{12}', 'Invoice:'), accountNumber: near('\\b\\d{10}\\b', 'Account Number'), vendorTrn: (t.match(/\b1000276202\d{5}\b/) || [''])[0],
+    issueDate: iso(near(date, 'Issue Date:?')), dueDate: iso(near(date, 'Due before')), billPeriod: period ? `${period[1]} to ${period[2]}` : '',
+    total: num('Current month total:'), vat: num('Current Month VAT:'), lines };
+};
+// Account for a DEWA line: what this line was coded to last time, then an account named for it,
+// then the vendor's own category, then a general utilities account. Blank means the user must choose.
+books.dewaAccount = (kind, accounts, history, category) => {
+  const usable = (accounts || []).filter(a => a.active && a.account_type === 'expense');
+  const past = [...(history || [])].reverse().find(l => l.item_label === `DEWA · ${kind}` && usable.some(a => a.id === l.account_id));
+  if (past) return past.account_id;
+  const named = { Electricity: /electric/i, Water: /^(?!.*(drinking|environment)).*\bwater\b/i, Sewerage: /sewer|drainage/i, Housing: /housing/i }[kind];
+  const find = test => test && usable.find(a => test(a.name));
+  return (find(named && (name => named.test(name))) || find(category && (name => name.toLowerCase() === String(category).toLowerCase())) || find(name => /\bdewa\b|utilit/i.test(name)))?.id || '';
+};
 if (typeof module !== 'undefined') module.exports = books;
 })(typeof window === 'undefined' ? {} : window);

@@ -151,6 +151,11 @@ function parseProcurementBillText(text, file) {
     if (!lines.length && net > 0) lines.push({ item: 'ADCB · Bank charges', description: 'Extracted from ADCB tax invoice', quantity: 1, unit: 'service', unitPrice: net, vatRate: vat ? Math.round(vat / net * 10000) / 100 : 5 });
     return { file, fileName: file.name, vendorName: 'ADCB', vendorTrn, invoice, accountNumber: '', customerId, billPeriod, taxPointDate: issueDate, issueDate: issueDate || today(), dueDate: '', total: total || Math.round((net + vat) * 100) / 100, vat: vat || Math.round(net * 0.05 * 100) / 100, expenseType: 'Bank charges', lines };
   }
+  const dewa = books.dewaBill(compact);
+  if (dewa) {
+    if (!dewa.invoice || !dewa.total || !dewa.lines.length) throw new Error(`${file.name} looks like a DEWA bill but its invoice number or charges could not be read. Enter it by hand.`);
+    return { ...dewa, file, fileName: file.name, vendorName: 'DEWA', issueDate: dewa.issueDate || today(), lines: dewa.lines.map(l => ({ ...l, quantity: 1, unit: 'month' })) };
+  }
   const money = '([0-9][0-9,]*\\.\\s*[0-9]{2})';
   const invoice = compact.match(/Bill number\s+([A-Z0-9-]+)/i)?.[1] || file.name.replace(/\.pdf$/i, '');
   const accountNumber = compact.match(/Account Number\s+([0-9]{2}\s*-\s*[0-9]+)/i)?.[1] || '';
@@ -175,12 +180,12 @@ function parseProcurementBillText(text, file) {
 }
 const procurementBranchForAccount = (accountNumber, branchOptions) => {
   const digits = String(accountNumber || '').replace(/\D/g, '');
-  const wanted = digits.endsWith('3209616') ? /mudon/i : digits.endsWith('8842101') ? /(dubai\s*hills|dhm)/i : null;
+  const wanted = digits.endsWith('3209616') ? /mudon/i : digits.endsWith('8842101') || digits === '2042063479' ? /(dubai\s*hills|dhm)/i : null;
   return wanted ? branchOptions.find(([id, name]) => id && wanted.test(name))?.[0] || '' : '';
 };
 const procurementVendorForName = (name, trn = '') => {
   const list = suppliers || [];
-  return list.find(v => same(v.name, name))?.id || list.find(v => trn && String(v.trn || '') === String(trn))?.id || list.find(v => /etisalat/i.test(v.name))?.id || '';
+  return list.find(v => same(v.name, name))?.id || list.find(v => trn && String(v.trn || '') === String(trn))?.id || (/etisalat/i.test(name) ? list.find(v => /etisalat/i.test(v.name))?.id : /^dewa$/i.test(name) ? list.find(v => /\bdewa\b|dubai electricity/i.test(v.name))?.id : '') || '';
 };
 async function readProcurementBillPdfs(files) {
   const pdfs = (files || []).filter(file => file && (file.type === 'application/pdf' || /\.pdf$/i.test(file.name)));
@@ -199,7 +204,9 @@ async function readProcurementBillPdfs(files) {
         if (!text.trim()) throw new Error(`${file.name} has no selectable text. Drop the original password-protected ADCB PDF, or use a text-based invoice export; image-only PDFs need OCR.`);
         const parsed = parseProcurementBillText(text, file);
         const expenseAccount = /etisalat/i.test(parsed.vendorName) ? etisalatAccount : /adcb/i.test(parsed.vendorName) ? (erpLedger.accounts || []).find(x => x.active && /bank\s*(service\s*)?charges/i.test(`${x.name || ''} ${x.source_category || ''}`)) : defaultExpenseAccount;
-        drafts.push({ ...parsed, vendorId: procurementVendorForName(parsed.vendorName, parsed.vendorTrn), branchId: procurementBranchForAccount(parsed.accountNumber, branchOptions), lines: parsed.lines.map(line => ({ ...line, accountId: expenseAccount?.id || '' })) });
+        const vendorId = procurementVendorForName(parsed.vendorName, parsed.vendorTrn), category = (suppliers || []).find(v => v.id === vendorId)?.category;
+        const accountFor = line => parsed.vendorName === 'DEWA' ? books.dewaAccount(line.kind, erpLedger.accounts, erpProcurement.billLines, category) : expenseAccount?.id || '';
+        drafts.push({ ...parsed, vendorId, branchId: procurementBranchForAccount(parsed.accountNumber, branchOptions), lines: parsed.lines.map(line => ({ ...line, accountId: accountFor(line) })) });
       } catch (e) { errors.push(`${file.name}: ${e.message || String(e)}`); }
     }
     procurementPdfImport = { busy: false, error: errors.join(' · '), drafts }; draw();
@@ -220,6 +227,11 @@ async function enterProcurementPdfDraft(draft) {
   if (!draft.vendorId) throw new Error('Choose the supplier before entering this bill.');
   if (!lines.length || lines.some(line => !line.item_label || !(line.quantity > 0) || !(line.unit_price >= 0))) throw new Error('Every extracted line needs an item, positive quantity and non-negative price.');
   if (/adcb/i.test(draft.vendorName) && lines.some(line => !line.account_id)) throw new Error('Select the Bank Charges ERP account for every ADCB line before entering this bill.');
+  if (draft.vendorName === 'DEWA' && !draft.savedBillId) {
+    if (lines.some(line => !line.account_id)) throw new Error('Choose the ERP account for every DEWA line before entering this bill.');
+    const net = lines.map(l => Math.round(l.quantity * l.unit_price * 100) / 100), vat = net.reduce((n, v, i) => n + Math.round(v * lines[i].vat_rate) / 100, 0);
+    if (Math.abs(net.reduce((n, v) => n + v, 0) + vat - draft.total) > 0.05 || Math.abs(vat - draft.vat) > 0.05) throw new Error(`Lines do not agree with the DEWA bill (total AED ${money(draft.total)}, VAT AED ${money(draft.vat)}).`);
+  }
   let bill = draft.savedBillId ? { id: draft.savedBillId } : null;
   if (!bill) {
     bill = ok(await sb.schema('procurement').rpc('create_vendor_bill_direct', { p_vendor_id: +draft.vendorId, p_branch_id: draft.branchId || null, p_invoice_no: String(draft.invoice || '').trim(), p_invoice_date: draft.issueDate || today(), p_due_date: draft.dueDate || null, p_notes: `${String(draft.notes || '').trim()}${String(draft.notes || '').trim() ? ' · ' : ''}PDF import · ${draft.fileName}`, p_lines: lines }));
@@ -258,7 +270,9 @@ function procurementBillPdfPanel(vendorOptions, branchOptions, accountOptions) {
     const lineBox = h('div', { className: 'procurement-pdf-lines' }), status = h('span', { className: 'msg', role: 'status' });
     const recalc = () => {
       const subtotal = sum(draft.lines.map(x => (+x.quantity || 0) * (+x.unitPrice || 0))), vat = sum(draft.lines.map(x => (+x.quantity || 0) * (+x.unitPrice || 0) * (+x.vatRate || 0) / 100)), total = subtotal + vat;
+      const code = id => (erpLedger.accounts || []).find(a => a.id === id)?.code || 'account not chosen';
       summary.textContent = `Prepared AED ${money(total)} · Net AED ${money(subtotal)} · VAT AED ${money(vat)} · Extracted total AED ${money(draft.total)}`;
+      posting.textContent = `On Post: ${draft.lines.map(x => `Dr ${code(x.accountId)} ${money((+x.quantity || 0) * (+x.unitPrice || 0))}`).join(' · ')}${vat ? ` · Dr ERP-117000 Input VAT ${money(vat)}` : ''} · Cr ERP-210000 Payables ${money(total)}`;
       summary.className = Math.abs(total - (+draft.total || 0)) > 0.05 ? 'msg procurement-pdf-total warn' : 'msg procurement-pdf-total';
     };
     draft.lines.forEach((line, index) => {
@@ -268,10 +282,22 @@ function procurementBillPdfPanel(vendorOptions, branchOptions, accountOptions) {
       [item, description, quantity, unit, price, vat, account].forEach(control => { control.oninput = sync; control.onchange = sync; });
       lineBox.append(h('div', { className: 'procurement-pdf-line procurement-line-card' }, h('div', { className: 'procurement-line-head' }, h('strong', {}, `Extracted line ${index + 1}`), h('span', { className: 'msg' }, 'Edit any value before entering the bill.')), h('div', { className: 'grid procurement-pdf-line-grid' }, itemLabel, descriptionLabel, quantityLabel, unitLabel, priceLabel, vatLabel, accountLabel)));
     });
-    const summary = h('p', { className: 'msg procurement-pdf-total' }); recalc();
+    const summary = h('p', { className: 'msg procurement-pdf-total' }), posting = h('p', {}); recalc();
+    const addVendor = draft.vendorName === 'DEWA' && !draft.vendorId && h('button', { type: 'button', onclick: async () => {
+      addVendor.disabled = true;
+      try {
+        const rec = { name: 'DEWA', pay_type: 'Credit', category: (erpLedger.accounts || []).find(a => a.id === draft.lines[0]?.accountId)?.name || null, terms_days: 14, trn: draft.vendorTrn || null, not_vat: false, active: true };
+        if (!petty) throw new Error('Sign in on the Admin page first. Vendor details are kept in Petty Cash.');
+        rec.petty_id = await send(rec);
+        const added = ok(await sb.from('cd_suppliers').insert(rec).select('*'))[0];
+        suppliers.push(added);
+        (procurementPdfImport.drafts || []).filter(d => d.vendorName === 'DEWA' && !d.vendorId).forEach(d => { d.vendorId = String(added.id); });
+        vendorOptions.push([String(added.id), added.name]); draw();
+      } catch (e) { status.textContent = e.message || String(e); addVendor.disabled = false; }
+    } }, 'Add DEWA as vendor');
     const save = h('button', { type: 'submit', className: 'main' }, draft.savedBillId ? 'Retry PDF upload' : 'Enter bill');
     const sourceReference = draft.accountNumber || (draft.customerId ? `Customer ID ${draft.customerId}` : 'not detected');
-    const form = h('form', { className: 'procurement-pdf-review card' }, h('div', { className: 'procurement-pdf-review-head' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Extracted supplier bill'), h('h3', {}, draft.fileName), h('p', {}, `Supplier TRN ${draft.vendorTrn || 'not detected'} · ${sourceReference} · ${draft.expenseType ? `Expense type ${draft.expenseType} · ` : ''}Bill period ${draft.billPeriod || 'not detected'}${draft.taxPointDate ? ` · Tax point ${nice(draft.taxPointDate)}` : ''}`)), h('span', { className: 'status-badge ' + (draft.savedBillId ? 'good' : 'warn') }, draft.savedBillId ? 'Bill entered' : 'Needs review')), h('div', { className: 'grid' }, vl, bl, il, dl, ul, nl), lineBox, summary, h('div', { className: 'bar' }, save, status));
+    const form = h('form', { className: 'procurement-pdf-review card' }, h('div', { className: 'procurement-pdf-review-head' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Extracted supplier bill'), h('h3', {}, draft.fileName), h('p', {}, `Supplier TRN ${draft.vendorTrn || 'not detected'} · ${sourceReference} · ${draft.expenseType ? `Expense type ${draft.expenseType} · ` : ''}Bill period ${draft.billPeriod || 'not detected'}${draft.taxPointDate ? ` · Tax point ${nice(draft.taxPointDate)}` : ''}`)), h('span', { className: 'status-badge ' + (draft.savedBillId ? 'good' : 'warn') }, draft.savedBillId ? 'Bill entered' : 'Needs review')), h('div', { className: 'grid' }, vl, bl, il, dl, ul, nl), lineBox, summary, posting, h('div', { className: 'bar' }, save, addVendor || '', status));
     vendor.onchange = () => { draft.vendorId = vendor.value; };
     branch.onchange = () => { draft.branchId = branch.value; };
     invoice.oninput = () => { draft.invoice = invoice.value; };
