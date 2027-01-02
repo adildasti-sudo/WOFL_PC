@@ -1228,8 +1228,15 @@ function talabatImport() {
     d.row = row; d.amounts = amounts; d.change = cents2(gross({ amounts }) - gross(row));
   }
   const save = list.filter(d => !d.pending && !held(d)), had = d => statements.find(x => x.day === d.day && x.branch === d.branch && x.channel === channel);
-  const deltaRows = list.filter(d => d.row && d.amounts).map(d => ({ ...d, deltaAmounts: Object.fromEntries([...new Set([...Object.keys(d.row.amounts || {}), ...Object.keys(d.amounts || {})])].map(c => [c, cents2((d.amounts[c] || 0) - (d.row.amounts[c] || 0))]).filter(([, v]) => v)) }));
+  // Keep the posting map focused on real changes. A matched day still has a
+  // `row` and `amounts`, but when every channel is unchanged its delta map is
+  // empty; rendering that empty set as a journal produced the misleading
+  // “Mapped · balanced 0.00 / 0.00” card.
+  const deltaRows = list.filter(d => d.row && d.amounts).map(d => ({ ...d, deltaAmounts: Object.fromEntries([...new Set([...Object.keys(d.row.amounts || {}), ...Object.keys(d.amounts || {})])].map(c => [c, cents2((d.amounts[c] || 0) - (d.row.amounts[c] || 0))]).filter(([, v]) => v)) })).filter(d => Object.keys(d.deltaAmounts).length);
   const aggregatorImpact = deltaRows.length ? postingImpactPreview(`${name} sales adjustment`, salesDeltaImpactLines(deltaRows), 'Only matched POS sales that change during settlement are shown. The settlement statement is reconciliation evidence; this is the mapped ERP movement expected for the sales adjustment. Retained legacy rows stay preserved.') : [];
+  const noAdjustment = list.some(d => d.row && d.amounts) && !deltaRows.length
+    ? h('p', { className: 'hint' }, `No ERP sales adjustment is required: all matched ${name} POS sales are unchanged. The settlement statement remains available as reconciliation evidence; retained legacy rows were not modified.`)
+    : [];
   const msg = h('span', { className: 'msg', role: 'status' });
   const go = h('button', { type: 'button', className: 'main', disabled: !ready || !save.length || !!open, onclick: async () => {
     go.disabled = true; msg.textContent = 'Saving…';
@@ -1275,6 +1282,7 @@ function talabatImport() {
       table([['Date', d => nice(d.day)], ['Branch', d => d.branch], ['Orders', d => d.count, 1], ['Matched', d => d.matched, 1], ['Not matched', d => d.missing || '', 1], ['Unmatched totals', balance], ['Gross', d => money(d.gross), 1], ['Commission', d => money(d.commission), 1], ['Net', d => money(d.net), 1], ['Sales change', d => d.change ? money(d.change) : '', 1],
         ['Status', d => held(d) ? 'Not saved: last day in the file' : d.pending ? `Not saved: ${d.pending} orders not yet worked out by Talabat` : !posDays.has(d.day + '|' + d.branch) ? 'Sales will not update' : had(d) ? 'Replaces the saved statement' : 'New']], list),
       aggregatorImpact,
+      noAdjustment,
       exceptions.length ? h('details', { open: exceptions.length <= 20 }, h('summary', {}, `${name} orders not found in POS (${exceptions.length})`), table([...orderCols, ['Why', why]], exceptions)) : [],
       block('Split payments to review', split, [['Date', g => nice(g.x.day)], ['Branch', g => g.x.branch], ['Transaction', g => g.x.txn_no], ['Order IDs', g => g.orders.map(o => o.id).join(', ')], ['Swipes', g => g.orders.map(o => money(o.subtotal)).join(' + ')], ['POS amount', g => money(g.x.total), 1]]),
       block(`POS ${name} sales not in this report`, extra, [['Date', x => nice(x.day)], ['Time', x => x.time], ['Branch', x => x.branch], ['Transaction', x => x.txn_no], ['Amount', x => money(x.total), 1]]),
