@@ -4115,7 +4115,12 @@ const tabModules = {
   Company: ['core'], Administration: ['core'], Changes: ['core'], 'Sign documents': ['core'],
   Accounts: ['core', 'ledger'], Journal: ['core', 'ledger', 'journal'],
   Sales: ['core', 'ledger', 'journal'],
-  Procurement: ['core', 'ledger', 'procurement'], Settlements: ['finAlloc'],
+  Procurement: ['core', 'ledger', 'procurement'],
+  // Card and aggregator reports are sales adjustments. They need the same
+  // account map, trial balance and journal register as the Sales screen before
+  // the posting-impact preview can be rendered.
+  Aggregators: ['core', 'ledger', 'journal', 'finAlloc'],
+  Settlements: ['core', 'ledger', 'journal', 'finAlloc'],
   Reports: ['core', 'ledger', 'journal', 'finAlloc', 'procurement'], Monthly: ['procurement']
 };
 const moduleJobs = { core: loadCore, ledger: loadLedger, journal: loadJournal, finAlloc: loadFinAlloc, procurement: loadProcurement };
