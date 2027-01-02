@@ -84,6 +84,168 @@ let erpProcurement = { loaded: false, error: '', requests: [], lines: [], prices
 let coreRuleEdit = null;
 let erpAccountEdit = null, erpPostingRuleEdit = null;
 let erpAttachmentTarget = null;
+let procurementPdfImport = { busy: false, error: '', drafts: [] };
+
+// Vendor bills can be dropped directly into Procurement.  PDF.js is already
+// bundled with WOFL for document previews, so the import stays client-side and
+// the source file never leaves the browser until the user confirms the bill.
+let procurementPdfJsPromise = null;
+async function procurementPdfJs() {
+  if (procurementPdfJsPromise) return procurementPdfJsPromise;
+  if (window.pdfjsLib) {
+    window.pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('../lib/pdf.classic.worker.min.js', window.location.href).href;
+    procurementPdfJsPromise = Promise.resolve(window.pdfjsLib);
+  } else {
+    procurementPdfJsPromise = import('../lib/pdf.min.mjs').then(pdfjs => {
+      pdfjs.GlobalWorkerOptions.workerSrc = new URL('../lib/pdf.worker.min.mjs', window.location.href).href;
+      return pdfjs;
+    });
+  }
+  return procurementPdfJsPromise;
+}
+const procurementPdfNumber = value => {
+  const n = Number(String(value || '').replace(/,/g, '').replace(/\s+/g, ''));
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
+};
+const procurementPdfDate = value => {
+  const compact = String(value || '').replace(/(?<=\d)\s+(?=\d)/g, '').replace(/(?<=[A-Za-z])\s+(?=[A-Za-z])/g, '');
+  const m = compact.match(/(\d{1,2})\s+([A-Za-z]{3,9})\s+(\d{4})/);
+  if (!m) return '';
+  const parsed = new Date(`${m[2]} ${m[1]}, ${m[3]} 00:00`);
+  return Number.isNaN(parsed.getTime()) ? '' : parsed.toISOString().slice(0, 10);
+};
+const procurementPdfMoney = (text, pattern) => {
+  const m = text.match(pattern);
+  return m ? procurementPdfNumber(m[1]) : 0;
+};
+async function extractProcurementPdfText(file) {
+  const pdfjs = await procurementPdfJs();
+  const loading = pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()), disableRange: true, disableStream: true, useWorkerFetch: false, isEvalSupported: false });
+  const pdf = await loading.promise, pages = [];
+  try {
+    for (let pageNo = 1; pageNo <= pdf.numPages; pageNo += 1) {
+      const page = await pdf.getPage(pageNo), content = await page.getTextContent();
+      pages.push(content.items.map(item => item.str || '').join(' '));
+    }
+  } finally { await pdf.destroy(); }
+  return pages.join('\n');
+}
+function parseProcurementBillText(text, file) {
+  const normalized = String(text || '').replace(/\u2212/g, '-').replace(/\s*\.\s*(\d{2})/g, '.$1').replace(/[ \t]+/g, ' ');
+  const compact = normalized.replace(/\s+/g, ' ');
+  const money = '([0-9][0-9,]*\\.\\s*[0-9]{2})';
+  const invoice = compact.match(/Bill number\s+([A-Z0-9-]+)/i)?.[1] || file.name.replace(/\.pdf$/i, '');
+  const accountNumber = compact.match(/Account Number\s+([0-9]{2}\s*-\s*[0-9]+)/i)?.[1] || '';
+  const vendorTrn = compact.match(/Emirates Telecommunications Group.*?TRN\s+(\d{15})/i)?.[1] || '';
+  const billPeriod = compact.match(/Bill period\s+([0-9]{1,2}\s+[A-Za-z]{3,9}\s+[0-9]{4}\s*-\s*[0-9]{1,2}\s+[A-Za-z]{3,9}\s+[0-9]{4})/i)?.[1] || '';
+  const taxPointDate = procurementPdfDate(compact.match(/Tax Point Date:\s*([0-9]{1,2}\s+[A-Za-z]{3,9}\s+[0-9]{4})/i)?.[1]);
+  const issueDate = procurementPdfDate(compact.match(/Bill issue date\s+(\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4})/i)?.[1]);
+  const dueMatch = compact.match(/P\s*A\s*Y\s*B\s*E\s*F\s*O\s*R\s*E\s+((?:\d\s*){1,2})([A-Za-z](?:\s*[A-Za-z]){2,8})\s+((?:\d\s*){4})/i);
+  const dueDate = procurementPdfDate(dueMatch ? `${dueMatch[1]} ${dueMatch[2]} ${dueMatch[3]}` : '');
+  const total = procurementPdfMoney(compact, new RegExp('Current month charges \\(including VAT\\)\\s+' + money, 'i'))
+    || procurementPdfMoney(compact, new RegExp('Total Amount Due\\s+' + money, 'i'));
+  const vat = procurementPdfMoney(compact, new RegExp('VAT on taxable services -Current Period\\s+' + money, 'i'))
+    || procurementPdfMoney(compact, new RegExp('VAT on Current Month Charges\\s+' + money + '\\s+' + money + '\\s+' + money, 'i'));
+  const chargeLabels = [['Service rentals', /Service rentals\s+/i], ['Usage charges', /Usage charges\s+/i], ['One-time charges', /One-time charges\s+/i], ['Other credits & charges', /Other credits & charges\s+/i]];
+  const lines = chargeLabels.map(([label, prefix]) => {
+    const match = compact.match(new RegExp(prefix.source + money, prefix.flags));
+    return { item: `Etisalat · ${label}`, description: 'Extracted from supplier PDF', quantity: 1, unit: 'service', unitPrice: match ? procurementPdfNumber(match[1]) : 0, vatRate: 5 };
+  }).filter(line => line.unitPrice > 0);
+  const net = lines.reduce((n, line) => n + line.unitPrice * line.quantity, 0) || Math.max(0, Math.round((total - vat) * 100) / 100);
+  if (!lines.length && net > 0) lines.push({ item: 'Etisalat · telecommunications services', description: 'Extracted from supplier PDF', quantity: 1, unit: 'service', unitPrice: net, vatRate: vat ? Math.round(vat / net * 10000) / 100 : 5 });
+  return { file, fileName: file.name, vendorName: /etisalat|emirates telecommunications/i.test(compact) ? 'Etisalat' : 'Supplier from PDF', vendorTrn, invoice, accountNumber, billPeriod, taxPointDate, issueDate: issueDate || today(), dueDate, total: total || Math.round((net + vat) * 100) / 100, vat: vat || Math.round(net * 0.05 * 100) / 100, lines };
+}
+const procurementBranchForAccount = (accountNumber, branchOptions) => {
+  const digits = String(accountNumber || '').replace(/\D/g, '');
+  const wanted = digits.endsWith('3209616') ? /mudon/i : digits.endsWith('8842101') ? /(dubai\s*hills|dhm)/i : null;
+  return wanted ? branchOptions.find(([id, name]) => id && wanted.test(name))?.[0] || '' : '';
+};
+const procurementVendorForName = (name, trn = '') => {
+  const list = suppliers || [];
+  return list.find(v => same(v.name, name))?.id || list.find(v => trn && String(v.trn || '') === String(trn))?.id || list.find(v => /etisalat/i.test(v.name))?.id || '';
+};
+async function readProcurementBillPdfs(files) {
+  const pdfs = (files || []).filter(file => file && (file.type === 'application/pdf' || /\.pdf$/i.test(file.name)));
+  if (!pdfs.length) return;
+  procurementPdfImport = { busy: true, error: '', drafts: [] }; tab = 'Procurement'; draw();
+  try {
+    const branchOptions = [['', 'Company-wide'], ...(erpCore.branches || []).filter(x => x.active).map(x => [x.id, x.name])];
+    const fallbackAccount = (erpLedger.accounts || []).find(x => x.active && x.code === 'ERP-610000');
+    const drafts = [];
+    for (const file of pdfs) {
+      if (file.size > 15 * 1024 * 1024) throw new Error(`${file.name} is larger than the 15 MB limit.`);
+      const parsed = parseProcurementBillText(await extractProcurementPdfText(file), file);
+      drafts.push({ ...parsed, vendorId: procurementVendorForName(parsed.vendorName, parsed.vendorTrn), branchId: procurementBranchForAccount(parsed.accountNumber, branchOptions), lines: parsed.lines.map(line => ({ ...line, accountId: fallbackAccount?.id || '' })) });
+    }
+    procurementPdfImport = { busy: false, error: '', drafts }; draw();
+  } catch (e) { procurementPdfImport = { busy: false, error: e.message || String(e), drafts: [] }; draw(); }
+}
+async function uploadProcurementBillPdf(bill, draft) {
+  const date = draft.issueDate || today(), supplier = String((suppliers || []).find(x => String(x.id) === String(draft.vendorId))?.name || draft.vendorName || 'Unassigned supplier').trim();
+  const clean = value => String(value || '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-').replace(/\s+/g, ' ').trim().slice(0, 100) || 'Unassigned supplier';
+  const token = `${Date.now()}-${crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2)}`, safeName = draft.file.name.replace(/[^a-zA-Z0-9._-]+/g, '_').slice(-150) || 'invoice.pdf';
+  const driveSave = `${encodeURIComponent(clean(supplier))}/${date.slice(0, 4)}/${date.slice(5, 7)}/${encodeURIComponent(`${token}-${safeName}`)}`;
+  const response = await sb.functions.invoke(`gdrive?root=${encodeURIComponent('WOFL Documents')}&save=${driveSave}`, { body: draft.file });
+  if (response.error) throw new Error(response.error.message || 'Google Drive upload failed.');
+  if (!response.data?.id) throw new Error('Google Drive did not return a file id.');
+  ok(await sb.schema('core').from('attachments').insert({ entity_schema: 'procurement', entity_table: 'vendor_bills', entity_id: String(bill.id), file_path: `gdrive:${response.data.id}`, file_name: draft.file.name, mime_type: draft.file.type || 'application/pdf', size_bytes: draft.file.size, uploaded_by: me }));
+}
+function procurementBillPdfPanel(vendorOptions, branchOptions, accountOptions) {
+  const input = h('input', { type: 'file', multiple: true, accept: 'application/pdf,.pdf', hidden: true });
+  const choose = () => input.click();
+  const zone = h('div', { className: 'procurement-pdf-drop drop', ondragover: e => { e.preventDefault(); zone.classList.add('dragging'); }, ondragleave: () => zone.classList.remove('dragging'), ondrop: e => { e.preventDefault(); zone.classList.remove('dragging'); readProcurementBillPdfs([...e.dataTransfer.files]); } },
+    h('span', { className: 'eyebrow' }, 'Invoice capture'), h('b', {}, 'Drop supplier PDF bills here'),
+    h('p', {}, 'The PDF is read into a review draft. Nothing is posted or saved until you press Enter bill.'),
+    h('div', { className: 'bar' }, h('button', { type: 'button', className: 'main', onclick: choose }, 'Choose PDF bills'), h('span', { className: 'msg' }, 'Original files are linked to Google Drive after confirmation.')), input);
+  input.onchange = () => input.files.length && readProcurementBillPdfs([...input.files]);
+  const body = [h('section', { className: 'procurement-pdf-import card' }, h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Supplier document intake'), h('h3', {}, 'Enter bills from PDF'), h('p', {}, 'Review extracted data, branch and account coding before creating an approved direct bill.')), h('span', { className: 'status-badge good' }, 'Review first')), zone)];
+  if (procurementPdfImport.busy) body.push(h('div', { className: 'card erp-notice' }, h('b', {}, 'Reading supplier PDF…'), h('p', {}, 'Extracting invoice number, dates, tax, charges and account number.')));
+  if (procurementPdfImport.error) body.push(h('p', { className: 'msg', role: 'alert' }, procurementPdfImport.error));
+  for (const draft of procurementPdfImport.drafts || []) {
+    const [vl, vendor] = coreSelect('Vendor', vendorOptions), [bl, branch] = coreSelect('Branch attribution', branchOptions), [il, invoice] = field('Invoice number'), [dl, invoiceDate] = field('Invoice date', 'date'), [ul, due] = field('Due date', 'date'), [nl, notes] = field('Bill notes');
+    vendor.value = draft.vendorId ? String(draft.vendorId) : ''; branch.value = draft.branchId || ''; invoice.value = draft.invoice || ''; invoiceDate.value = draft.issueDate || today(); due.value = draft.dueDate || '';
+    const lineBox = h('div', { className: 'procurement-pdf-lines' }), status = h('span', { className: 'msg', role: 'status' });
+    const recalc = () => {
+      const subtotal = sum(draft.lines.map(x => (+x.quantity || 0) * (+x.unitPrice || 0))), vat = sum(draft.lines.map(x => (+x.quantity || 0) * (+x.unitPrice || 0) * (+x.vatRate || 0) / 100)), total = subtotal + vat;
+      summary.textContent = `Prepared AED ${money(total)} · Net AED ${money(subtotal)} · VAT AED ${money(vat)} · Extracted total AED ${money(draft.total)}`;
+      summary.className = Math.abs(total - (+draft.total || 0)) > 0.05 ? 'msg procurement-pdf-total warn' : 'msg procurement-pdf-total';
+    };
+    draft.lines.forEach((line, index) => {
+      const [itemLabel, item] = field('Item / service'), [descriptionLabel, description] = field('Description'), [quantityLabel, quantity] = field('Qty', 'number'), [unitLabel, unit] = field('Unit'), [priceLabel, price] = field('Net unit price', 'number'), [vatLabel, vat] = coreSelect('VAT %', [['0', '0%'], ['5', '5%'], ['10', '10%']]), [accountLabel, account] = coreSelect('Posting account', accountOptions);
+      setValues([[item, line.item], [description, line.description], [quantity, line.quantity || 1], [unit, line.unit || 'service'], [price, line.unitPrice || 0], [vat, String(line.vatRate ?? 5)], [account, line.accountId || '']]);
+      const sync = () => { line.item = item.value; line.description = description.value; line.quantity = +quantity.value || 0; line.unit = unit.value; line.unitPrice = +price.value || 0; line.vatRate = +vat.value || 0; line.accountId = account.value || ''; recalc(); };
+      [item, description, quantity, unit, price, vat, account].forEach(control => { control.oninput = sync; control.onchange = sync; });
+      lineBox.append(h('div', { className: 'procurement-pdf-line procurement-line-card' }, h('div', { className: 'procurement-line-head' }, h('strong', {}, `Extracted line ${index + 1}`), h('span', { className: 'msg' }, 'Edit any value before entering the bill.')), h('div', { className: 'grid procurement-pdf-line-grid' }, itemLabel, descriptionLabel, quantityLabel, unitLabel, priceLabel, vatLabel, accountLabel)));
+    });
+    const summary = h('p', { className: 'msg procurement-pdf-total' }); recalc();
+    const save = h('button', { type: 'submit', className: 'main' }, draft.savedBillId ? 'Retry PDF upload' : 'Enter bill');
+    const form = h('form', { className: 'procurement-pdf-review card' }, h('div', { className: 'procurement-pdf-review-head' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Extracted supplier bill'), h('h3', {}, draft.fileName), h('p', {}, `Supplier TRN ${draft.vendorTrn || 'not detected'} · Account ${draft.accountNumber || 'not detected'} · Bill period ${draft.billPeriod || 'not detected'}${draft.taxPointDate ? ` · Tax point ${nice(draft.taxPointDate)}` : ''}`)), h('span', { className: 'status-badge ' + (draft.savedBillId ? 'good' : 'warn') }, draft.savedBillId ? 'Bill entered' : 'Needs review')), h('div', { className: 'grid' }, vl, bl, il, dl, ul, nl), lineBox, summary, h('div', { className: 'bar' }, save, status));
+    vendor.onchange = () => { draft.vendorId = vendor.value; };
+    branch.onchange = () => { draft.branchId = branch.value; };
+    invoice.oninput = () => { draft.invoice = invoice.value; };
+    invoiceDate.oninput = () => { draft.issueDate = invoiceDate.value; };
+    due.oninput = () => { draft.dueDate = due.value; };
+    notes.oninput = () => { draft.notes = notes.value; };
+    form.onsubmit = async e => {
+      e.preventDefault(); save.disabled = true; status.textContent = draft.savedBillId ? 'Uploading original PDF…' : 'Creating bill and uploading original PDF…';
+      try {
+        let bill = draft.savedBillId ? { id: draft.savedBillId } : null;
+        if (!bill) {
+          const lines = draft.lines.map(line => ({ item_label: String(line.item || '').trim(), description: String(line.description || '').trim(), quantity: +line.quantity, unit: String(line.unit || 'service').trim() || 'service', unit_price: +line.unitPrice, vat_rate: +line.vatRate, account_id: line.accountId || null }));
+          if (!vendor.value) throw new Error('Choose the supplier before entering this bill.');
+          if (!lines.length || lines.some(line => !line.item_label || !(line.quantity > 0) || !(line.unit_price >= 0))) throw new Error('Every extracted line needs an item, positive quantity and non-negative price.');
+          bill = ok(await sb.schema('procurement').rpc('create_vendor_bill_direct', { p_vendor_id: +vendor.value, p_branch_id: branch.value || null, p_invoice_no: invoice.value.trim(), p_invoice_date: invoiceDate.value || today(), p_due_date: due.value || null, p_notes: `${notes.value.trim()}${notes.value.trim() ? ' · ' : ''}PDF import · ${draft.fileName}`, p_lines: lines }));
+          draft.savedBillId = bill.id;
+        }
+        await uploadProcurementBillPdf(bill, draft);
+        procurementPdfImport.drafts = procurementPdfImport.drafts.filter(x => x !== draft); toast(`Bill ${draft.invoice} entered and PDF linked to Google Drive.`);
+        await Promise.all([loadProcurement(), loadCore()]); draw();
+      } catch (e2) { status.textContent = draft.savedBillId ? `Bill entered, but PDF upload failed: ${e2.message || String(e2)}` : e2.message || String(e2); save.disabled = false; }
+    };
+    body.push(form);
+  }
+  return body;
+}
 
 // Petty Cash project: reuses the admin sign-in made on the Admin page
 const pc = window.supabase.createClient(window.WOFL_CLOUD.url, window.WOFL_CLOUD.anonKey, { auth: { storageKey: 'wofl-petty-cash-auth', detectSessionInUrl: false } });
@@ -1189,6 +1351,7 @@ for (const type of ['dragover', 'drop']) addEventListener(type, e => {
   if (tab === 'Sales') readReports([...e.dataTransfer.files]);
   if (tab === 'Bank') readStatement(e.dataTransfer.files[0]);
   if (tab === 'Settlements' && statements) readTalabat([...e.dataTransfer.files]);
+  if (tab === 'Procurement') readProcurementBillPdfs([...e.dataTransfer.files]);
 });
 
 // a list with ticks to delete several entries at once
@@ -4194,6 +4357,7 @@ function procurementScreen() {
   const vendorOptions = [['', 'No vendor selected yet'], ...(suppliers || []).filter(x => x.active !== false).sort((a, b) => a.name.localeCompare(b.name)).map(x => [String(x.id), x.name])];
   const branchOptions = [['', 'Company-wide'], ...erpCore.branches.filter(x => x.active).map(x => [x.id, x.name])];
   const accountOptions = [['', 'Choose posting account later'], ...erpLedger.accounts.filter(x => x.active && ['expense', 'asset', 'control'].includes(x.account_type)).map(x => [x.id, `${x.code} · ${x.name}`])];
+  const pdfImportPanel = procurementBillPdfPanel(vendorOptions, branchOptions, accountOptions);
   const activeItems = (pItems || []).filter(x => x.status === 'approved' && x.active !== false);
   const approvedUoms = (uoms || []).filter(x => x.status === 'approved');
   const masterItemOptions = [['', 'Choose an item from Item Master'], ...activeItems.map(x => [x.id, `${x.name} · ${uomName(x.uom_id) || 'no base UOM'}`])];
@@ -4462,7 +4626,7 @@ function procurementScreen() {
   const pricingSection = h('details', { className: 'card procurement-secondary', open: false }, h('summary', {}, 'Vendor price history'), priceForm, priceHeading,
     priceRows.length ? table([['Vendor', r => r.vendorName], ['Item / service', r => r.item_label], ['Unit', r => r.unit], ['Unit price', r => money(r.unit_price), 1], ['Valid from', r => nice(r.valid_from)], ['Source', r => r.source_ref || '—']], priceRows) : h('p', { className: 'msg' }, 'No vendor price evidence yet.'));
   const masterSection = h('details', { className: 'card procurement-secondary', open: !!itemEdit || !!uomEdit }, h('summary', {}, `Item and UOM master · ${activeItems.length} active item(s) · ${approvedUoms.length} active UOM(s)`), itemMasterPanel);
-  return [intro, kpis, workflowShell, ...(documentWorkspace ? [documentWorkspace] : []), h('div', { className: 'procurement-supporting' }, masterSection, reportLinks, vendorWorkspace, paymentSection, pricingSection)];
+  return [intro, kpis, pdfImportPanel, workflowShell, ...(documentWorkspace ? [documentWorkspace] : []), h('div', { className: 'procurement-supporting' }, masterSection, reportLinks, vendorWorkspace, paymentSection, pricingSection)];
 }
 
 const ERP_ACCOUNT_TYPES = [['asset', 'Asset'], ['liability', 'Liability'], ['equity', 'Equity'], ['revenue', 'Revenue'], ['expense', 'Expense'], ['control', 'Control account']];
