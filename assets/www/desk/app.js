@@ -2367,7 +2367,19 @@ const screens = {
         room -= take; onCheque.set(ref, { amount: had + take, cheque: c });
       }
     }
+    // Include the ERP vendor-bill register as well as legacy cd_bills. Direct
+    // bills and posted ERP bills are payable evidence, so they must be
+    // schedulable here even when no legacy bill row exists.
+    const erpStatus = new Map((erpProcurement.paymentStatus || []).map(x => [String(x.vendor_bill_id), x]));
+    const erpOwe = erpProcurement.loaded ? (erpProcurement.bills || [])
+      .filter(b => ['submitted', 'approved', 'posted'].includes(String(b.status || '').toLowerCase()))
+      .map(b => {
+        const status = erpStatus.get(String(b.id)), outstanding = Math.round((+(status?.outstanding_amount ?? b.total_amount) || 0) * 100) / 100;
+        const supplier = suppliers.find(s => String(s.id) === String(b.vendor_id));
+        return outstanding > 0.005 ? { payee: supplier?.name || `Vendor ${b.vendor_id}`, ref: b.invoice_no || `ERP-${b.id}`, due: b.due_date || b.invoice_date || today(), owe: outstanding, site: branchName(b.branch_id), category: supplier?.category, erpBillId: b.id } : null;
+      }).filter(Boolean) : [];
     const owe = [...bills.filter(b => owing(b) > 0).map(b => ({ payee: b.supplier, ref: b.invoice_no, due: dueDate(b), owe: owing(b), site: b.branch, category: suppliers.find(s => s.name === b.supplier)?.category })),
+      ...erpOwe,
       ...owed.filter(o => balances.get(o) > 0).map(o => ({ payee: o.payee, ref: 'O' + o.id, due: o.day, owe: balances.get(o) }))]
       .map(x => { const c = onCheque.get(x.ref.toLowerCase()), set = booked(x.ref); return { ...x, set, cheque: c?.cheque, chq: c?.amount || 0, free: Math.max(0, Math.round((x.owe - (c?.amount || 0) - set) * 100) / 100) }; })
       .sort((a, b) => a.due.localeCompare(b.due));
@@ -4102,7 +4114,7 @@ const tabModules = {
   Accounts: ['core', 'ledger'], Journal: ['core', 'ledger', 'journal'],
   Sales: ['core', 'ledger', 'journal'],
   Procurement: ['core', 'ledger', 'procurement'], Settlements: ['finAlloc'],
-  Reports: ['core', 'ledger', 'journal', 'finAlloc', 'procurement']
+  Reports: ['core', 'ledger', 'journal', 'finAlloc', 'procurement'], Monthly: ['procurement']
 };
 const moduleJobs = { core: loadCore, ledger: loadLedger, journal: loadJournal, finAlloc: loadFinAlloc, procurement: loadProcurement };
 const tabRefreshQueued = new Set();
