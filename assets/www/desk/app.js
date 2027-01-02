@@ -170,12 +170,14 @@ async function readProcurementBillPdfs(files) {
   procurementPdfImport = { busy: true, error: '', drafts: [] }; tab = 'Procurement'; draw();
   try {
     const branchOptions = [['', 'Company-wide'], ...(erpCore.branches || []).filter(x => x.active).map(x => [x.id, x.name])];
-    const fallbackAccount = (erpLedger.accounts || []).find(x => x.active && x.code === 'ERP-610000');
+    const defaultExpenseAccount = (erpLedger.accounts || []).find(x => x.active && x.code === 'ERP-610000');
+    const etisalatAccount = (erpLedger.accounts || []).find(x => x.active && x.code === 'LEG-91BFDA92E5');
     const drafts = [];
     for (const file of pdfs) {
       if (file.size > 15 * 1024 * 1024) throw new Error(`${file.name} is larger than the 15 MB limit.`);
       const parsed = parseProcurementBillText(await extractProcurementPdfText(file), file);
-      drafts.push({ ...parsed, vendorId: procurementVendorForName(parsed.vendorName, parsed.vendorTrn), branchId: procurementBranchForAccount(parsed.accountNumber, branchOptions), lines: parsed.lines.map(line => ({ ...line, accountId: fallbackAccount?.id || '' })) });
+      const expenseAccount = /etisalat/i.test(parsed.vendorName) ? etisalatAccount : defaultExpenseAccount;
+      drafts.push({ ...parsed, vendorId: procurementVendorForName(parsed.vendorName, parsed.vendorTrn), branchId: procurementBranchForAccount(parsed.accountNumber, branchOptions), lines: parsed.lines.map(line => ({ ...line, accountId: expenseAccount?.id || '' })) });
     }
     procurementPdfImport = { busy: false, error: '', drafts }; draw();
   } catch (e) { procurementPdfImport = { busy: false, error: e.message || String(e), drafts: [] }; draw(); }
@@ -4396,6 +4398,9 @@ function procurementScreen() {
   const addLine = seed => {
     const [ql, qty] = field('Quantity', 'number'), [ul, unit] = unitField(), [pl, price] = field('Estimated unit price', 'number'), [dl, description] = field('Description'), [tl, vat] = coreSelect('VAT %', [['5', '5%'], ['0', '0%']]), [al, account] = coreSelect('Account (optional)', accountOptions), [il, item] = itemField('Item / service', unit, price);
     setValues([[item, seed?.item], [description, seed?.description], [qty, seed?.qty || 1], [unit, seed?.unit || 'each'], [price, seed?.price], [vat, String(seed?.vat ?? 5)], [account, seed?.account || '']]);
+    const etisalatAccount = erpLedger.accounts.find(a => a.active && a.code === 'LEG-91BFDA92E5');
+    const mapEtisalat = () => { if (/etisalat/i.test(item.value || '') && !account.value && etisalatAccount) account.value = etisalatAccount.id; };
+    item.addEventListener('input', mapEtisalat); item.addEventListener('change', mapEtisalat); mapEtisalat();
     const found = activeItems.find(x => same(x.name, item.value)); if (found && item.masterPicker) item.masterPicker.value = found.id;
     const foundUnit = approvedUoms.find(x => same(x.name, unit.value)); if (foundUnit && unit.masterPicker) unit.masterPicker.value = foundUnit.name;
     const line = { item, description, qty, unit, price, vat, account };
@@ -4459,7 +4464,7 @@ function procurementScreen() {
     let lineDetails;
     const codingHint = h('span', { className: 'msg' }, 'Item-linked account maps automatically; expand details for VAT or direct account coding.');
     const linkedAccount = found => {
-      const code = found?.posting_account_code;
+      const code = found?.posting_account_code || (/etisalat/i.test(item?.value || '') ? 'LEG-91BFDA92E5' : '');
       return code ? erpLedger.accounts.find(a => a.active && (String(a.code) === String(code) || same(a.name, code))) : null;
     };
     const applyItemAccount = found => {
