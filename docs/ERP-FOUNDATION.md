@@ -88,6 +88,8 @@ On 2026-12-31, `app36.sql` was applied to the same project. The procurement bill
 
 `cashdesk-db/app54.sql` updates automatic ERP posting for inter-account transfers and repairs the historical journal for the December petty-cash funding transfer so it moves between Cash on Hand and ADCB asset accounts rather than payroll expense.
 
+`cashdesk-db/app55.sql` fixes direct purchase-order numbering so values longer than four digits are not truncated and duplicate `purchase_orders.po_no` errors cannot recur.
+
 On 2026-12-31, `app47.sql` was applied to production and run under an existing Finance Desk owner identity. 471 bank rows, 263 sales rows, 10 non-zero bill rows and 23 cheque rows were posted as 767 balanced legacy journals (AED 4,373,446.35 debit and credit totals). 27 zero-value bills, one zero-value sales row and 277 summary-only aggregator statements were explicitly marked skipped; no migration exceptions or pending rows remain. Original `public.cd_*` rows were retained unchanged.
 
 On 2026-12-31, `app48.sql` was applied to `wofl-cashdesk`. The automatic `cd_sales` and `cd_bank` posting triggers and `fin.auto_post_cashdesk_row` were verified in the production schema. `supabase/phase33.sql` was also applied to the Petty Cash project (`lnlfvkoqgtpqlbsdspwr`), adding `payment_kind` and `transfer_ref` to `public.pay_lines`.
