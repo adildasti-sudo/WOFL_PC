@@ -689,7 +689,10 @@ function pettyLinks() {
 }
 
 const field = (label, type = 'text', options) => {
-  const i = options ? h('select', {}, options.map(o => new Option(o || '—', o))) : h('input', { type, inputMode: type === 'text' ? 'text' : '', autocomplete: 'off' });
+  const i = options ? h('select', {}, options.map(option => {
+    const [value, text] = Array.isArray(option) ? option : [option, option];
+    return new Option(text || '—', value ?? '');
+  })) : h('input', { type, inputMode: type === 'text' ? 'text' : '', autocomplete: 'off' });
   if (type === 'number') Object.assign(i, { step: '0.01', min: '0', inputMode: 'decimal' });
   const el = h('label', {}, label, i);
   if (!tracking() && (label === 'Branch' || label === 'Site')) el.style.display = 'none';
