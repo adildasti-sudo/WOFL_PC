@@ -3206,7 +3206,7 @@ let repId = 'pl', repFrom = '', repTo = '', repAccount = '', repBranch = '';
 window.woflClient = () => sb; // export.js prints who made the file
 const REPORTS = [
   ['Management', window.WoflMgmt.LIST],
-  ['Financial statements', [['pl', 'Profit and loss'], ['bs', 'Balance sheet'], ['cf', 'Cash flow'], ['branch', 'Profit by branch']]],
+  ['Financial statements', [['pl', 'Profit and loss'], ['bs', 'Balance sheet'], ['cf', 'Cash flow'], ['cashlive', 'Cashflow Situation'], ['branch', 'Profit by branch']]],
   ['Sales', [['smonth', 'Sales summary by month'], ['sday', 'Sales by day'], ['sbranch', 'Sales by branch'], ['schannel', 'Sales by channel'], ['sreg', 'Sales register'], ['sacct', 'Sales by ERP account']]],
   ['VAT', [['vret', 'VAT return summary'], ['svat', 'Output VAT on sales'], ['vin', 'Input VAT register'], ['vsup', 'Input VAT by supplier'], ['vledger', 'VAT check against ERP ledger']]],
   ['Vendors and bills', [['ageing', 'Amounts owed (ageing)'], ['bills', 'Bills'], ['vpay', 'Payments to vendors'], ['cheques', 'Cheques'], ['unbilled', 'Payments without a bill']]],
@@ -3904,6 +3904,45 @@ function drillInto(model) {
   main.append(panel);
 }
 
+// Cash Calendar's live position rolled up by month. This intentionally calls
+// the same books.monthly() engine as the Monthly screen so the report never
+// drifts from the operational calendar.
+function cashflowSituationReport() {
+  const activePlan = selectedForecastPlan(), calendarSetup = setupForForecastPlan(activePlan), budgetRows = budgetForForecastPlan(activePlan), planRows = plan || [];
+  const horizon = [today(), ...planMonths(activePlan), ...budgetRows.map(x => String(x.day || '').slice(0, 7)), ...planRows.map(x => String(x.day || '').slice(0, 7)),
+    ...bank.map(x => String(x.day || '').slice(0, 7)), ...sales.map(x => String(x.day || '').slice(0, 7)), ...(bills || []).map(x => String(x.day || '').slice(0, 7)), ...(cheques || []).map(x => String(x.day || '').slice(0, 7))].filter(x => /^\d{4}-\d{2}$/.test(x));
+  const start = String(calendarSetup.opening?.start || setup.opening?.start || `${today().slice(0, 4)}-01-01`).slice(0, 7), end = horizon.sort().at(-1) || start;
+  const months = [];
+  for (let m = start; m <= end; m = new Date(Date.UTC(+m.slice(0, 4), +m.slice(5, 7), 1)).toISOString().slice(0, 7)) {
+    months.push(m);
+    if (m === end) break;
+  }
+  const data = { setup: { ...calendarSetup, suppliers }, bank, bills: bills || [], cheques: cheques || [] };
+  const rows = months.map(m => {
+    const result = books.monthly(data, planRows, budgetRows, m, today()), live = result.live, actual = result.actual;
+    const expectedIn = cents(live.inflows - actual.inflows), expectedOut = cents(live.outflows - actual.outflows), low = cents(Math.min(...result.days.map(x => x.live)));
+    const state = low < -0.005 ? 'Below zero' : m === today().slice(0, 7) ? 'Current month' : m < today().slice(0, 7) ? 'Actual' : 'Projected';
+    return { month: m, result, c: [monthName(m), cents(live.opening), cents(actual.inflows), cents(actual.outflows), expectedIn, expectedOut, cents(live.closing), low, state], strong: state === 'Below zero', open: () => { tab = 'Monthly'; month = m; dayPick = ''; draw(); } };
+  });
+  const head = ['Month', 'Opening', 'Actual in', 'Actual out', 'Expected in', 'Expected out', 'Live closing', 'Lowest live', 'Status'];
+  return { head, rows, total: ['Total / end', '', columnTotal(rows, 2), columnTotal(rows, 3), columnTotal(rows, 4), columnTotal(rows, 5), rows.length ? rows.at(-1).c[6] : 0, rows.length ? Math.min(...rows.map(x => x.c[7])) : 0, ''], counts: [1, 2, 3, 4, 5, 6, 7], note: `Live view from the Cash Calendar for ${monthName(start)} through ${monthName(end)}. Actual values are bank-to-date; expected values are planned movements after today. Forecast plan: ${activePlan?.name || 'Current plan'}.`, activePlan, start, end };
+}
+
+function cashflowSituationScreen(reportPicker) {
+  const model = cashflowSituationReport(), planList = forecastPlans(), active = model.activePlan;
+  const [pl, planPick] = field('Forecast plan', '', planList.map(p => [p.id, `${p.name || `${p.year} Forecast`} · ${planMonths(p).length} months`]));
+  planPick.value = active?.id || '';
+  planPick.onchange = () => { forecastPlanId = planPick.value; draw(); };
+  const liveNow = model.rows.find(x => x.month === today().slice(0, 7)) || model.rows.at(-1), risk = model.rows.filter(x => x.c[7] < -0.005).length;
+  const period = `${monthName(model.start)} to ${monthName(model.end)}`;
+  const hero = workspaceHero('CASHFLOW CONTROL', 'Cashflow Situation', 'A month-by-month live view of the Cash Calendar: bank-to-date actuals plus expected movements, with the lowest projected balance highlighted.', [
+    ['Live closing', liveNow ? money(liveNow.c[6]) : money(0), liveNow?.c[8] === 'Below zero' ? 'warn' : 'good'],
+    ['Lowest live', liveNow ? money(Math.min(...model.rows.map(x => x.c[7]))) : money(0), risk ? 'warn' : 'good'],
+    ['Months at risk', String(risk), risk ? 'warn' : 'good']
+  ]);
+  return [h('div', { className: 'report cashflow-situation' }, hero, h('div', { className: 'card grid filters cashflow-situation-filters' }, reportPicker.closest('label'), pl), h('p', { className: 'paper' }, `${setup.company?.name || 'WOFL Finance Desk'} · ${period}`), tools(model, 'Cashflow Situation', period), h('p', { className: 'cashflow-situation-note' }, model.note), model.rows.length ? reportTable(model) : h('p', {}, 'No Cash Calendar months are available yet. Open Planning or Cash Calendar to create a forecast plan.'))];
+}
+
 function reportsScreen() {
   const now = today(), month = now.slice(0, 7), last = dayBefore(month + '-01').slice(0, 7), quarter = `${now.slice(0, 4)}-${String(Math.floor((+now.slice(5, 7) - 1) / 3) * 3 + 1).padStart(2, '0')}`;
   const ranges = { 'This month': [month + '-01', now], 'Last month': [last + '-01', monthEnd(last)], 'This quarter': [quarter + '-01', now], 'Last quarter': (() => { const end = dayBefore(quarter + '-01'), m = +end.slice(5, 7); return [`${end.slice(0, 4)}-${String(m - 2).padStart(2, '0')}-01`, end]; })(), 'This year': [now.slice(0, 4) + '-01-01', now],
@@ -3935,6 +3974,7 @@ function reportsScreen() {
     filters.push(bl);
   }
   if (['core', 'ledger', 'journal', 'finAlloc', 'procurement'].some(module => moduleLoading.has(module))) return [moduleBusy('ERP reporting')];
+  if (repId === 'cashlive') return cashflowSituationScreen(pick);
   const top = h('div', { className: 'card grid filters' }, filters);
   const title = REPORTS.flatMap(g => g[1]).find(x => x[0] === repId)[1];
   if (repFrom > repTo) return [top, h('p', { className: 'msg' }, 'The From date is after the To date.')];
