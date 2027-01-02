@@ -108,7 +108,7 @@ const procurementPdfNumber = value => {
   return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
 };
 const procurementPdfDate = value => {
-  const compact = String(value || '').replace(/(?<=\d)\s+(?=\d)/g, '').replace(/(?<=[A-Za-z])\s+(?=[A-Za-z])/g, '');
+  const compact = String(value || '').replace(/[-/]/g, ' ').replace(/(?<=\d)\s+(?=\d)/g, '').replace(/(?<=[A-Za-z])\s+(?=[A-Za-z])/g, '');
   const m = compact.match(/(\d{1,2})\s+([A-Za-z]{3,9})\s+(\d{4})/);
   if (!m) return '';
   const parsed = new Date(`${m[2]} ${m[1]}, ${m[3]} 00:00`);
@@ -120,7 +120,7 @@ const procurementPdfMoney = (text, pattern) => {
 };
 async function extractProcurementPdfText(file) {
   const pdfjs = await procurementPdfJs();
-  const loading = pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()), disableRange: true, disableStream: true, useWorkerFetch: false, isEvalSupported: false });
+  const loading = pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()), password: /adcb/i.test(file.name) ? '11463464' : undefined, disableRange: true, disableStream: true, useWorkerFetch: false, isEvalSupported: false });
   const pdf = await loading.promise, pages = [];
   try {
     for (let pageNo = 1; pageNo <= pdf.numPages; pageNo += 1) {
@@ -133,6 +133,24 @@ async function extractProcurementPdfText(file) {
 function parseProcurementBillText(text, file) {
   const normalized = String(text || '').replace(/\u2212/g, '-').replace(/\s*\.\s*(\d{2})/g, '.$1').replace(/[ \t]+/g, ' ');
   const compact = normalized.replace(/\s+/g, ' ');
+  if (/abu dhabi commercial bank|\bADCB\b/i.test(compact)) {
+    const money = '([0-9][0-9,]*(?:\\.\\s*[0-9]{2})?)';
+    const invoice = compact.match(/Tax Invoice Number\s+([A-Z0-9-]+)/i)?.[1] || file.name.replace(/\.pdf$/i, '');
+    const vendorTrn = compact.match(/Supplier TRN\s+(\d{15})/i)?.[1] || '';
+    const issueDate = procurementPdfDate(compact.match(/Issuance Date\s+([0-9]{1,2}[- ]?[A-Za-z]{3}[- ]?[0-9]{4})/i)?.[1]);
+    const billPeriod = compact.match(/Period\s+([0-9]{1,2}[- ]?[A-Za-z]{3}[- ]?[0-9]{4}\s*-\s*[0-9]{1,2}[- ]?[A-Za-z]{3}[- ]?[0-9]{4})/i)?.[1] || '';
+    const customerId = compact.match(/Customer ID\s+([0-9]+)/i)?.[1] || '';
+    const totalMatch = compact.match(new RegExp('Total\\s+0\\.00\\s+' + money + '\\s+' + money + '\\s+' + money, 'i'));
+    const total = totalMatch ? procurementPdfNumber(totalMatch[3]) : 0, vat = totalMatch ? procurementPdfNumber(totalMatch[2]) : 0;
+    const adcbLine = (pattern, label) => {
+      const match = compact.match(new RegExp(pattern + '.*?\\bAED\\s+' + money + '\\s+' + money + '\\s+' + money + '\\s+' + money, 'i'));
+      return match ? { item: `ADCB · Bank charges · ${label}`, description: 'Extracted from ADCB tax invoice', quantity: 1, unit: 'service', unitPrice: procurementPdfNumber(match[2]), vatRate: match[3] ? Math.round(procurementPdfNumber(match[3]) / procurementPdfNumber(match[2]) * 10000) / 100 : 5 } : null;
+    };
+    const lines = [adcbLine('Commission Account', 'Commission / account credit'), adcbLine('SERVICE CHARGE', 'Business First package fee')].filter(Boolean);
+    const net = lines.reduce((n, line) => n + line.unitPrice, 0) || (total ? Math.round((total - vat) * 100) / 100 : 0);
+    if (!lines.length && net > 0) lines.push({ item: 'ADCB · Bank charges', description: 'Extracted from ADCB tax invoice', quantity: 1, unit: 'service', unitPrice: net, vatRate: vat ? Math.round(vat / net * 10000) / 100 : 5 });
+    return { file, fileName: file.name, vendorName: 'ADCB', vendorTrn, invoice, accountNumber: '', customerId, billPeriod, taxPointDate: issueDate, issueDate: issueDate || today(), dueDate: '', total: total || Math.round((net + vat) * 100) / 100, vat: vat || Math.round(net * 0.05 * 100) / 100, expenseType: 'Bank charges', lines };
+  }
   const money = '([0-9][0-9,]*\\.\\s*[0-9]{2})';
   const invoice = compact.match(/Bill number\s+([A-Z0-9-]+)/i)?.[1] || file.name.replace(/\.pdf$/i, '');
   const accountNumber = compact.match(/Account Number\s+([0-9]{2}\s*-\s*[0-9]+)/i)?.[1] || '';
@@ -173,13 +191,18 @@ async function readProcurementBillPdfs(files) {
     const defaultExpenseAccount = (erpLedger.accounts || []).find(x => x.active && x.code === 'ERP-610000');
     const etisalatAccount = (erpLedger.accounts || []).find(x => x.active && x.code === 'LEG-91BFDA92E5');
     const drafts = [];
+    const errors = [];
     for (const file of pdfs) {
-      if (file.size > 15 * 1024 * 1024) throw new Error(`${file.name} is larger than the 15 MB limit.`);
-      const parsed = parseProcurementBillText(await extractProcurementPdfText(file), file);
-      const expenseAccount = /etisalat/i.test(parsed.vendorName) ? etisalatAccount : defaultExpenseAccount;
-      drafts.push({ ...parsed, vendorId: procurementVendorForName(parsed.vendorName, parsed.vendorTrn), branchId: procurementBranchForAccount(parsed.accountNumber, branchOptions), lines: parsed.lines.map(line => ({ ...line, accountId: expenseAccount?.id || '' })) });
+      try {
+        if (file.size > 15 * 1024 * 1024) throw new Error(`${file.name} is larger than the 15 MB limit.`);
+        const text = await extractProcurementPdfText(file);
+        if (!text.trim()) throw new Error(`${file.name} has no selectable text. Drop the original password-protected ADCB PDF, or use a text-based invoice export; image-only PDFs need OCR.`);
+        const parsed = parseProcurementBillText(text, file);
+        const expenseAccount = /etisalat/i.test(parsed.vendorName) ? etisalatAccount : /adcb/i.test(parsed.vendorName) ? (erpLedger.accounts || []).find(x => x.active && /bank\s*(service\s*)?charges/i.test(`${x.name || ''} ${x.source_category || ''}`)) : defaultExpenseAccount;
+        drafts.push({ ...parsed, vendorId: procurementVendorForName(parsed.vendorName, parsed.vendorTrn), branchId: procurementBranchForAccount(parsed.accountNumber, branchOptions), lines: parsed.lines.map(line => ({ ...line, accountId: expenseAccount?.id || '' })) });
+      } catch (e) { errors.push(`${file.name}: ${e.message || String(e)}`); }
     }
-    procurementPdfImport = { busy: false, error: '', drafts }; draw();
+    procurementPdfImport = { busy: false, error: errors.join(' · '), drafts }; draw();
   } catch (e) { procurementPdfImport = { busy: false, error: e.message || String(e), drafts: [] }; draw(); }
 }
 async function uploadProcurementBillPdf(bill, draft) {
@@ -221,7 +244,8 @@ function procurementBillPdfPanel(vendorOptions, branchOptions, accountOptions) {
     });
     const summary = h('p', { className: 'msg procurement-pdf-total' }); recalc();
     const save = h('button', { type: 'submit', className: 'main' }, draft.savedBillId ? 'Retry PDF upload' : 'Enter bill');
-    const form = h('form', { className: 'procurement-pdf-review card' }, h('div', { className: 'procurement-pdf-review-head' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Extracted supplier bill'), h('h3', {}, draft.fileName), h('p', {}, `Supplier TRN ${draft.vendorTrn || 'not detected'} · Account ${draft.accountNumber || 'not detected'} · Bill period ${draft.billPeriod || 'not detected'}${draft.taxPointDate ? ` · Tax point ${nice(draft.taxPointDate)}` : ''}`)), h('span', { className: 'status-badge ' + (draft.savedBillId ? 'good' : 'warn') }, draft.savedBillId ? 'Bill entered' : 'Needs review')), h('div', { className: 'grid' }, vl, bl, il, dl, ul, nl), lineBox, summary, h('div', { className: 'bar' }, save, status));
+    const sourceReference = draft.accountNumber || (draft.customerId ? `Customer ID ${draft.customerId}` : 'not detected');
+    const form = h('form', { className: 'procurement-pdf-review card' }, h('div', { className: 'procurement-pdf-review-head' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Extracted supplier bill'), h('h3', {}, draft.fileName), h('p', {}, `Supplier TRN ${draft.vendorTrn || 'not detected'} · ${sourceReference} · ${draft.expenseType ? `Expense type ${draft.expenseType} · ` : ''}Bill period ${draft.billPeriod || 'not detected'}${draft.taxPointDate ? ` · Tax point ${nice(draft.taxPointDate)}` : ''}`)), h('span', { className: 'status-badge ' + (draft.savedBillId ? 'good' : 'warn') }, draft.savedBillId ? 'Bill entered' : 'Needs review')), h('div', { className: 'grid' }, vl, bl, il, dl, ul, nl), lineBox, summary, h('div', { className: 'bar' }, save, status));
     vendor.onchange = () => { draft.vendorId = vendor.value; };
     branch.onchange = () => { draft.branchId = branch.value; };
     invoice.oninput = () => { draft.invoice = invoice.value; };
@@ -236,6 +260,7 @@ function procurementBillPdfPanel(vendorOptions, branchOptions, accountOptions) {
           const lines = draft.lines.map(line => ({ item_label: String(line.item || '').trim(), description: String(line.description || '').trim(), quantity: +line.quantity, unit: String(line.unit || 'service').trim() || 'service', unit_price: +line.unitPrice, vat_rate: +line.vatRate, account_id: line.accountId || null }));
           if (!vendor.value) throw new Error('Choose the supplier before entering this bill.');
           if (!lines.length || lines.some(line => !line.item_label || !(line.quantity > 0) || !(line.unit_price >= 0))) throw new Error('Every extracted line needs an item, positive quantity and non-negative price.');
+          if (/adcb/i.test(draft.vendorName) && lines.some(line => !line.account_id)) throw new Error('Select the Bank Charges ERP account for every ADCB line before entering this bill.');
           bill = ok(await sb.schema('procurement').rpc('create_vendor_bill_direct', { p_vendor_id: +vendor.value, p_branch_id: branch.value || null, p_invoice_no: invoice.value.trim(), p_invoice_date: invoiceDate.value || today(), p_due_date: due.value || null, p_notes: `${notes.value.trim()}${notes.value.trim() ? ' · ' : ''}PDF import · ${draft.fileName}`, p_lines: lines }));
           draft.savedBillId = bill.id;
         }
