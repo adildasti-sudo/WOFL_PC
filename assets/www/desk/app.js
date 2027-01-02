@@ -3207,7 +3207,7 @@ window.woflClient = () => sb; // export.js prints who made the file
 const REPORTS = [
   ['Management', window.WoflMgmt.LIST],
   ['Financial statements', [['pl', 'Profit and loss'], ['bs', 'Balance sheet'], ['cf', 'Cash flow'], ['cashlive', 'Cashflow Situation'], ['branch', 'Profit by branch']]],
-  ['Sales', [['smonth', 'Sales summary by month'], ['sday', 'Sales by day'], ['sbranch', 'Sales by branch'], ['schannel', 'Sales by channel'], ['sreg', 'Sales register'], ['sacct', 'Sales by ERP account']]],
+  ['Sales', [['smonth', 'Sales summary by month'], ['scompare', 'Sales comparison actual vs forecast'], ['sday', 'Sales by day'], ['sbranch', 'Sales by branch'], ['schannel', 'Sales by channel'], ['sreg', 'Sales register'], ['sacct', 'Sales by ERP account']]],
   ['VAT', [['vret', 'VAT return summary'], ['svat', 'Output VAT on sales'], ['vin', 'Input VAT register'], ['vsup', 'Input VAT by supplier'], ['vledger', 'VAT check against ERP ledger']]],
   ['Vendors and bills', [['ageing', 'Amounts owed (ageing)'], ['bills', 'Bills'], ['vpay', 'Payments to vendors'], ['cheques', 'Cheques'], ['unbilled', 'Payments without a bill']]],
   ['Bank and expenses', [['statement', 'Account statement'], ['spend', 'Spending by category'], ['types', 'Money in and out by type']]],
@@ -3764,6 +3764,21 @@ function exportModel(model, title, period) {
 const salesIn = () => sales.filter(s => inRange(s.day));
 const salesFigures = list => { const total = cents(sum(list.map(gross))), fee = cents(sum(list.map(feeOf))); return [total, vatOf(total), exVat(total), fee, cents(total - fee)]; };
 const SALES_HEAD = ['Sales incl. VAT', 'Output VAT', 'Sales excl. VAT', 'Commission', 'Net receivable'];
+const salesReportBranchMatch = value => {
+  if (!repBranch) return true;
+  const branch = (erpCore.branches || []).find(x => String(x.id) === String(repBranch));
+  return !!branch && [branch.name, branch.code, branch.id].some(v => same(v, value));
+};
+const reportMonths = (from, to) => {
+  const out = [];
+  let cursor = `${from.slice(0, 7)}-01`, end = `${to.slice(0, 7)}-01`;
+  while (cursor <= end) {
+    out.push(cursor.slice(0, 7));
+    const d = new Date(Date.UTC(+cursor.slice(0, 4), +cursor.slice(5, 7), 1));
+    cursor = d.toISOString().slice(0, 7) + '-01';
+  }
+  return out;
+};
 // purchases with their VAT: Cash Desk bills and credit notes, posted ERP bills not already among them, petty cash
 function purchaseVat() {
   const supplier = name => (suppliers || []).find(s => s.name === name), out = [];
@@ -3798,6 +3813,25 @@ Object.assign(builders, {
       return { c: [month, branch, ...salesFigures(own)], d: { 2: () => entries(`Sales · ${branch} · ${month}`, own.map(s => [s, gross(s)])) } };
     });
     return { head, rows, total: totalRow(head, rows, 2) };
+  },
+  scompare: () => {
+    const activePlan = selectedForecastPlan(), forecastRows = budgetForForecastPlan(activePlan).filter(row => row.line === 'Sales');
+    const actualRows = sales.filter(s => inRange(s.day) && salesReportBranchMatch(s.branch));
+    const months = [...new Set([...reportMonths(repFrom, repTo), ...forecastRows.map(row => String(row.day || '').slice(0, 7)).filter(Boolean)])]
+      .filter(m => m >= repFrom.slice(0, 7) && m <= repTo.slice(0, 7)).sort();
+    const head = ['Month', 'Forecast sales', 'Actual sales', 'Variance', 'Achievement %'];
+    const rows = months.map(month => {
+      const forecast = cents(sum(forecastRows.filter(row => String(row.day || '').startsWith(month)).map(row => row.amount)));
+      const own = actualRows.filter(s => s.day.startsWith(month));
+      const actual = cents(sum(own.map(gross))), variance = cents(actual - forecast);
+      const achievement = forecast ? `${cents(actual / forecast * 100)}%` : '—';
+      return { c: [monthName(month), forecast, actual, variance, achievement], d: { 2: () => entries(`Actual sales · ${month}`, own.map(s => [s, gross(s)])) } };
+    });
+    const forecastTotal = columnTotal(rows, 1), actualTotal = columnTotal(rows, 2);
+    const achievementTotal = forecastTotal ? `${cents(actualTotal / forecastTotal * 100)}%` : '—';
+    const planLabel = activePlan ? (activePlan.name || `${activePlan.year} Forecast`) : 'No active forecast plan';
+    return { head, rows, total: ['Total', forecastTotal, actualTotal, cents(actualTotal - forecastTotal), achievementTotal], counts: [4],
+      note: `Actual sales are gross sales incl. VAT for the selected dates${repBranch ? ' and branch' : ''}. Forecast sales come from the active Planning plan: ${planLabel}; forecast values are company-wide because the budget is not branch-split. Variance is actual less forecast; a positive value is above plan.${forecastRows.length ? '' : ' No Sales budget rows were found in this plan for the selected period.'}` };
   },
   sreg: () => {
     const head = ['Date', 'Branch', 'Deposit ref', ...SALES_HEAD];
@@ -3972,7 +4006,7 @@ function reportsScreen() {
     account.value = repAccount; account.onchange = () => { repAccount = account.value; draw(); };
     filters.push(al);
   }
-  if (['erppnl', 'erpbranch', 'erpap', 'erpprocvendor', 'erpprocitem', 'erpprocaccount', 'erpprocpo', 'erpprocpayables'].includes(repId)) {
+  if (['scompare', 'erppnl', 'erpbranch', 'erpap', 'erpprocvendor', 'erpprocitem', 'erpprocaccount', 'erpprocpo', 'erpprocpayables'].includes(repId)) {
     const [bl, branch] = field('Branch', '', []);
     branch.add(new Option('All branches', ''));
     for (const b of erpCore.branches.filter(x => x.active)) branch.add(new Option(b.name, b.id));
