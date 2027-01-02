@@ -8,24 +8,37 @@
       || /^PAY-\d{4}-B\d+-[A-Z0-9]+-(SAL|BONUS|OTHER)$/i.test(String(b.ref || '').trim()))
     && !/Payroll line /.test(b.notes || '');
 
-  // payslips and batch lines that a bank payment can pay; cash ones have their own cash entry
+  // Payslips and batch lines that a bank payment can pay. A single payroll
+  // line may be settled by several bank transfers, so expose only its
+  // remaining amount after earlier match records are applied.
   function items(slips, lines, matches) {
-    const done = new Set(matches.flatMap(m => m.parts.map(p => p.line || p.slip))), out = [];
+    const lineMatched = new Map(), slipMatched = new Map(), out = [];
+    for (const m of matches || []) for (const p of m.parts || []) {
+      const amount = Math.max(0, +p.amount || 0);
+      if (p.line) lineMatched.set(p.line, (lineMatched.get(p.line) || 0) + amount);
+      else if (p.slip) slipMatched.set(p.slip, (slipMatched.get(p.slip) || 0) + amount);
+    }
     for (const s of slips) {
       if (/^CASH-/i.test(s.employee_code)) continue;
       const mine = lines.filter(l => l.payslip_id === s.id);
-      for (const l of mine) if (l.method !== 'Cash' && !done.has(l.id)) out.push({ slip: s.id, line: l.id, amount: +l.amount, paid: l.paid_at, name: s.employee_name, period: s.period, payment_kind: l.payment_kind || 'Salary', transfer_ref: l.transfer_ref || '' });
-      if (!mine.length && !done.has(s.id)) out.push({ slip: s.id, line: null, amount: +s.net, paid: s.paid_at, name: s.employee_name, period: s.period });
+      for (const l of mine) if (l.method !== 'Cash') {
+        const originalAmount = Math.max(0, +l.amount || 0), matchedAmount = Math.min(originalAmount, lineMatched.get(l.id) || 0), remainingAmount = Math.round((originalAmount - matchedAmount) * 100) / 100;
+        if (remainingAmount > 0.005) out.push({ slip: s.id, line: l.id, amount: remainingAmount, originalAmount, matchedAmount, paid: !!l.paid_at, name: s.employee_name, period: s.period, payment_kind: l.payment_kind || 'Salary', transfer_ref: l.transfer_ref || '' });
+      }
+      if (!mine.length) {
+        const originalAmount = Math.max(0, +s.net || 0), matchedAmount = Math.min(originalAmount, slipMatched.get(s.id) || 0), remainingAmount = Math.round((originalAmount - matchedAmount) * 100) / 100;
+        if (remainingAmount > 0.005) out.push({ slip: s.id, line: null, amount: remainingAmount, originalAmount, matchedAmount, paid: !!s.paid_at, name: s.employee_name, period: s.period, payment_kind: 'Salary', transfer_ref: '' });
+      }
     }
     return out;
   }
   // unpaid items that add up to the bank amount exactly, or none
   function suggest(amount, list, reference) {
     const ref = String(reference || '').trim().toLowerCase();
-    const byRef = ref && list.filter(x => !x.paid && x.transfer_ref && String(x.transfer_ref).trim().toLowerCase() === ref);
+    const byRef = ref && list.filter(x => x.transfer_ref && String(x.transfer_ref).trim().toLowerCase() === ref);
     if (byRef?.length && byRef.reduce((t, x) => t + cents(x.amount), 0) === cents(amount)) return byRef;
     const want = cents(amount), sums = new Map([[0, []]]);
-    for (const x of list.filter(x => !x.paid)) for (const [sum, set] of [...sums]) {
+    for (const x of list) for (const [sum, set] of [...sums]) {
       const next = sum + cents(x.amount);
       if (next <= want && !sums.has(next) && sums.size < 20000) sums.set(next, [...set, x]);
     }
@@ -40,12 +53,12 @@
 
     const choose = b => {
       const pre = new Set(suggest(b.money_out, open, b.ref)), total = h('p', {}), ticks = [];
-      const picked = () => ticks.filter(t => t.box.checked).map(t => t.x);
+      const picked = () => ticks.filter(t => t.box.checked).map(t => ({ ...t.x, amount: Math.round((+t.amount.value || 0) * 100) / 100 }));
       const go = button('Match and mark paid', () => run(async () => {
-        const list = picked(), fresh = list.filter(x => !x.paid);
+        const list = picked(), settled = x => x.originalAmount == null || x.amount >= x.originalAmount - 0.005, fresh = list.filter(x => !x.paid && settled(x));
         await mark('pay_lines', fresh.filter(x => x.line).map(x => x.line), b.day);
         await mark('payslips', fresh.filter(x => !x.line).map(x => x.slip), b.day);
-        await save('salary_matches', [...matches, { bank: b.id, day: b.day, reference: b.ref || null, parts: list.map(x => ({ slip: x.slip, line: x.line, amount: x.amount, payment_kind: x.payment_kind, transfer_ref: x.transfer_ref || null, marked: !x.paid })) }]);
+        await save('salary_matches', [...matches, { bank: b.id, day: b.day, reference: b.ref || null, parts: list.map(x => ({ slip: x.slip, line: x.line, amount: x.amount, payment_kind: x.payment_kind, transfer_ref: x.transfer_ref || null, marked: !x.paid && settled(x) })) }]);
         return `Matched ${list.length} payroll transfer line(s).`;
       }), 'main');
       const count = () => {
@@ -55,8 +68,10 @@
       };
       const rows = [...open].sort((a, z) => z.period.localeCompare(a.period) || a.name.localeCompare(z.name)).map(x => {
         const box = h('input', { type: 'checkbox', checked: pre.has(x), onchange: count });
+        const amount = h('input', { type: 'number', step: '0.01', min: '0', max: x.amount, value: x.amount.toFixed(2), ariaLabel: `Amount to match for ${x.name}`, oninput: count });
         ticks.push({ box, x });
-        return h('label', { className: 'pick' }, box, h('span', {}, `${x.name}, ${x.period.slice(0, 7)} · ${x.payment_kind} · AED ${money(x.amount)}${x.transfer_ref ? ` · ${x.transfer_ref}` : ''}${x.paid ? ' (already marked paid)' : ''}`));
+        ticks[ticks.length - 1].amount = amount;
+        return h('label', { className: 'pick payroll-match-row' }, box, h('span', {}, `${x.name}, ${x.period.slice(0, 7)} · ${x.payment_kind} · Remaining AED ${money(x.amount)}${x.matchedAmount ? ` · Matched AED ${money(x.matchedAmount)}` : ''}${x.transfer_ref ? ` · ${x.transfer_ref}` : ''}${x.paid ? ' (batch marked paid)' : ''}`), amount);
       });
       count();
       drawer(`Bank payment ${b.day}`, [h('p', {}, pre.size ? 'The ticked payslips add up exactly. Check the names before matching.' : 'No exact total found. Tick the people this payment covered.'), total, ...rows], go);
