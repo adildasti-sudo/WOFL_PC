@@ -84,6 +84,10 @@ On 2026-12-31, `app36.sql` was applied to the same project. The procurement bill
 
 `cashdesk-db/app52.sql` fixes the direct vendor-bill RPC alias collision that caused valid PDF/direct bills to fail with `column reference "x.item_label" is ambiguous`. Apply it after `app51.sql`.
 
+`cashdesk-db/app53.sql` classifies the 30-Dec-2026 AED 7,300 ADCB transfer to IRFAN Petty Cash as an inter-account funding movement. The corresponding AED 7,300 cash salary lines remain in Cash on Hand, so Cash Calendar no longer counts the funding transfer as a second payroll expense; payroll Bank match also excludes the transfer.
+
+`cashdesk-db/app54.sql` updates automatic ERP posting for inter-account transfers and repairs the historical journal for the December petty-cash funding transfer so it moves between Cash on Hand and ADCB asset accounts rather than payroll expense.
+
 On 2026-12-31, `app47.sql` was applied to production and run under an existing Finance Desk owner identity. 471 bank rows, 263 sales rows, 10 non-zero bill rows and 23 cheque rows were posted as 767 balanced legacy journals (AED 4,373,446.35 debit and credit totals). 27 zero-value bills, one zero-value sales row and 277 summary-only aggregator statements were explicitly marked skipped; no migration exceptions or pending rows remain. Original `public.cd_*` rows were retained unchanged.
 
 On 2026-12-31, `app48.sql` was applied to `wofl-cashdesk`. The automatic `cd_sales` and `cd_bank` posting triggers and `fin.auto_post_cashdesk_row` were verified in the production schema. `supabase/phase33.sql` was also applied to the Petty Cash project (`lnlfvkoqgtpqlbsdspwr`), adding `payment_kind` and `transfer_ref` to `public.pay_lines`.

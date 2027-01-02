@@ -2,6 +2,8 @@
 (() => {
   const cents = v => Math.round((+v || 0) * 100);
   const isSalary = b => +b.money_out > 0
+    && !/inter-account transfer/i.test(String(b.type || ''))
+    && !/petty cash|cash on hand/i.test(String(b.payee || ''))
     && (/payroll|wps|salar|bonus|adjust/i.test([b.type, b.category, b.payee, b.notes].filter(Boolean).join(' '))
       || /^PAY-\d{4}-B\d+-[A-Z0-9]+-(SAL|BONUS|OTHER)$/i.test(String(b.ref || '').trim()))
     && !/Payroll line /.test(b.notes || '');
