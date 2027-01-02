@@ -678,8 +678,11 @@ const impactDisplay = n => money(impactMoney(n));
 function postingImpactPreview(title, lines, note = '') {
   const wrap = h('div', { className: 'posting-impact card' });
   if (!erpLedger.loaded || !erpJournal.loaded) {
+    const loading = moduleLoading.has('ledger') || moduleLoading.has('journal');
     wrap.append(h('div', { className: 'posting-impact-head' }, h('div', {}, h('span', { className: 'eyebrow' }, 'POSTING MAP'), h('b', {}, title))),
-      h('p', { className: 'msg' }, 'ERP account balances are not loaded. The import is unchanged, but the posting preview will appear after the ERP foundation and journal register are connected.'));
+      h('p', { className: 'msg' }, loading
+        ? 'Loading ERP account balances and the journal register. Your import is unchanged; the account-impact preview will appear automatically when the map is ready.'
+        : `ERP account balances are not loaded. ${erpLedger.error || erpJournal.error || 'Connect the ERP foundation and journal register to show the account-impact preview.'}`));
     return wrap;
   }
   const grouped = new Map();
@@ -761,6 +764,10 @@ async function readReports(files) {
       if (page.length < 1000) break;
     }
   } catch (e) { imp.reports = [{ file: 'Saved transactions', error: e.message }]; }
+  // Sales imports need the same ERP posting map as Journal and Reports.  The
+  // screen is intentionally lazy-loaded for startup speed, so wait for its
+  // account balances and trial balance here before drawing the import review.
+  await ensureTabData('Sales');
   tab = 'Sales'; draw();
 }
 function salesImport() {
@@ -3886,6 +3893,7 @@ const moduleLoads = new Map(), moduleLoading = new Set();
 const tabModules = {
   Company: ['core'], Administration: ['core'], Changes: ['core'], 'Sign documents': ['core'],
   Accounts: ['core', 'ledger'], Journal: ['core', 'ledger', 'journal'],
+  Sales: ['core', 'ledger', 'journal'],
   Procurement: ['core', 'ledger', 'procurement'], Settlements: ['finAlloc'],
   Reports: ['core', 'ledger', 'journal', 'finAlloc', 'procurement']
 };
