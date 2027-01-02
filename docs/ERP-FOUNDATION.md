@@ -82,6 +82,8 @@ On 2026-12-31, `app36.sql` was applied to the same project. The procurement bill
 
 `cashdesk-db/app49.sql` adds controlled editing for submitted or approved, unposted vendor bills. `cashdesk-db/app50.sql` adds controlled editing for direct purchase orders before receiving or billing. `cashdesk-db/app51.sql` adds the Output VAT Payable account, backfills VAT split journals for posted `cd_sales`, and attaches a deferred trigger for future sales journals. Apply these three files in numeric order after `app48.sql`; the existing `app49.sql` vendor-bill RPC must not be replaced by an older VAT-only script.
 
+`cashdesk-db/app52.sql` fixes the direct vendor-bill RPC alias collision that caused valid PDF/direct bills to fail with `column reference "x.item_label" is ambiguous`. Apply it after `app51.sql`.
+
 On 2026-12-31, `app47.sql` was applied to production and run under an existing Finance Desk owner identity. 471 bank rows, 263 sales rows, 10 non-zero bill rows and 23 cheque rows were posted as 767 balanced legacy journals (AED 4,373,446.35 debit and credit totals). 27 zero-value bills, one zero-value sales row and 277 summary-only aggregator statements were explicitly marked skipped; no migration exceptions or pending rows remain. Original `public.cd_*` rows were retained unchanged.
 
 On 2026-12-31, `app48.sql` was applied to `wofl-cashdesk`. The automatic `cd_sales` and `cd_bank` posting triggers and `fin.auto_post_cashdesk_row` were verified in the production schema. `supabase/phase33.sql` was also applied to the Petty Cash project (`lnlfvkoqgtpqlbsdspwr`), adding `payment_kind` and `transfer_ref` to `public.pay_lines`.

@@ -215,6 +215,19 @@ async function uploadProcurementBillPdf(bill, draft) {
   if (!response.data?.id) throw new Error('Google Drive did not return a file id.');
   ok(await sb.schema('core').from('attachments').insert({ entity_schema: 'procurement', entity_table: 'vendor_bills', entity_id: String(bill.id), file_path: `gdrive:${response.data.id}`, file_name: draft.file.name, mime_type: draft.file.type || 'application/pdf', size_bytes: draft.file.size, uploaded_by: me }));
 }
+async function enterProcurementPdfDraft(draft) {
+  const lines = draft.lines.map(line => ({ item_label: String(line.item || '').trim(), description: String(line.description || '').trim(), quantity: +line.quantity, unit: String(line.unit || 'service').trim() || 'service', unit_price: +line.unitPrice, vat_rate: +line.vatRate, account_id: line.accountId || null }));
+  if (!draft.vendorId) throw new Error('Choose the supplier before entering this bill.');
+  if (!lines.length || lines.some(line => !line.item_label || !(line.quantity > 0) || !(line.unit_price >= 0))) throw new Error('Every extracted line needs an item, positive quantity and non-negative price.');
+  if (/adcb/i.test(draft.vendorName) && lines.some(line => !line.account_id)) throw new Error('Select the Bank Charges ERP account for every ADCB line before entering this bill.');
+  let bill = draft.savedBillId ? { id: draft.savedBillId } : null;
+  if (!bill) {
+    bill = ok(await sb.schema('procurement').rpc('create_vendor_bill_direct', { p_vendor_id: +draft.vendorId, p_branch_id: draft.branchId || null, p_invoice_no: String(draft.invoice || '').trim(), p_invoice_date: draft.issueDate || today(), p_due_date: draft.dueDate || null, p_notes: `${String(draft.notes || '').trim()}${String(draft.notes || '').trim() ? ' · ' : ''}PDF import · ${draft.fileName}`, p_lines: lines }));
+    draft.savedBillId = bill.id;
+  }
+  await uploadProcurementBillPdf(bill, draft);
+  return bill;
+}
 function procurementBillPdfPanel(vendorOptions, branchOptions, accountOptions) {
   const input = h('input', { type: 'file', multiple: true, accept: 'application/pdf,.pdf', hidden: true });
   const choose = () => input.click();
@@ -223,7 +236,20 @@ function procurementBillPdfPanel(vendorOptions, branchOptions, accountOptions) {
     h('p', {}, 'The PDF is read into a review draft. Nothing is posted or saved until you press Enter bill.'),
     h('div', { className: 'bar' }, h('button', { type: 'button', className: 'main', onclick: choose }, 'Choose PDF bills'), h('span', { className: 'msg' }, 'Original files are linked to Google Drive after confirmation.')), input);
   input.onchange = () => input.files.length && readProcurementBillPdfs([...input.files]);
-  const body = [h('section', { className: 'procurement-pdf-import card' }, h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Supplier document intake'), h('h3', {}, 'Enter bills from PDF'), h('p', {}, 'Review extracted data, branch and account coding before creating an approved direct bill.')), h('span', { className: 'status-badge good' }, 'Review first')), zone)];
+  const batchStatus = h('span', { className: 'msg', role: 'status' });
+  const batchButton = h('button', { type: 'button', className: 'main', hidden: (procurementPdfImport.drafts || []).length < 2 }, 'Enter all reviewed bills');
+  batchButton.onclick = async () => {
+    const drafts = [...(procurementPdfImport.drafts || [])]; batchButton.disabled = true; batchStatus.textContent = 'Entering reviewed bills…';
+    const failures = [];
+    for (const draft of drafts) {
+      try { await enterProcurementPdfDraft(draft); procurementPdfImport.drafts = procurementPdfImport.drafts.filter(x => x !== draft); }
+      catch (e) { failures.push(`${draft.invoice || draft.fileName}: ${e.message || String(e)}`); }
+    }
+    procurementPdfImport.error = failures.join(' · ');
+    if (drafts.length !== failures.length) { await Promise.all([loadProcurement(), loadCore()]); toast(`Entered ${drafts.length - failures.length} reviewed bill${drafts.length - failures.length === 1 ? '' : 's'}.`); }
+    draw();
+  };
+  const body = [h('section', { className: 'procurement-pdf-import card' }, h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Supplier document intake'), h('h3', {}, 'Enter bills from PDF'), h('p', {}, 'Review extracted data, branch and account coding before creating an approved direct bill.')), h('span', { className: 'status-badge good' }, 'Review first')), zone, h('div', { className: 'bar' }, batchButton, batchStatus))];
   if (procurementPdfImport.busy) body.push(h('div', { className: 'card erp-notice' }, h('b', {}, 'Reading supplier PDF…'), h('p', {}, 'Extracting invoice number, dates, tax, charges and account number.')));
   if (procurementPdfImport.error) body.push(h('p', { className: 'msg', role: 'alert' }, procurementPdfImport.error));
   for (const draft of procurementPdfImport.drafts || []) {
@@ -255,16 +281,7 @@ function procurementBillPdfPanel(vendorOptions, branchOptions, accountOptions) {
     form.onsubmit = async e => {
       e.preventDefault(); save.disabled = true; status.textContent = draft.savedBillId ? 'Uploading original PDF…' : 'Creating bill and uploading original PDF…';
       try {
-        let bill = draft.savedBillId ? { id: draft.savedBillId } : null;
-        if (!bill) {
-          const lines = draft.lines.map(line => ({ item_label: String(line.item || '').trim(), description: String(line.description || '').trim(), quantity: +line.quantity, unit: String(line.unit || 'service').trim() || 'service', unit_price: +line.unitPrice, vat_rate: +line.vatRate, account_id: line.accountId || null }));
-          if (!vendor.value) throw new Error('Choose the supplier before entering this bill.');
-          if (!lines.length || lines.some(line => !line.item_label || !(line.quantity > 0) || !(line.unit_price >= 0))) throw new Error('Every extracted line needs an item, positive quantity and non-negative price.');
-          if (/adcb/i.test(draft.vendorName) && lines.some(line => !line.account_id)) throw new Error('Select the Bank Charges ERP account for every ADCB line before entering this bill.');
-          bill = ok(await sb.schema('procurement').rpc('create_vendor_bill_direct', { p_vendor_id: +vendor.value, p_branch_id: branch.value || null, p_invoice_no: invoice.value.trim(), p_invoice_date: invoiceDate.value || today(), p_due_date: due.value || null, p_notes: `${notes.value.trim()}${notes.value.trim() ? ' · ' : ''}PDF import · ${draft.fileName}`, p_lines: lines }));
-          draft.savedBillId = bill.id;
-        }
-        await uploadProcurementBillPdf(bill, draft);
+        await enterProcurementPdfDraft(draft);
         procurementPdfImport.drafts = procurementPdfImport.drafts.filter(x => x !== draft); toast(`Bill ${draft.invoice} entered and PDF linked to Google Drive.`);
         await Promise.all([loadProcurement(), loadCore()]); draw();
       } catch (e2) { status.textContent = draft.savedBillId ? `Bill entered, but PDF upload failed: ${e2.message || String(e2)}` : e2.message || String(e2); save.disabled = false; }
