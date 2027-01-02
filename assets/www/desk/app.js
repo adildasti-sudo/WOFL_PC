@@ -4808,7 +4808,7 @@ function erpAccountingSetupPanels() {
 function companyScreen() {
   const co = erpCore.company || {};
   const intro = h('section', { className: 'erp-hero' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Company administration'), h('h2', {}, co.trade_name || setup.company?.name || 'WOFL ERP'), h('p', {}, 'One legal entity, multiple branches, and a single control plane for Finance Desk.')), h('div', { className: 'erp-hero-stat' }, h('b', {}, `${erpCore.branches.length}`), h('span', {}, 'branches')));
-  if (!erpCore.loaded) return [intro, coreNotice()];
+  if (!erpCore.loaded) return [intro, pettyAdminLink, coreNotice()];
   const [ll, legal] = field('Legal name'), [tl, trade] = field('Trading name'), [cl, currency] = field('Currency'), [zl, timezone] = field('Timezone'), [fl, fy] = field('Financial year starts', 'date');
   setValues([[legal, co.legal_name], [trade, co.trade_name], [currency, co.currency_code || 'AED'], [timezone, co.timezone || 'Asia/Dubai'], [fy, co.financial_year_start || `${new Date().getFullYear()}-01-01`]]);
   const companyForm = coreForm([h('h3', {}, 'Legal entity settings'), h('p', { className: 'msg' }, 'These values are shared by reports, documents and the future ledger.'), h('div', { className: 'grid' }, ll, tl, cl, zl, fl)], async () => {
@@ -4943,7 +4943,11 @@ function administrationMigrationPanel() {
 }
 
 function administrationScreen() {
+  const pettyAdminUrl = new URL('../admin.html', window.location.href).href;
   const intro = h('section', { className: 'erp-hero' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Administration'), h('h2', {}, 'Roles, access and approvals'), h('p', {}, 'Control who can work in each area without turning the free-tier project into a second transaction database.')), h('div', { className: 'erp-hero-stat' }, h('b', {}, `${erpCore.userRoles.length}`), h('span', {}, 'assigned users')));
+  const pettyAdminLink = h('div', { className: 'card admin-panel admin-app-link' },
+    h('div', {}, h('span', { className: 'eyebrow' }, 'PETTY CASH APP'), h('h3', {}, 'Open Petty Cash administration'), h('p', {}, 'Manage staff profiles, payroll setup, categories, items, users and the Petty Cash operating controls from the dedicated Admin page.')),
+    h('a', { className: 'main', href: pettyAdminUrl }, 'Open Petty Cash Admin'));
   if (!erpCore.loaded) return [intro, coreNotice()];
   const [ul, user] = field('User UUID'), [rl, role] = coreSelect('Role', erpCore.roles.filter(x => x.active).map(x => [x.code, x.name]));
   const [al, activeState] = coreSelect('Access', [['true', 'Active'], ['false', 'Inactive']]);
@@ -4987,7 +4991,7 @@ function administrationScreen() {
     h('div', { className: 'section-heading' }, h('div', {}, h('span', { className: 'eyebrow' }, 'Approval matrix'), h('h3', {}, 'Configured approval rules'), h('p', {}, 'Use amount bands and approver roles; source modules submit requests through the shared inbox.'))),
     rules.length ? table([['Document', r => documentName(r.document_type)], ['Scope', r => r.scope], ['Amount band', r => r.range], ['Approver', r => r.role], ['Step', r => r.sequence_no], ['Status', r => r.state], ['', r => r.action]], rules) : h('p', { className: 'msg' }, 'No approval rules configured yet.'));
   const inboxPanel = h('details', { className: 'card admin-panel', open: pending > 0 }, h('summary', {}, `Approval inbox · ${pending} pending request(s)`), ...approvalInbox());
-  return [intro, h('div', { className: 'grid kpi-grid' }, h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'ASSIGNMENTS'), h('div', { className: 'big' }, `${userRows.length}`), h('p', {}, 'Users with a primary role')), h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'PERMISSIONS'), h('div', { className: 'big' }, `${erpCore.permissions.length}`), h('p', {}, 'Database-enforced actions')), h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'APPROVALS'), h('div', { className: 'big' }, `${pending}`), h('p', {}, 'Pending decisions'))), h('div', { className: 'admin-stack' }, accessPanel, rulesPanel, inboxPanel, administrationMigrationPanel(), administrationBackupPanel(), administrationMonitoringPanel())];
+  return [intro, pettyAdminLink, h('div', { className: 'grid kpi-grid' }, h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'ASSIGNMENTS'), h('div', { className: 'big' }, `${userRows.length}`), h('p', {}, 'Users with a primary role')), h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'PERMISSIONS'), h('div', { className: 'big' }, `${erpCore.permissions.length}`), h('p', {}, 'Database-enforced actions')), h('div', { className: 'card' }, h('span', { className: 'eyebrow' }, 'APPROVALS'), h('div', { className: 'big' }, `${pending}`), h('p', {}, 'Pending decisions'))), h('div', { className: 'admin-stack' }, accessPanel, rulesPanel, inboxPanel, administrationMigrationPanel(), administrationBackupPanel(), administrationMonitoringPanel())];
 }
 
 const NAV_GROUPS = [
@@ -5035,7 +5039,7 @@ function draw(row) {
     && (changes || n !== 'Changes');
   const nav = h('nav', { 'aria-label': 'Main navigation' },
     h('div', { className: 'nav-brand' }, h('img', { src: '../assets/wofl-logo.png', alt: 'WOFL' }), h('div', {}, h('strong', {}, 'WOFL'), h('small', {}, 'ERP · Finance Desk'))),
-    h('button', { className: 'nav-admin', 'data-screen': 'Administration', onclick: () => { tab = 'Administration'; moved = null; openVendor = ''; mode = ''; itemEdit = null; if (phone()) document.body.classList.remove('side'); draw(); } }, '⚙  Administration'),
+    h('a', { className: 'nav-admin', href: new URL('../admin.html', window.location.href).href }, '⚙  Petty Cash Admin'),
     ...NAV_GROUPS.flatMap(([group, names]) => {
       const items = names.filter(available);
       if (!items.length) return [];
