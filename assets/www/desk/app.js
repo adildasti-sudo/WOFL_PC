@@ -370,8 +370,10 @@ const pettyRows = () => pettySpent && pettyShares().map(({ category, subcategory
   notes: [t.employee_name, subcategory || category, t.notes].filter(Boolean).join(' · ') }));
 const bookData = () => ({ setup: { ...setup, suppliers }, sales, bank, bills, cheques, statements, petty: pettyRows(), wages: wageData });
 const pettyWarning = () => {
-  const from = setup.salary_books_from, linked = new Set((setup.salary_matches || []).map(m => m.bank));
-  const loose = from && wageData ? bank.filter(b => b.day >= from + '-01' && !linked.has(b.id) && window.WoflWages.isSalary(b)).length : 0;
+  const from = setup.salary_books_from;
+  const loose = from && wageData && window.WoflWages?.unmatchedBank
+    ? window.WoflWages.unmatchedBank(bank, setup.salary_matches || [], from).length
+    : 0;
   return [pettySpent ? '' : h('p', { className: 'msg' }, 'Petty cash expenses are not included. Sign in on the Admin page as admin, then reload. Until then, money sent to petty cash counts as the cost.'),
     from && !wageData ? h('p', { className: 'msg' }, 'Salaries owed are not included. Sign in on the Admin page as admin, then reload.') : '',
     loose ? h('p', { className: 'msg' }, `${loose} salary bank payment(s) are not matched to payslips and may be counted twice. Open Payroll, then Bank match.`) : ''];

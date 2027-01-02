@@ -7,13 +7,26 @@
     && (/payroll|wps|salar|bonus|adjust/i.test([b.type, b.category, b.payee, b.notes].filter(Boolean).join(' '))
       || /^PAY-\d{4}-B\d+-[A-Z0-9]+-(SAL|BONUS|OTHER)$/i.test(String(b.ref || '').trim()))
     && !/Payroll line /.test(b.notes || '');
+  const id = value => String(value ?? '');
+
+  // Only bank activity from the configured ERP start month belongs in this
+  // work queue. Match IDs are stored in JSON and can come back as either
+  // numbers or strings, so compare their stable string form.
+  function unmatchedBank(bank, matches, from) {
+    const linked = new Set((Array.isArray(matches) ? matches : []).map(m => id(m && m.bank)));
+    const firstDay = /^\d{4}-\d{2}$/.test(String(from || '')) ? `${from}-01` : '';
+    if (!firstDay) return [];
+    return (Array.isArray(bank) ? bank : [])
+      .filter(b => isSalary(b) && String(b.day || '') >= firstDay && !linked.has(id(b.id)))
+      .sort((a, z) => String(z.day || '').localeCompare(String(a.day || '')));
+  }
 
   // Payslips and batch lines that a bank payment can pay. A single payroll
   // line may be settled by several bank transfers, so expose only its
   // remaining amount after earlier match records are applied.
   function items(slips, lines, matches) {
     const lineMatched = new Map(), slipMatched = new Map(), out = [];
-    for (const m of matches || []) for (const p of m.parts || []) {
+    for (const m of (Array.isArray(matches) ? matches : [])) for (const p of m.parts || []) {
       const amount = Math.max(0, +p.amount || 0);
       if (p.line) lineMatched.set(p.line, (lineMatched.get(p.line) || 0) + amount);
       else if (p.slip) slipMatched.set(p.slip, (slipMatched.get(p.slip) || 0) + amount);
@@ -46,8 +59,7 @@
   }
 
   function view({ h, ok, pc, desk, money, slips, lines, run, button, section, drawer, data }) {
-    const { bank, matches, from } = data, open = items(slips, lines, matches);
-    const linked = new Set(matches.map(m => m.bank));
+    const { bank, matches, from } = data, safeMatches = Array.isArray(matches) ? matches : [], open = items(slips, lines, safeMatches);
     const mark = async (table, ids, paid_at) => { if (ids.length) ok(await pc.from(table).update({ paid_at }).in('id', ids)); };
     const save = async (key, value) => { await desk.saveSetup(key, value); await desk.reload(); };
 
@@ -58,7 +70,7 @@
         const list = picked(), settled = x => x.originalAmount == null || x.amount >= x.originalAmount - 0.005, fresh = list.filter(x => !x.paid && settled(x));
         await mark('pay_lines', fresh.filter(x => x.line).map(x => x.line), b.day);
         await mark('payslips', fresh.filter(x => !x.line).map(x => x.slip), b.day);
-        await save('salary_matches', [...matches, { bank: b.id, day: b.day, reference: b.ref || null, parts: list.map(x => ({ slip: x.slip, line: x.line, amount: x.amount, payment_kind: x.payment_kind, transfer_ref: x.transfer_ref || null, marked: !x.paid && settled(x) })) }]);
+        await save('salary_matches', [...safeMatches, { bank: b.id, day: b.day, reference: b.ref || null, parts: list.map(x => ({ slip: x.slip, line: x.line, amount: x.amount, payment_kind: x.payment_kind, transfer_ref: x.transfer_ref || null, marked: !x.paid && settled(x) })) }]);
         return `Matched ${list.length} payroll transfer line(s).`;
       }), 'main');
       const count = () => {
@@ -77,24 +89,24 @@
       drawer(`Bank payment ${b.day}`, [h('p', {}, pre.size ? 'The ticked payslips add up exactly. Check the names before matching.' : 'No exact total found. Tick the people this payment covered.'), total, ...rows], go);
     };
     const undo = m => run(async () => {
-      const mine = m.parts.filter(p => p.marked);
+      const mine = (m.parts || []).filter(p => p.marked);
       await mark('pay_lines', mine.filter(p => p.line).map(p => p.line), null);
       await mark('payslips', mine.filter(p => !p.line).map(p => p.slip), null);
-      await save('salary_matches', matches.filter(x => x.bank !== m.bank));
+      await save('salary_matches', safeMatches.filter(x => id(x && x.bank) !== id(m && m.bank)));
       return 'Match undone.';
     });
 
     const month = h('input', { type: 'month', value: from || '', ariaLabel: 'First pay month' });
-    const waiting = bank.filter(b => isSalary(b) && !linked.has(b.id)).sort((a, z) => z.day.localeCompare(a.day));
+    const waiting = unmatchedBank(bank, safeMatches, from);
     const row = (text, ...act) => h('div', { className: 'pr-toolbar' }, h('span', {}, text), h('span', { className: 'pr-space' }), ...act);
     return [
       section('Salaries owed on the balance sheet', h('p', {}, from ? `On, from pay month ${from}.` : 'Off. Choose the first pay month to include, then save.'),
         row('', month, button('Save', () => run(async () => { await save('salary_books_from', month.value || null); return 'Saved.'; })))),
       section(`Payroll transfers on the bank, not matched (${waiting.length})`, ...(waiting.length ? waiting.slice(0, 40).map(b => row(`${b.day} · AED ${money(b.money_out)} · ${b.type}${b.ref ? ` · ${b.ref}` : ''}`, button('Choose payslips', () => choose(b)))) : [h('p', {}, 'None.')])),
-      section(`Matched (${matches.length})`, ...[...matches].reverse().slice(0, 20).map(m => row(`${m.day} · ${m.parts.length} transfer line(s) · AED ${money(m.parts.reduce((t, p) => t + cents(p.amount), 0) / 100)}${m.reference ? ` · ${m.reference}` : ''}`, button('Undo', () => undo(m)))))
+      section(`Matched (${safeMatches.length})`, ...[...safeMatches].reverse().slice(0, 20).map(m => row(`${m.day} · ${(m.parts || []).length} transfer line(s) · AED ${money((m.parts || []).reduce((t, p) => t + cents(p.amount), 0) / 100)}${m.reference ? ` · ${m.reference}` : ''}`, button('Undo', () => undo(m)))))
     ];
   }
 
-  const api = { isSalary, items, suggest, view };
+  const api = { isSalary, items, suggest, unmatchedBank, view };
   if (typeof module !== 'undefined') module.exports = api; else window.WoflWages = api;
 })();

@@ -36,3 +36,13 @@ test('unpaid salary is owed, and a matched bank payment clears it without counti
   assert.equal(jan.costs['Payroll & Staff'], 140);
   for (const t of [dec, jan]) assert.equal(t.totalAssets, t.totalFunds);
 });
+test('bank match queue respects the ERP start month and hides matched IDs regardless of JSON type', () => {
+  const bank = [
+    { id: 10, day: '2026-11-30', money_out: 100, type: 'Payroll / WPS' },
+    { id: 11, day: '2026-12-30', money_out: 200, type: 'Payroll / WPS' },
+    { id: 12, day: '2027-01-05', money_out: 300, type: 'Payroll / WPS' }
+  ];
+  assert.deepEqual(w.unmatchedBank(bank, [{ bank: '11' }], '2026-12').map(x => x.id), [12]);
+  assert.deepEqual(w.unmatchedBank(bank, [], '2027-12'), []);
+  assert.deepEqual(w.unmatchedBank(bank, [], null), []);
+});

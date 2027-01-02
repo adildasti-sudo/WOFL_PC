@@ -462,11 +462,11 @@ function books({ setup, sales, bank, bills, cheques, statements, petty, wages, e
   const forPetty = b => !!petty && b.day >= start && (b.category === 'CASH' || b.category === 'Petty Cash & Misc') && !kind('Petty Cash & Misc');
   const owePetty = (item, amount) => { t.pettyDue += amount; note('pettyDue', item, amount); };
   // salaries from the chosen pay month are a cost and a debt until paid; bank money matched to them is not a second cost
-  const from = wages && setup.salary_books_from, matched = new Map(), bankById = new Map(bank.map(b => [b.id, b])), parts = new Map();
+  const from = wages && setup.salary_books_from, matched = new Map(), bankById = new Map(bank.map(b => [String(b.id), b])), parts = new Map();
   if (from) {
     const known = new Set(wages.slips.map(s => s.id));
-    for (const m of setup.salary_matches || []) for (const p of m.parts) {
-      const b = bankById.get(m.bank);
+    for (const m of setup.salary_matches || []) for (const p of m.parts || []) {
+      const b = bankById.get(String(m.bank));
       if (!b || !known.has(p.slip)) continue;
       (parts.get(p.slip) || parts.set(p.slip, []).get(p.slip)).push({ amount: n(p.amount), b });
     }
