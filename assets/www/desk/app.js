@@ -1233,9 +1233,10 @@ function talabatImport() {
   // empty; rendering that empty set as a journal produced the misleading
   // “Mapped · balanced 0.00 / 0.00” card.
   const deltaRows = list.filter(d => d.row && d.amounts).map(d => ({ ...d, deltaAmounts: Object.fromEntries([...new Set([...Object.keys(d.row.amounts || {}), ...Object.keys(d.amounts || {})])].map(c => [c, cents2((d.amounts[c] || 0) - (d.row.amounts[c] || 0))]).filter(([, v]) => v)) })).filter(d => Object.keys(d.deltaAmounts).length);
-  const aggregatorImpact = deltaRows.length ? postingImpactPreview(`${name} sales adjustment`, salesDeltaImpactLines(deltaRows), 'Only matched POS sales that change during settlement are shown. The settlement statement is reconciliation evidence; this is the mapped ERP movement expected for the sales adjustment. Retained legacy rows stay preserved.') : [];
-  const noAdjustment = list.some(d => d.row && d.amounts) && !deltaRows.length
-    ? h('p', { className: 'hint' }, `No ERP sales adjustment is required: all matched ${name} POS sales are unchanged. The settlement statement remains available as reconciliation evidence; retained legacy rows were not modified.`)
+  const settlementImpactLines = salesDeltaImpactLines(deltaRows);
+  const aggregatorImpact = settlementImpactLines.length ? postingImpactPreview(`${name} sales adjustment`, settlementImpactLines, 'Only matched POS sales that change during settlement are shown. The settlement statement is reconciliation evidence; this is the mapped ERP movement expected for the sales adjustment. Retained legacy rows stay preserved.') : [];
+  const noAdjustment = list.some(d => d.row && d.amounts) && !settlementImpactLines.length
+    ? h('p', { className: 'hint' }, `No mapped ERP sales adjustment is required: all matched ${name} POS sales are unchanged. The settlement statement remains available as reconciliation evidence; retained legacy rows were not modified.`)
     : [];
   const msg = h('span', { className: 'msg', role: 'status' });
   const go = h('button', { type: 'button', className: 'main', disabled: !ready || !save.length || !!open, onclick: async () => {
